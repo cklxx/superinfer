@@ -179,6 +179,7 @@ No upstream PR is opened by this document. Per `AGENTS.md`, that needs the user 
 
 ## Not on by default
 
+- **R4 and R5** (`SUPERINFER_ATTN_LAYER`, `SUPERINFER_ATTN_MHC_STATS`): opt-in (`=1`) since 2026-11-04. On the #64893 base the latency-specialized executor runs the decode steps they would take, so unset they only cost the JIT build at init.
 - **`SUPERINFER_MHC_STAMPS`** (`73a7845c7`, 272 lines in `ops/cute_dsl/all_reduce_mhc.py` and `primitives.py`): per-CTA timestamps for measurement, off unless set. **Drop** from upstream consideration. It is fork tooling; move it out of the serving files if it is still needed.
 - **`superinfer_flags.py`** (28 lines): this fork's SM90 default switch. **Keep in the fork.** Upstream would use its own config (for example, `KernelConfig` as in #60768).
 

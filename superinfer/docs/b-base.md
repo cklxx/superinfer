@@ -73,7 +73,7 @@ Every `vllm/` path of main is on this base too, with its switch. The rule where 
 | `SUPERINFER_CANDIDATE_DECODE_TOPK` | stands down inside executor steps (its stock-indexer fallback above 48 rows); DeepSelect (SM100) wins where it runs |
 | `SUPERINFER_INDEX_LOGITS_NEXT_N6` | its schedule is built in the metadata build, so it stands down for the whole latency-specialized deployment, and again inside executor steps |
 | `SUPERINFER_SHARE_MLA_PLAN` | acts in the metadata build, before the step is known, so it stands down for the whole latency-specialized deployment |
-| `SUPERINFER_ATTN_LAYER`, `ATTN_BACK_HALF`, `ATTN_MHC_STATS` | as on main; the executor never calls the attention layer's or the decoder layer's forward in its steps (`specialized_decode/hopper/steps.py:62-101`) |
+| `SUPERINFER_ATTN_LAYER`, `ATTN_BACK_HALF`, `ATTN_MHC_STATS` | off unless `=1`; the executor never calls the attention layer's or the decoder layer's forward in its steps (`specialized_decode/hopper/steps.py:62-101`) |
 | `SUPERINFER_MOE_GEMM` | stands down inside executor steps, which call the stock experts when the low-batch GEMM does not take a call (`specialized_decode/moe/step.py:107-128`) |
 | DSpark post-forward graph (`dspark/post_forward.py`, `VLLM_DSPARK_POST_FORWARD_GRAPH`, `SUPERINFER_DSPARK_PREPARE_NEXT`, `SUPERINFER_DSPARK_AB_STEPS`) | built only when the PR's `PostForwardCudaGraphs` is not (no latency-specialized model state); its replay-start zero fill is on only while it prepares the next step |
 | `SUPERINFER_MHC_STAMPS` | diagnostic, off; also built into the PR's quantize and residual-only collector variants (not compiled with stamps on yet) |

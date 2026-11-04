@@ -6,11 +6,12 @@ Run inside the pinned image with this checkout's vLLM files overlaid. Each case
 imports vLLM's own modules in a fresh ``python -I`` with the device capability
 patched and a chosen ``SUPERINFER_*`` env, and reads the module-level switches:
 
-- SM90 with superinfer importable, env unset: exactly run 12's stack (ATTN_LAYER,
-  SHARE_MLA_PLAN, MOE_GEMM, MHC_SM90) is on, and ATTN_BACK_HALF stays off;
-- each ``X=0`` on top turns off X and nothing else;
+- SM90 with superinfer importable, env unset: exactly SHARE_MLA_PLAN, MOE_GEMM
+  and MHC_SM90 are on; ATTN_LAYER, ATTN_MHC_STATS and ATTN_BACK_HALF stay off;
+- each ``X=0`` on top turns off X and nothing else, and each opt-in ``X=1``
+  turns on X and nothing else;
 - SM89, env unset: all off; SM89 with ``X=1``: all on (the opt-in still works);
-- SM90 without superinfer: the two flags that need it are off, with a log line.
+- SM90 without superinfer: MOE_GEMM, which needs it, is off, with a log line.
 
 Mutant ``default_off`` makes an unset flag off (the code before this change) and
 must fail.
@@ -39,14 +40,18 @@ SWITCHES = {
         "_SUPERINFER_MOE_GEMM",
     ),
     "SUPERINFER_MHC_SM90": ("vllm.models.deepseek_v41.nvidia.ops.mhc", "_MHC_SM90"),
+    "SUPERINFER_ATTN_MHC_STATS": (
+        "vllm.models.deepseek_v41.nvidia.flashmla",
+        "_MHC_STATS",
+    ),
 }
 STACK = {
-    "SUPERINFER_ATTN_LAYER",
     "SUPERINFER_SHARE_MLA_PLAN",
     "SUPERINFER_MOE_GEMM",
     "SUPERINFER_MHC_SM90",
 }
-NEEDS_SUPERINFER = {"SUPERINFER_ATTN_LAYER", "SUPERINFER_MOE_GEMM"}
+OPT_IN = set(SWITCHES) - STACK
+NEEDS_SUPERINFER = {"SUPERINFER_MOE_GEMM"}
 
 CHILD = """
 import importlib, json, os, sys
@@ -104,6 +109,7 @@ def main() -> None:
     mutant = ap.parse_args().mutant
     cases = [("SM90 defaults", 90, {}, True, STACK)]
     cases += [(f"SM90 {x}=0", 90, {x: "0"}, True, STACK - {x}) for x in sorted(STACK)]
+    cases += [(f"SM90 {x}=1", 90, {x: "1"}, True, STACK | {x}) for x in sorted(OPT_IN)]
     cases += [
         ("SM89 defaults", 89, {}, True, set()),
         ("SM89 all =1", 89, {x: "1" for x in SWITCHES}, True, set(SWITCHES)),

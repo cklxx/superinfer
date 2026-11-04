@@ -4,11 +4,14 @@
 on a deployment that requests it, take the stock call unless their switch is
 explicitly 1. Runs on CPU: only the hooks' decisions are exercised."""
 
+import importlib
+import importlib.util
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from vllm import superinfer_flags
 from vllm.model_executor.kernels.attention.dsa import candidate_blocks
 from vllm.model_executor.layers import sparse_attn_indexer
 from vllm.superinfer_flags import specialized_decode_step
@@ -61,3 +64,30 @@ def test_explicit_switch_keeps_paths_on(paths_on):
         paths_on.setenv(name, "1")
     with specialized_decode_step():
         assert _hooks(SPECIALIZED) == {N6: True, TOPK: True, SHARE: True}
+
+
+@pytest.mark.parametrize("value", [None, "1"])
+def test_attention_layer_paths_are_opt_in(monkeypatch, value):
+    """The attention layer launch and its mHC stats act only outside executor
+    steps, so on SM90 they are off unless explicitly 1."""
+    from vllm.models.deepseek_v41.nvidia import flashmla
+
+    for name in ("SUPERINFER_ATTN_LAYER", "SUPERINFER_ATTN_MHC_STATS"):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    platform = superinfer_flags.current_platform
+    monkeypatch.setattr(platform, "is_device_capability", lambda cap: cap == 90)
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: object() if name == "superinfer" else find_spec(name, *a),
+    )
+    try:
+        importlib.reload(flashmla)
+        assert flashmla._LAYER is flashmla._MHC_STATS is (value == "1")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(flashmla)
