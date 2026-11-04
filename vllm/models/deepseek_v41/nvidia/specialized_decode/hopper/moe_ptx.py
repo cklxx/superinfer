@@ -1177,3 +1177,78 @@ def popc(x, *, loc=None, ip=None) -> Int32:
             ip,
         )
     )
+
+
+# ------------------------------------------------ diagnostic stamps (moe.STAMPS)
+@dsl_user_op
+def globaltimer(*, loc=None, ip=None):
+    return Int64(_asm(T.i64(), [], "mov.u64 $0, %globaltimer;", "=l", loc, ip, True))
+
+
+@dsl_user_op
+def clock64(*, loc=None, ip=None):
+    return Int64(_asm(T.i64(), [], "mov.u64 $0, %clock64;", "=l", loc, ip, True))
+
+
+@dsl_user_op
+def clock32(*, loc=None, ip=None):
+    return Uint32(_asm(T.i32(), [], "mov.u32 $0, %clock;", "=r", loc, ip, True))
+
+
+@dsl_user_op
+def smid(*, loc=None, ip=None):
+    return Int32(_asm(T.i32(), [], "mov.u32 $0, %smid;", "=r", loc, ip, True))
+
+
+@dsl_user_op
+def stg_u64(addr, v, *, loc=None, ip=None):
+    _asm(
+        None,
+        [_i64(addr, loc, ip), _i64(v, loc, ip)],
+        "st.global.u64 [$0], $1;",
+        "l,l",
+        loc,
+        ip,
+        side_effects=True,
+    )
+
+
+@dsl_user_op
+def ldg_cg_i64(addr, *, loc=None, ip=None):
+    return Int64(
+        _asm(
+            T.i64(),
+            [_i64(addr, loc, ip)],
+            "ld.global.cg.s64 $0, [$1];",
+            "=l,l",
+            loc,
+            ip,
+            side_effects=True,
+        )
+    )
+
+
+@dsl_user_op
+def red_add_u64(addr, v, *, loc=None, ip=None):
+    _asm(
+        None,
+        [_i64(addr, loc, ip), _i64(v, loc, ip)],
+        "red.relaxed.gpu.global.add.u64 [$0], $1;",
+        "l,l",
+        loc,
+        ip,
+        side_effects=True,
+    )
+
+
+@dsl_user_op
+def red_max_u64(addr, v, *, loc=None, ip=None):
+    _asm(
+        None,
+        [_i64(addr, loc, ip), _i64(v, loc, ip)],
+        "red.relaxed.gpu.global.max.u64 [$0], $1;",
+        "l,l",
+        loc,
+        ip,
+        side_effects=True,
+    )
