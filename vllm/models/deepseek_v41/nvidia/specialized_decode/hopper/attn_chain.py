@@ -54,21 +54,18 @@ def applies(attn: DeepseekV4FlashMLAAttention) -> bool:
     )
 
 
-# Diagnostic stamp buffers (``stamps``) of the stamped layers' norm and RoPE.
+# Diagnostic stamp buffers (``stamps``) of the stamped layers' QkvNorm.
 _stamps: dict[DeepseekV4FlashMLAAttention, dict[str, tuple[torch.Tensor, int]]] = {}
 
 
 def enable_stamps(attn: DeepseekV4FlashMLAAttention) -> None:
-    """Stamp ``attn``'s QkvNorm and QRope if it is in SUPERINFER_STAMPS_LAYERS."""
+    """Stamp ``attn``'s QkvNorm if it is in SUPERINFER_STAMPS_LAYERS."""
     from . import stamps
 
     prefix = getattr(attn, "prefix", "")
     if stamps.wanted(prefix):
-        device = attn.attn_sink.device
-        _stamps[attn] = {
-            kind: (stamps.buffer(f"{prefix}.{kind}", n, device), n)
-            for kind, n in (("norm", MAX_ROWS), ("qrope", MAX_ROWS))
-        }
+        buffer = stamps.buffer(f"{prefix}.norm", MAX_ROWS, attn.attn_sink.device)
+        _stamps[attn] = {"norm": (buffer, MAX_ROWS)}
 
 
 @cache
@@ -84,8 +81,8 @@ def compiled(kind: str, flag: Any, stamp: bool = False):
         kernel: Any = attn_cute.QkvNorm(flag, stamp)
         args = [p, i, p, i, p, p, p, p, p, i, p, p, p, i, p, i]
     elif kind == "qrope":
-        kernel = attn_cute.QRope(stamp)
-        args = [p, i, p, p, p, i, p, i]
+        kernel = attn_cute.QRope()
+        args = [p, i, p, p, p, i]
     else:
         # flag: the split count, or (split count, regrid) to pick the layout
         slots, regrid = flag if isinstance(flag, tuple) else (flag, _COMBINE_REGRID)
@@ -102,7 +99,7 @@ def launch(
 ) -> None:
     """``kind``'s kernel on the current stream; tensors pass their address,
     ``("i64", n)`` a 64-bit value, other ints Int32. ``stamps`` (buffer,
-    slots) selects the stamped variant of the norm and RoPE kernels."""
+    slots) selects the stamped variant of the norm kernel."""
     from cutlass import Int32, Int64
 
     from ...ops.cute_dsl.primitives import current_cu_stream
@@ -115,7 +112,7 @@ def launch(
             values.append(Int64(arg[1]))
         else:
             values.append(Int32(arg))
-    if kind != "combine":
+    if kind == "norm":
         if stamps is None:
             values += [Int64(0), Int32(0)]
         else:
@@ -180,7 +177,6 @@ def q_rope(
         positions,
         attn.rotary_emb.cos_sin_cache,
         rows,
-        stamps=_stamps.get(attn, {}).get("qrope"),
     )
     return out
 
@@ -191,6 +187,5 @@ def warm_up(eps: float) -> None:
     compiled("qrope", None)
     if _stamps:
         compiled("norm", eps, True)
-        compiled("qrope", None, True)
     for slots in (8, 40):
         compiled("combine", slots)
