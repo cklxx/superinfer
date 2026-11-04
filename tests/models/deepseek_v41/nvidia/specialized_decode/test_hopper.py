@@ -567,19 +567,22 @@ def test_wq_b_fold_matches_the_unfused_chain(rows):
     assert torch.equal(got[:, :16], want[:, :16])
 
 
+@pytest.mark.parametrize("points", ["full", "sampled"])
 @pytest.mark.parametrize("seam", ["wqa_wkv", "wq_b", "wo_b"])
 def test_dense_stamps_are_ordered_and_leave_the_output_unchanged(
-    monkeypatch, tmp_path, seam
+    monkeypatch, tmp_path, seam, points
 ):
     """With ``hopper/stamps.py`` stamps (diagnostic), a 6-row call writes one
-    record per CTA per launch with non-decreasing phase times, and its output
-    equals the unstamped call's; ``wqa_wkv`` and ``wo_b`` cover split K."""
+    record per stamped CTA (all, or the first and last when sampled) per launch
+    with non-decreasing phase times, and its output equals the unstamped call's;
+    ``wqa_wkv`` and ``wo_b`` cover split K."""
     from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
         dense,
         stamps,
     )
 
     monkeypatch.setattr(stamps, "DIR", str(tmp_path))
+    monkeypatch.setattr(stamps, "POINTS", points)
     n, k = DENSE_SHAPES[seam]
     w, scales = _mxfp8_weight(n, k, seed=n + k)
     layer, humming = _humming_linear(w, scales)
@@ -599,10 +602,12 @@ def test_dense_stamps_are_ordered_and_leave_the_output_unchanged(
     ctas = n // (64 * c.tw) * c.sk
     words = linear.stamps.cpu()
     counters = words[: linear.stamp_ctas]
-    assert (counters[:ctas] == launches).all() and (counters[ctas:] == 0).all()
+    stamped = torch.zeros(linear.stamp_ctas, dtype=torch.bool)
+    stamped[[0, ctas - 1] if points == "sampled" else slice(0, ctas)] = True
+    assert (counters[stamped] == launches).all() and (counters[~stamped] == 0).all()
     ring = words[linear.stamp_ctas :].view(stamps.RING, linear.stamp_ctas, 8)
     for seq in range(launches):
-        rec = ring[seq, :ctas]
+        rec = ring[seq, stamped]
         assert (rec[:, 0] == seq).all()
         t = rec[:, 1:]
         live = t > 0

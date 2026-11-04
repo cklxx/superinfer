@@ -52,9 +52,11 @@ Stamping (``stamp``, diagnostic, ``hopper/stamps.py``): thread 0 of each CTA
 records %globaltimer at entry (t0), after the grid wait (t1), with X staged
 (t2), after its own MMAs (t3), with every consumer's partial in shared memory
 (t4), after the split-K reduce (t5) and after its stores (t6); ``stamp`` 2
-keeps only t0, t1 and t6. Each point goes to a 64-byte shared-memory record
-as it is taken (no register lives across the kernel); the thread writes the
-record to the ring at exit.
+keeps only t0, t1 and t6. Each point goes to a 64-byte shared-memory record as
+it is taken (no register lives across the kernel); the thread writes the record
+to the ring at exit. ``stamp`` 3 (sampled) keeps t0, t1, t2 and t6 in the first
+and last CTA only, which claim their ring slot at entry so that the atomic's
+round trip is off the exit path.
 
 Every launch uses programmatic dependent launch and triggers its dependents
 right after its prologue.
@@ -139,6 +141,13 @@ class DenseFp8Gemm:
             + 16
             + (64 if stamp else 0)
         )
+
+    def stamping(self, tidx, cta):
+        """Whether this thread writes the CTA's stamp record."""
+        if const_expr(self.stamp == 3):
+            last = cute.arch.grid_dim()[0] - 1
+            return (tidx == 0) & ((cta == 0) | (cta == last))
+        return tidx == 0
 
     @cute.jit
     def __call__(
@@ -463,9 +472,12 @@ class DenseFp8Gemm:
         tidx, _, _ = cute.arch.thread_idx()
         cta, _, _ = cute.arch.block_idx()
         t_entry = Int64(0)
+        seq = Int32(0)
         if const_expr(self.stamp > 0):  # noqa: SIM102
-            if tidx == 0:
+            if self.stamping(tidx, cta):
                 t_entry = globaltimer()
+                if const_expr(self.stamp == 3):
+                    seq = atom_add_u32(stamps + Int64(cta) * 8, Int32(1))
         warp = tidx // 32
         lane = tidx % 32
 
@@ -481,7 +493,7 @@ class DenseFp8Gemm:
         s_xbar = s_slot + self.slot_bytes
         s_stamp = s_xbar + 16
         if const_expr(self.stamp > 0):  # noqa: SIM102
-            if tidx == 0:
+            if self.stamping(tidx, cta):
                 sts_u64(s_stamp + 8, t_entry)
                 for i in cutlass.range_constexpr(2, 8):
                     sts_u64(s_stamp + 8 * i, Int64(0))
@@ -570,7 +582,7 @@ class DenseFp8Gemm:
                     )
             cute.arch.griddepcontrol_wait()
             if const_expr(self.stamp > 0):  # noqa: SIM102
-                if tidx == 0:
+                if self.stamping(tidx, cta):
                     sts_u64(s_stamp + 16, globaltimer())
             if const_expr(cn > 1):
                 cluster_wait_acquire()  # the peers' X barriers are armed
@@ -639,9 +651,12 @@ class DenseFp8Gemm:
                         sts_u32(s_amax + tok * 4, mx)
                 named_bar_sync(14, nct)
 
-            if const_expr(self.stamp == 1):  # noqa: SIM102
-                if tidx == 0:
+            if const_expr(self.stamp in (1, 3)):  # noqa: SIM102
+                if self.stamping(tidx, cta):
                     sts_u64(s_stamp + 24, globaltimer())
+                    if const_expr(self.stamp == 3):
+                        # X has landed, so the entry atomic has long returned.
+                        sts_u64(s_stamp, Int64(seq))
             ngi = warp // self.kg
             kgi = warp % self.kg
             g = lane // 4
@@ -818,9 +833,12 @@ class DenseFp8Gemm:
                     )
                 self.release_stage(cta, tidx, sst, stage)
             if const_expr(self.stamp > 0):  # noqa: SIM102
-                if tidx == 0:
+                if self.stamping(tidx, cta):
                     sts_u64(s_stamp + 56, globaltimer())
-                    seq = atom_add_u32(stamps + Int64(cta) * 8, Int32(1))
+                    if const_expr(self.stamp == 3):
+                        seq = Int32(lds_u64(s_stamp))
+                    else:
+                        seq = atom_add_u32(stamps + Int64(cta) * 8, Int32(1))
                     rec = (
                         stamps
                         + Int64(max_ctas) * 8
