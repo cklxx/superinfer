@@ -1015,9 +1015,10 @@ def test_indexer_stamps_are_ordered_and_leave_the_output_unchanged(
     monkeypatch, tmp_path
 ):
     """With ``hopper/stamps.py`` stamps (diagnostic) on a candidate-source
-    indexer, a 6-row step's logits, top-k, candidate blocks and bitmap equal
-    the unstamped step's, and each IdxLogits CTA and IdxSelect2 row writes one
-    record per launch with non-decreasing phase times."""
+    indexer, a 6-row step's logits, candidate blocks and bitmap equal the
+    unstamped step's bitwise and its top-k rows as sets, and each IdxLogits
+    CTA and IdxSelect2 row writes one record per launch with non-decreasing
+    phase times."""
     from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
         fused_indexer,
         stamps,
@@ -1085,8 +1086,12 @@ def test_indexer_stamps_are_ordered_and_leave_the_output_unchanged(
 
     plain, _, _ = step(False)
     got, buffers, launches = step(True)
-    for a, b in zip(plain, got):
-        assert torch.equal(a.view(torch.int32), b.view(torch.int32))
+    logits, topk, blocks, bits = plain
+    assert torch.equal(logits.view(torch.int32), got[0].view(torch.int32))
+    # cooperative_topk places its picks with shared-memory atomics, so only
+    # each row's set is reproducible, not its order.
+    assert torch.equal(topk.sort(1).values, got[1].sort(1).values)
+    assert torch.equal(blocks, got[2]) and torch.equal(bits, got[3])
     assert buffers is not None
     for kind, ctas in (("logits", 132), ("select", rows)):
         buffer, slots = buffers[kind]
