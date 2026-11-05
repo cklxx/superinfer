@@ -9,16 +9,19 @@ import torch
 
 from vllm.distributed import get_tp_group
 from vllm.forward_context import get_forward_context
+from vllm.logger import init_logger
 from vllm.model_executor.kernels.mhc.tilelang import mhc_post_tilelang
 from vllm.model_executor.layers.fused_moe.moe_output import MoEOutput
 from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
 from vllm.model_executor.layers.layernorm import RMSNorm
 from vllm.models.deepseek_v41.attention import DeepseekV4Indexer
+from vllm.superinfer_flags import flag
 
 from ..attention.step import AttentionStep, StepMla, StepTables
 from ..boundary.boundary import Boundaries, BoundaryState
 from ..moe.step import MoEStep
 from . import attn_chain, fused_indexer, kernels
+from .dense import DenseFp8Linear
 from .moe import HopperLowBatchMoE
 from .sparse_mla import FlashMlaDecode
 
@@ -30,6 +33,14 @@ if TYPE_CHECKING:
     from ..boundary.all_reduce import BoundaryAllReduce
     from ..runtime.decode import DecodeStep
     from .fused_indexer import FusedDecodeIndexer
+
+
+logger = init_logger(__name__)
+
+# Fold the query RMSNorm and RoPE into ``wq_b`` (``DenseFp8Linear.fold_q``) on
+# chain steps of layers without an indexer; the KV half of the norm kernel then
+# runs on a side stream, joined before the MLA reads the SWA cache.
+WQB_FOLD = flag("SUPERINFER_B_WQB_FOLD")
 
 
 class HopperAttentionStep(AttentionStep):
@@ -58,6 +69,19 @@ class HopperAttentionStep(AttentionStep):
         self.fused_indexer = fused_indexer
         self.chain = attn_chain.applies(attn) and isinstance(mla, FlashMlaDecode)
         self._chain_step = False
+        wq_b = self.linears.wq_b
+        self._fold_wq_b = wq_b if isinstance(wq_b, DenseFp8Linear) else None
+        self.fold = (
+            WQB_FOLD
+            and self.chain
+            and attn.indexer is None
+            and self._fold_wq_b is not None
+        )
+        self._fold_args: tuple[torch.Tensor, torch.Tensor] | None = None
+        self._fold_out: torch.Tensor | None = None
+        if self.fold:
+            self._kv_stream = torch.cuda.Stream()
+            self._kv_events = [torch.cuda.Event() for _ in range(2)]
 
     def run(
         self,
@@ -83,7 +107,20 @@ class HopperAttentionStep(AttentionStep):
             "DeepseekSparseSWAMetadata", by_layer[attn.swa_cache_layer.prefix]
         )
         qr_kv, kv_score, indexer_weights = self._input_projections(x, None, step)
-        qr = attn_chain.norm_kv_insert(attn, qr_kv, positions, swa_metadata)
+        wq_b = self._fold_wq_b
+        fold = self.fold and wq_b is not None and wq_b.folds(rows)
+        if fold:
+            # The KV insert leaves the chain; only the MLA below reads it.
+            forked, inserted = self._kv_events
+            forked.record()
+            with torch.cuda.stream(self._kv_stream):
+                forked.wait()
+                attn_chain.norm_kv_insert(attn, qr_kv, positions, swa_metadata)
+                inserted.record()
+            qr = qr_kv
+            self._fold_args = (qr_kv, positions)
+        else:
+            qr = attn_chain.norm_kv_insert(attn, qr_kv, positions, swa_metadata)
         self._chain_step = True
         try:
             q, index_q, index_q_scale, index_weights = self._prepare(
@@ -91,6 +128,9 @@ class HopperAttentionStep(AttentionStep):
             )
         finally:
             self._chain_step = False
+            self._fold_args = self._fold_out = None
+        if fold:
+            self._kv_events[1].wait()
         indexer = attn.indexer
         if indexer is not None and index_q is not None:
             assert index_weights is not None
@@ -129,6 +169,8 @@ class HopperAttentionStep(AttentionStep):
     def _q_rope_kv_insert(
         self, q: torch.Tensor, kv: torch.Tensor | None, positions: torch.Tensor
     ) -> torch.Tensor:
+        if self._fold_out is not None:
+            return self._fold_out
         if self._chain_step:
             return attn_chain.q_rope(self.attn, q, positions)
         return super()._q_rope_kv_insert(q, kv, positions)
@@ -149,7 +191,28 @@ class HopperAttentionStep(AttentionStep):
         step: "DecodeStep",
     ) -> torch.Tensor:
         assert isinstance(qr, torch.Tensor) and qr_scale is None
+        if self._fold_args is not None:
+            qr_kv, positions = self._fold_args
+            attn = self.attn
+            assert self._fold_wq_b is not None
+            self._fold_out = self._fold_wq_b.fold_q(
+                qr_kv,
+                attn.q_norm.weight,
+                float(attn.eps),
+                attn.rotary_emb.cos_sin_cache,
+                positions,
+            )
+            return self._fold_out[:, : attn.n_local_heads]
         return kernels.wq_b(self.attn, self.linears, qr)
+
+    def warm_up_fold(self) -> None:
+        """Compile ``fold_q`` for the chain's row counts."""
+        wq_b = self._fold_wq_b
+        if not self.fold or wq_b is None:
+            return
+        for rows in range(1, attn_chain.MAX_ROWS + 1):
+            if wq_b.folds(rows):
+                wq_b.warm_up_fold(rows, float(self.attn.eps))
 
     def _index_wq_b(
         self,

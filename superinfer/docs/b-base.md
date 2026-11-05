@@ -82,6 +82,20 @@ So `decode_backend=latency_specialized` with default switches runs the PR's deco
 
 `superinfer/kernels/*`: `vllm/` imports `attn_layer`, `index_logits` and the MoE GEMM again, from the pack (`PYTHONPATH=/workspace/si`). Their own checks and benches were written against v0.32.0 internals and are not re-run on this base.
 
+## Hopper decode stack
+
+These act inside the PR's specialized decode. On SM90 they are on unless the switch is set to something other than `1` (`flag()` in `vllm/superinfer_flags.py`).
+
+| Switch | What it does |
+| --- | --- |
+| `SUPERINFER_B_WQB_FOLD` | `wq_b` folds the query RMSNorm and RoPE on layers without an indexer (`hopper/steps.py`) |
+| `SUPERINFER_B_AR_EARLY_RELEASE` | the Lamport AR+mHC consumer releases its PDL dependents before the cross-rank wait (`ops/cute_dsl/all_reduce_mhc.py`) |
+| `SUPERINFER_IDXSELECT_ROW_LOOPS` | IdxSelect2 loops over each row's own blocks, not `max_len` (`hopper/fused_indexer.py`) |
+| `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
+| `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
+
+Run 52 (4xH200 SXM, agentx c1 900 s, synthetic AL 3.51, speed only), all five on vs main: 625.0 vs 623.1 tok/s p50 per user. Paired by request: p50 −0.15%, chunk gap −0.9%, TTFT +60 ms per request (cause not attributed). Accuracy for this stack has not been run.
+
 ## Limits
 
 These are from `si-spec-adopt.md` § 1, read from code at 382b4f475.
