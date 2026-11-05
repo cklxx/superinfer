@@ -51,6 +51,10 @@ DENSE_MAX_ROWS = 16
 CLUSTER_MAX_ROWS = 0 if os.environ.get("SUPERINFER_B_MOE_NO_CLUSTER") == "1" else 16
 if CLUSTER_MAX_ROWS == 0:
     logger.info("SUPERINFER_B_MOE_NO_CLUSTER=1: low-batch MoE without cluster calls")
+# Experiment switch (off unless SUPERINFER_B_MOE_EARLY_ROUTE=1): every CTA of a
+# dense logits-routed call routes all rows itself, so its chunk table and
+# routed weight loads need not wait for the row CTAs.
+EARLY_ROUTE = os.environ.get("SUPERINFER_B_MOE_EARLY_ROUTE") == "1"
 # The fused shared expert beats or ties the stock one on its side stream up to
 # here.
 SHARED_MAX_ROWS = 144
@@ -299,6 +303,8 @@ class LaunchConfig(NamedTuple):
     gemm2_stages: int
     # The stamped variant (STAMPS_DIR).
     stamps: bool = False
+    # Route in every CTA (EARLY_ROUTE; dense logits-routed calls).
+    early_route: bool = False
 
 
 def launch_config(
@@ -318,6 +324,7 @@ def launch_config(
         # Above 8 rows the cluster's partial slot takes the fifth stage.
         gemm2_stages=4 if cluster and rows > 8 else 5,
         stamps=bool(STAMPS_DIR),
+        early_route=EARLY_ROUTE and dense and not ids_mode,
     )
 
 
@@ -342,6 +349,7 @@ def _compiled(config: LaunchConfig):
         stamps=_stamps(torch.device("cuda", torch.accelerator.current_device_index()))
         if config.stamps
         else None,
+        early_route=config.early_route,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())

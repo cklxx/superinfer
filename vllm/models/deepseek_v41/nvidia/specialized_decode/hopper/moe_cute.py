@@ -321,9 +321,13 @@ def _route_row(
     lane: Int32,
     experts: cutlass.Constexpr,
     top_k: cutlass.Constexpr,
+    sid=None,
+    own=None,
 ):
     """DSv4 top-k of row r (one warp): score = sqrt(softplus), key = score + bias,
-    lowest id on ties; weights = scores / sum x routed scaling."""
+    lowest id on ties; weights = scores / sum x routed scaling. With ``sid``
+    (early routing) the ids go to shared memory at ``sid``, and to ``ids`` /
+    ``wts`` only for row ``own``."""
     per_lane = experts // 32
     sc = cute.make_rmem_tensor((per_lane,), Float32)
     ky = cute.make_rmem_tensor((per_lane,), Float32)
@@ -368,8 +372,14 @@ def _route_row(
             my_s = s_sel
     if lane < top_k:
         wv = my_s * (Float32(ROUTED_SCALING) * rcp(tot))
-        stg_i32(ids + (Int64(r) * top_k + lane) * 4, my_id)
-        stg_f32(wts + (Int64(r) * top_k + lane) * 4, wv)
+        if cutlass.const_expr(sid is None):
+            stg_i32(ids + (Int64(r) * top_k + lane) * 4, my_id)
+            stg_f32(wts + (Int64(r) * top_k + lane) * 4, wv)
+        else:
+            sts32(sid + (r * top_k + lane) * 4, Uint32(my_id))
+            if r == own:
+                stg_i32(ids + (Int64(r) * top_k + lane) * 4, my_id)
+                stg_f32(wts + (Int64(r) * top_k + lane) * 4, wv)
 
 
 def red_bytes(ns2):
@@ -443,6 +453,8 @@ def _route_row2(
     top_k: cutlass.Constexpr,
     image: cutlass.Constexpr,
     halves: cutlass.Constexpr = True,
+    sid=None,
+    own=None,
 ):
     """_route_row on the two published partial-logit halves; image sentinel
     tokens (lo <= id < lo + 5) use ``bias_vl``."""
@@ -502,8 +514,14 @@ def _route_row2(
             my_s = s_sel
     if lane < top_k:
         wv = my_s * (Float32(ROUTED_SCALING) * rcp(tot))
-        stg_i32(ids + (Int64(r) * top_k + lane) * 4, my_id)
-        stg_f32(wts + (Int64(r) * top_k + lane) * 4, wv)
+        if cutlass.const_expr(sid is None):
+            stg_i32(ids + (Int64(r) * top_k + lane) * 4, my_id)
+            stg_f32(wts + (Int64(r) * top_k + lane) * 4, wv)
+        else:
+            sts32(sid + (r * top_k + lane) * 4, Uint32(my_id))
+            if r == own:
+                stg_i32(ids + (Int64(r) * top_k + lane) * 4, my_id)
+                stg_f32(wts + (Int64(r) * top_k + lane) * 4, wv)
 
 
 @cute.jit
@@ -582,6 +600,7 @@ class LowBatchMoEKernel:
         experts: int = MAX_EXPERTS,
         top_k: int = MAX_TOPK,
         stamps=None,
+        early_route: bool = False,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -598,6 +617,9 @@ class LowBatchMoEKernel:
         self.chunk_target = chunk_target
         self.ids_mode = ids_mode
         self.dense = dense
+        # Dense logits-routed calls: every CTA routes all rows into its own
+        # shared memory, so the chunk table needs no cross-CTA row wait.
+        self.early_route = early_route and dense and not ids_mode
         self.smem = smem_bytes(ns1, ns2, self.cluster)
         # moe.MoEStamps (addresses baked in as constants) or None; stamped,
         # 4 B a warp past the plain layout hold wait start clocks.
@@ -853,20 +875,25 @@ class LowBatchMoEKernel:
         s_rcof: Int32,
         s_tot: Int32,
         r0: Int32,
+        s_ids: Int32,
     ):
         """Active experts in increasing id order -> one row chunk each with all
         Npad token columns and the routed tokens' mask."""
         npad = (M + 7) // 8 * 8
         for i in cutlass.range(tid, self.experts, NTHR, unroll=1):
             sts32(s_tmask + i * 4, Uint32(0))
-        if cutlass.const_expr(not self.ids_mode):  # noqa: SIM102
+        if cutlass.const_expr(not self.ids_mode and not self.early_route):  # noqa: SIM102
             if tid == 0:
                 self._mark(F_T_ROWWAIT0, True)
                 self._wait_rows(cnt, M)
                 self._mark(F_T_ROWWAIT1, True)
         cute.arch.sync_threads()
         if tid < M * self.top_k:
-            ex = ldg_cg_i32(ids + Int64(tid) * 4)
+            ex = Int32(0)
+            if cutlass.const_expr(self.early_route):
+                ex = Int32(lds32(s_ids + tid * 4))
+            else:
+                ex = ldg_cg_i32(ids + Int64(tid) * 4)
             smem_atom_or(s_tmask + ex * 4, Uint32(1) << Uint32(tid // self.top_k))
         cute.arch.sync_threads()
         if warp == 0:
@@ -2212,8 +2239,44 @@ class LowBatchMoEKernel:
         if cutlass.const_expr(self.shared):
             nsh_rc = Int32(1) if self.dense else (M + 31) // 32
         if cutlass.const_expr(self.dense):
+            if cutlass.const_expr(self.early_route):  # noqa: SIM102
+                # Warps 5..9, beside the row CTA's quantizing warps 0..4
+                # (the publish barrier then also waits for warps 5..7).
+                if warp >= 5:  # noqa: SIM102
+                    for r in cutlass.range(warp - 5, M, NCW + 2 - 5, unroll=1):
+                        if cutlass.const_expr(self.image):
+                            _route_row2(
+                                logits,
+                                bias,
+                                ldg_i64(maps + 1024 + 9 * 8),
+                                xgs,
+                                Int32(ldg_i64(maps + 1024 + 10 * 8)),
+                                ids,
+                                wts,
+                                r,
+                                lane,
+                                self.experts,
+                                self.top_k,
+                                True,
+                                False,
+                                s_ids,
+                                bid,
+                            )
+                        else:
+                            _route_row(
+                                logits,
+                                bias,
+                                ids,
+                                wts,
+                                r,
+                                lane,
+                                self.experts,
+                                self.top_k,
+                                s_ids,
+                                bid,
+                            )
             if bid < M:
-                if cutlass.const_expr(self.image):
+                if cutlass.const_expr(self.image and not self.early_route):
                     if warp == 0:
                         _route_row2(
                             logits,
@@ -2230,7 +2293,7 @@ class LowBatchMoEKernel:
                             True,
                             False,
                         )
-                elif cutlass.const_expr(not self.ids_mode):  # noqa: SIM102
+                elif cutlass.const_expr(not self.ids_mode and not self.early_route):  # noqa: SIM102
                     if warp == 0:
                         _route_row(
                             logits, bias, ids, wts, bid, lane, self.experts, self.top_k
@@ -2241,7 +2304,7 @@ class LowBatchMoEKernel:
                 if warp < NCW:
                     self._publish_row(cnt, tid)
             n_rc = self._front_dense(
-                ids, cnt, M, tid, warp, lane, tab, s_mask, s_off, s_tot, nsh_rc
+                ids, cnt, M, tid, warp, lane, tab, s_mask, s_off, s_tot, nsh_rc, s_ids
             )
             if cutlass.const_expr(self.shared):
                 npad = (M + 7) // 8 * 8
