@@ -1,0 +1,30 @@
+== 61044 VLLM::EngineCor
+Error: Permission denied (os error 13)
+
+Caused by:
+    Permission denied (os error 13)
+== 61377 VLLM::Worker_TP
+Error: Permission denied (os error 13)
+
+Caused by:
+    Permission denied (os error 13)
+== 61378 VLLM::Worker_TP
+Error: Permission denied (os error 13)
+
+Caused by:
+    Permission denied (os error 13)
+== 61379 VLLM::Worker_TP
+Error: Permission denied (os error 13)
+
+Caused by:
+    Permission denied (os error 13)
+== 61380 VLLM::Worker_TP
+Error: Permission denied (os error 13)
+
+Caused by:
+    Permission denied (os error 13)
+== 66278 bash
+Error: Permission denied (os error 13)
+
+Caused by:
+    Permission denied (os error 13)
