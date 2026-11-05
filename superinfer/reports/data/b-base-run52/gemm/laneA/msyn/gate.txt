@@ -1,0 +1,1 @@
+SYN msyn p50 - avg - n - chunk-gap p50 - ms AL - INVALID (no server; AL None not 3.51+-0.1; no aiperf export) (MEASURED speed only, agentx 1.0.12 c1, synthetic sampler AL 3.51, bar 600; accuracy pending: the synthetic sampler is accuracy-blind, accuracy comes from the main/stack gates)

@@ -1,0 +1,10 @@
+executor 1
+standdown 3
+no_superinfer 0
+fold 0
+arx 0
+tg 0
+moeoff 0
+moe43 1
+synthetic_cfg_lines 2
+tree main
