@@ -40,11 +40,12 @@ if TYPE_CHECKING:
 # Opt-in: superinfer's back-half kernel takes the attention from forward_mqa
 # through wo_b (superinfer/kernels/attn_layer/back_half.py).
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
-# On top, layers without a compressor or indexer run as one launch.
-_LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
-# The one launch takes the next boundary's mHC coefficients
+# Opt-in: layers without a compressor or indexer run as one launch. Off by
+# default: the latency-specialized executor runs the decode steps it would take.
+_LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True, default_on=False)
+# Opt-in: the one launch takes the next boundary's mHC coefficients
 # (ops/mhc.MHCStats) off the mHC side stream.
-_MHC_STATS = flag("SUPERINFER_ATTN_MHC_STATS", needs_superinfer=True)
+_MHC_STATS = flag("SUPERINFER_ATTN_MHC_STATS", needs_superinfer=True, default_on=False)
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):

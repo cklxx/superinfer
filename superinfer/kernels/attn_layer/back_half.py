@@ -63,10 +63,10 @@ def _ext():
         name="attn_back_half",
         sources=[str(_DIR / "back_half.cu")],
         build_directory=str(build),
-        extra_cflags=["-O3", "-std=c++17"],
+        extra_cflags=["-O3", "-std=c++20"],
         extra_cuda_cflags=[
             "-O3",
-            "-std=c++17",
+            "-std=c++20",
             "-gencode=arch=compute_90a,code=sm_90a",
             "-gencode=arch=compute_89,code=sm_89",
         ],
