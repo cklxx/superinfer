@@ -910,6 +910,66 @@ def test_low_batch_moe_matches_the_stock_moe(
                 assert shared is None
 
 
+@pytest.mark.parametrize(
+    "num_experts,top_k", MOE_SHAPES, ids=[f"e{e}k{k}" for e, k in MOE_SHAPES]
+)
+def test_low_batch_moe_early_route_is_bitwise_equal(
+    dist_init, workspace_init, monkeypatch, num_experts, top_k
+):
+    """``SUPERINFER_B_MOE_EARLY_ROUTE``: every CTA routing the rows itself gives
+    the in-kernel routing's ids, weights, route-to-row map, routed rows and
+    shared output bit for bit, at every dense row count."""
+    from vllm.config import KernelConfig, VllmConfig, set_current_vllm_config
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import moe
+
+    config = VllmConfig(kernel_config=KernelConfig(moe_backend="humming"))
+    with set_current_vllm_config(config):
+        layer, _ = _stock_moe(num_experts, top_k)
+        gate_up_w, gate_up_s = _mxfp8_weight(2 * MOE_INTER, MOE_HIDDEN, seed=3)
+        down_w, down_s = _mxfp8_weight(MOE_HIDDEN, MOE_INTER, seed=4)
+        gate_up, _ = _humming_linear(gate_up_w, gate_up_s, [MOE_INTER, MOE_INTER])
+        down, _ = _humming_linear(down_w, down_s)
+        g = torch.Generator(device=DEVICE).manual_seed(1)
+        bias = torch.randn(num_experts, generator=g, device=DEVICE) * 0.05
+        call = moe.HopperLowBatchMoE.of(
+            SimpleNamespace(
+                experts=layer,
+                n_activated_experts=top_k,
+                scoring_func="sqrtsoftplus",
+                renormalize=True,
+                routed_scaling_factor=1.5,
+                swiglu_limit=10.0,
+                use_native_mega_moe=False,
+                image_sentinel_lo=0,
+                shared_experts=SimpleNamespace(gate_up_proj=gate_up, down_proj=down),
+                gate=SimpleNamespace(
+                    e_score_correction_bias=bias, bias_vl=None, tid2eid=None
+                ),
+            )
+        )
+        assert call is not None
+        for m in (1, 2, 6, 8, 12, 16):
+            x = torch.randn(m, MOE_HIDDEN, generator=g, device=DEVICE).bfloat16()
+            logits = torch.randn(m, num_experts, generator=g, device=DEVICE)
+            runs = []
+            for early in (False, True):
+                monkeypatch.setattr(moe, "EARLY_ROUTE", early)
+                assert call._config(m, False, False).early_route == early
+                routed, shared = call(x, router_logits=logits)
+                route = routed.expanded_idx_to_permuted_idx
+                runs.append(
+                    [
+                        call.workspace.ids[: m * top_k].clone(),
+                        routed.expert_weights.clone(),
+                        route.clone(),
+                        routed.gemm2_permuted[route.long()].clone(),
+                        shared.clone(),
+                    ]
+                )
+            for name, a, b in zip(("ids", "weights", "route", "rows", "shared"), *runs):
+                assert torch.equal(a, b), (m, name)
+
+
 # ------------------------------------------------------------ fused FP8 indexer
 
 
