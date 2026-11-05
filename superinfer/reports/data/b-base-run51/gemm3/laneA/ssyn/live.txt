@@ -1,0 +1,10 @@
+executor 1
+standdown 3
+no_superinfer 0
+fold 1
+arx 4
+tg 1
+moeoff 0
+gpu_procs 4
+rowl_env 4/4
+regrid_env 0/4

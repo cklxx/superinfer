@@ -1,0 +1,10 @@
+{
+  "summary_source": "/workspace/out/gemm2m/msyn/x1/aiperf_artifacts/profile_export_aiperf.json",
+  "requests_source": "/workspace/out/gemm2m/msyn/x1/aiperf_artifacts/profile_export.jsonl",
+  "preserved": [
+    "profile_export_aiperf.json",
+    "profile_export.jsonl",
+    "request_keys.json"
+  ],
+  "profiling_requests": 136
+}
