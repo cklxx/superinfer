@@ -41,6 +41,13 @@ publish kernel (``_SharedOnlyPublishDeviceKernel``). It reads ``stage_state[0]``
 after its grid wait, which the previous consumer wrote; the consumer, the next
 kernel, reads ``stage_state[1]`` after its own grid wait, after this grid.
 
+Folding (``fold``, ``wq_b`` only, ``sk`` 1): X is the raw ``fused_wqa_wkv``
+output; each token's 1280 query columns are RMS-normalized in shared memory
+right after staging, with ``attn_cute.QkvNorm``'s warp-0 arithmetic, and the
+epilogue applies ``attn_cute.QRope``'s GPT-J RoPE to dims 448..511 of each
+head from the BF16-rounded sums, writing the padded ``[M, 64, 512]`` query.
+Both match the unfused kernels bitwise.
+
 Every launch uses programmatic dependent launch and triggers its dependents
 right after its prologue.
 """
@@ -51,7 +58,10 @@ from cuda.bindings.driver import CUstream
 from cutlass import Float32, Int32, Int64, const_expr
 from cutlass.cute.arch import inline_ptx
 
+from .attn_cute import bf2, ldf_nc, ldg4_nc, ldi64_cg, pk, rsqrt_approx, warp_sum
+
 DMA_WARPS = 2
+FOLD_K, FOLD_HEAD, FOLD_ROPE0 = 1280, 512, 448
 
 
 class DenseFp8Gemm:
@@ -68,6 +78,8 @@ class DenseFp8Gemm:
         xr: X rows (16 k each) staged per CTA, even.
         prec: 0 f16 operands, 1 bf16 operands.
         pub: also publish into a Lamport mailbox.
+        fold: fold the query RMSNorm into the X stage and RoPE into the
+            epilogue (``wq_b``; ``eps`` is the norm's epsilon).
 
     """
 
@@ -84,6 +96,8 @@ class DenseFp8Gemm:
         prec: int,
         pub: int,
         cn: int = 1,
+        fold: int = 0,
+        eps: float = 0.0,
     ):
         assert (4 * tw) % wm == 0 and S % (2 * kg) == 0
         self.nt, self.mpad, self.tw, self.S, self.NS = nt, 8 * nt, tw, S, NS
@@ -94,6 +108,8 @@ class DenseFp8Gemm:
         self.prec, self.pub = prec, pub
         assert sk * cn <= 8
         self.cn = cn
+        self.fold, self.eps = fold, eps
+        assert not fold or (sk == 1 and not pub)
         self.w_bytes = S * tw * 1024
         self.s_bytes = (S // 2) * tw * 64
         self.stage_bytes = self.w_bytes + self.s_bytes
@@ -132,11 +148,14 @@ class DenseFp8Gemm:
         sst: Int64,
         rank_cap: Int32,
         tp_cap: Int32,
+        gamma: Int64,
+        cos_sin: Int64,
+        pos: Int64,
         stream: CUstream,
     ):
         T = N // (64 * self.tw)
         args = [x, w, s, y, M, N, K, Np, ldx, ldy, n_group, x_gstride]
-        args += [mc, sst, rank_cap, tp_cap]
+        args += [mc, sst, rank_cap, tp_cap, gamma, cos_sin, pos]
         if const_expr(self.sk * self.cn > 1):
             self.kernel(*args).launch(
                 grid=[T * self.sk, 1, 1],
@@ -319,16 +338,81 @@ class DenseFp8Gemm:
 
     @cute.jit
     def store_out(
-        self, yg, tok, col, v0, v1, v2, v3, ldy, N, mc, stage, rank_cap, tp_cap
+        self,
+        yg,
+        tok,
+        col,
+        v0,
+        v1,
+        v2,
+        v3,
+        ldy,
+        N,
+        mc,
+        stage,
+        rank_cap,
+        tp_cap,
+        cos_sin,
+        pos,
     ):
         lo = pack_bf16x2(v0, v1)
         hi = pack_bf16x2(v2, v3)
+        if const_expr(self.fold == 1):
+            d = col % FOLD_HEAD
+            if d >= FOLD_ROPE0:
+                lo, hi = self.rope_pairs(lo, hi, tok, d - FOLD_ROPE0, cos_sin, pos)
         stg_b32x2(yg + Int64(tok * ldy + col) * 2, lo, hi)
         if const_expr(self.pub == 1):
             slot = Int64(stage * tp_cap + rank_cap + tok) * Int64(N) + Int64(col)
             stmc_b32x2(
                 mc + slot * 2, clear_negzero_bf16x2(lo), clear_negzero_bf16x2(hi)
             )
+
+    @cute.jit
+    def rope_pairs(self, lo, hi, tok, d, cos_sin, pos):
+        """``QRope`` of the two GPT-J pairs (dims ``d``..``d + 3`` of the 64
+        RoPE dims) in BF16 words ``lo``, ``hi`` of token ``tok``."""
+        p = ldi64_cg(pos + Int64(tok) * 8)
+        cb = cos_sin + (p * Int64(64) + Int64(d // 2)) * 4
+        c0 = ldf_nc(cb)
+        c1 = ldf_nc(cb + 4)
+        s0 = ldf_nc(cb + 128)
+        s1 = ldf_nc(cb + 132)
+        xe, xo = bf2(lo)
+        lo = pk(xe * c0 - xo * s0, xe * s0 + xo * c0)
+        xe, xo = bf2(hi)
+        hi = pk(xe * c1 - xo * s1, xe * s1 + xo * c1)
+        return lo, hi
+
+    @cute.jit
+    def norm_x(self, sx, warp, lane, M, wq):
+        """``QkvNorm``'s warp-0 RMSNorm of each token's staged query, in place
+        (one warp per token, lane chunks ``lane + 32 i`` of 8 columns)."""
+        for tok in cutlass.range(warp, M, self.cw):
+            row = sx + tok * self.x_pitch
+            x = cute.make_rmem_tensor(20, Int32)
+            for i in cutlass.range_constexpr(5):
+                x0, x1, x2, x3 = lds_v4(row + (lane + 32 * i) * 16)
+                x[4 * i], x[4 * i + 1], x[4 * i + 2], x[4 * i + 3] = x0, x1, x2, x3
+            ss = Float32(0.0)
+            for j in cutlass.range_constexpr(20):
+                lo, hi = bf2(x[j])
+                ss = ss + lo * lo + hi * hi
+            ss = warp_sum(ss)
+            rs = rsqrt_approx(ss / Float32(1280.0) + Float32(self.eps))
+            o = cute.make_rmem_tensor(20, Int32)
+            for j in cutlass.range_constexpr(20):
+                lo, hi = bf2(x[j])
+                wl, wh = bf2(wq[j])
+                o[j] = pk(lo * rs * wl, hi * rs * wh)
+            for i in cutlass.range_constexpr(5):
+                sts_v4_b32(
+                    row + (lane + 32 * i) * 16,
+                    o[4 * i],
+                    o[4 * i + 1],
+                    o[4 * i + 2],
+                    o[4 * i + 3],
+                )
 
     @cute.jit
     def release_stage(self, cta, tidx, sst, stage):
@@ -356,6 +440,9 @@ class DenseFp8Gemm:
         sst: Int64,
         rank_cap: Int32,
         tp_cap: Int32,
+        gamma: Int64,
+        cos_sin: Int64,
+        pos: Int64,
     ):
         S, NS, tw, nt, sk = self.S, self.NS, self.tw, self.nt, self.sk
         tidx, _, _ = cute.arch.thread_idx()
@@ -445,6 +532,17 @@ class DenseFp8Gemm:
         else:
             ctid = tidx
             nct = self.cw * 32
+            wq = cute.make_rmem_tensor(20, Int32)
+            if const_expr(self.fold == 1):
+                # The norm weight is static: load it before the grid wait.
+                for i in cutlass.range_constexpr(5):
+                    w0, w1, w2, w3 = ldg4_nc(gamma + Int64((lane + 32 * i) * 16))
+                    wq[4 * i], wq[4 * i + 1], wq[4 * i + 2], wq[4 * i + 3] = (
+                        w0,
+                        w1,
+                        w2,
+                        w3,
+                    )
             cute.arch.griddepcontrol_wait()
             if const_expr(cn > 1):
                 cluster_wait_acquire()  # the peers' X barriers are armed
@@ -482,6 +580,9 @@ class DenseFp8Gemm:
             while xdone == 0:
                 xdone = mbar_try_wait(s_xbar, Int32(0))
             named_bar_sync(14, nct)
+            if const_expr(self.fold == 1):
+                self.norm_x(sx, warp, lane, M, wq)
+                named_bar_sync(14, nct)
             if const_expr(self.prec == 0):
                 # Per-token |x| max -> 2^-kx pre-scale; bf16 -> f16 in place.
                 for tok in cutlass.range(warp, M, self.cw):
@@ -639,6 +740,8 @@ class DenseFp8Gemm:
                             stage,
                             rank_cap,
                             tp_cap,
+                            cos_sin,
+                            pos,
                         )
                     self.release_stage(cta, tidx, sst, stage)
                 else:
@@ -665,6 +768,8 @@ class DenseFp8Gemm:
                         stage,
                         rank_cap,
                         tp_cap,
+                        cos_sin,
+                        pos,
                     )
                 self.release_stage(cta, tidx, sst, stage)
 
