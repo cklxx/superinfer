@@ -1,0 +1,5 @@
+pid, used_gpu_memory [MiB]
+61378, 134230 MiB
+61380, 134230 MiB
+61379, 134230 MiB
+61377, 134230 MiB

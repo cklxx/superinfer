@@ -1,0 +1,1 @@
+lane=A gpus=0,1,2,3 port=8000 cpus=none tree=v4 levers=fold,arx,regrid,tg nsys=0 extra_env= serve_env=SUPERINFER_ATTN_LAYER=0,SUPERINFER_ATTN_MHC_STATS=0
