@@ -618,6 +618,7 @@ class PCPManager:
             real_seq_lens.zero_()
         seq_lens[num_local_reqs:].zero_()
         is_padding = input_buffers.is_padding[:num_local_tokens_padded]
+        input_buffers.is_padding_state = None
         is_padding[:num_local_tokens].fill_(False)
         is_padding[num_local_tokens:].fill_(True)
         if num_local_tokens_padded > num_local_tokens:

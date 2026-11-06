@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from vllm.superinfer_flags import flag
 from vllm.triton_utils import tl, triton
 from vllm.utils import random_uuid
 from vllm.utils.math_utils import cdiv
@@ -29,9 +30,23 @@ class InputBuffers:
         self.input_ids = torch.zeros(max_num_tokens, dtype=torch.int32, device=device)
         self.positions = torch.zeros(max_num_tokens, dtype=torch.int64, device=device)
         self.is_padding = torch.zeros(max_num_tokens, dtype=torch.bool, device=device)
-        self.query_start_loc = torch.zeros(
-            max_num_reqs + 1, dtype=torch.int32, device=device
-        )
+        # (num_tokens, num_tokens_padded) is_padding was last filled for; None
+        # after any other writer.
+        self.is_padding_state: tuple[int, int] | None = None
+        self.packed_h2d = flag("SUPERINFER_DECODE_PREP_LITE", default_on=False)
+        if self.packed_h2d:
+            # idx_mapping (int64), cu_num_logits, query_start_loc: one H2D.
+            n = max_num_reqs + 1
+            self.packed = torch.zeros(
+                2 * max_num_reqs + 2 * n, dtype=torch.int32, device=device
+            )
+            self.idx_mapping = self.packed[: 2 * max_num_reqs].view(torch.int64)
+            self.cu_num_logits = self.packed[2 * max_num_reqs : 2 * max_num_reqs + n]
+            self.query_start_loc = self.packed[2 * max_num_reqs + n :]
+        else:
+            self.query_start_loc = torch.zeros(
+                max_num_reqs + 1, dtype=torch.int32, device=device
+            )
         self.seq_lens = torch.zeros(max_num_reqs, dtype=torch.int32, device=device)
         # DCP: per-request local seq_lens buffer
         self.dcp_local_seq_lens = torch.zeros(
@@ -183,6 +198,7 @@ class InputBatch:
         positions = input_buffers.positions[:num_tokens].zero_()
 
         input_buffers.is_padding[:num_tokens].fill_(is_padding)
+        input_buffers.is_padding_state = None
         is_padding = input_buffers.is_padding[:num_tokens]
 
         logits_indices = query_start_loc[1:] - 1

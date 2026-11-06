@@ -1398,20 +1398,32 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         num_tokens_after_padding = max(num_tokens, batch_desc.num_tokens)
         assert num_tokens > 0
         is_padding = self.input_buffers.is_padding[:num_tokens_after_padding]
-        if envs.VLLM_MOE_SKIP_PADDING:
+        padding_state = (num_tokens, num_tokens_after_padding)
+        if envs.VLLM_MOE_SKIP_PADDING and (
+            not self.input_buffers.packed_h2d
+            or self.input_buffers.is_padding_state != padding_state
+        ):
             is_padding[:num_tokens].fill_(False)
             is_padding[num_tokens:].fill_(True)
+            self.input_buffers.is_padding_state = padding_state
 
         req_ids = batch_req_state.req_ids
         num_scheduled_tokens_np = batch_req_state.num_scheduled_tokens
         idx_mapping_np = batch_req_state.idx_mapping_np
-        idx_mapping = async_tensor_h2d(
-            idx_mapping_np, device=self.device, dtype=torch.int64
-        )
         num_reqs = len(req_ids)
-
         # Get the number of draft tokens for each request.
         draft_tokens = scheduler_output.scheduled_spec_decode_tokens
+        # One H2D for idx_mapping, cu_num_logits and query_start_loc into
+        # persistent buffers (SUPERINFER_DECODE_PREP_LITE).
+        packed_h2d = (
+            self.input_buffers.packed_h2d
+            and self.adaptive_verification is None
+            and (draft_tokens or self.model_state.num_new_sampled_tokens_per_step != 1)
+        )
+        if not packed_h2d:
+            idx_mapping = async_tensor_h2d(
+                idx_mapping_np, device=self.device, dtype=torch.int64
+            )
         num_draft_tokens_per_req = None
         if not draft_tokens and self.model_state.num_new_sampled_tokens_per_step == 1:
             # No draft token scheduled (common case).
@@ -1440,7 +1452,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             cu_num_logits_np = np.empty(num_reqs + 1, dtype=np.int32)
             cu_num_logits_np[0] = 0
             np.cumsum(num_logits, out=cu_num_logits_np[1:])
-            cu_num_logits = async_tensor_h2d(cu_num_logits_np, device=self.device)
+            if not packed_h2d:
+                cu_num_logits = async_tensor_h2d(cu_num_logits_np, device=self.device)
 
         # The general branch also serves a no-draft batch with k != 1, and
         # compact_batch's budget is only primed when drafts are scheduled.
@@ -1469,7 +1482,23 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         # Some attention backends like FA3 require query_start_loc to be non-decreasing.
         query_start_loc_np[num_reqs + 1 :] = num_tokens
         query_start_loc = self.input_buffers.query_start_loc
-        async_tensor_h2d(query_start_loc_np, out=query_start_loc)
+        if packed_h2d:
+            logger.info_once(
+                "SUPERINFER_DECODE_PREP_LITE live: one H2D for idx_mapping, "
+                "cu_num_logits and query_start_loc."
+            )
+            buffers = self.input_buffers
+            packed_np = np.zeros(buffers.packed.numel(), dtype=np.int32)
+            packed_np[: 2 * num_reqs].view(np.int64)[:] = idx_mapping_np
+            n = self.max_num_reqs + 1
+            cu = 2 * self.max_num_reqs
+            packed_np[cu : cu + num_reqs + 1] = cu_num_logits_np
+            packed_np[cu + n :] = query_start_loc_np
+            async_tensor_h2d(packed_np, out=buffers.packed)
+            idx_mapping = buffers.idx_mapping[:num_reqs]
+            cu_num_logits = buffers.cu_num_logits[: num_reqs + 1]
+        else:
+            async_tensor_h2d(query_start_loc_np, out=query_start_loc)
         if adaptive_verification is not None:
             (
                 cu_num_logits,
@@ -2383,6 +2412,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 input_batch,
                 draft_tokens[:, :num_spec_tokens]
                 if prepared_drafts
+                # Only the shape is read without structured output: no gather.
+                else self.req_states.draft_tokens[
+                    : input_batch.num_reqs, :num_spec_tokens
+                ]
+                if self.input_buffers.packed_h2d
+                and not input_batch.has_structured_output_reqs
                 else self.req_states.draft_tokens[
                     input_batch.idx_mapping, :num_spec_tokens
                 ],
