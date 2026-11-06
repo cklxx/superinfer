@@ -260,8 +260,9 @@ class SmallDecode(_Common):
     ``attn_cute.CombineInvRope`` (bitwise), writing the wo_a input to ``rot``:
     after its partial each CTA arrives on the step counter ``sync`` [count,
     generation] and waits for the whole grid, which must be co-resident (one
-    CTA per SM; the host checks the SM budget). Its dependents launch only
-    after that barrier, so none can take an SM first.
+    CTA per SM; the host checks the SM budget). It releases its dependents at
+    entry as the unfused kernel does: they launch only after every CTA has
+    released them, so the whole grid is resident by then.
 
     ``stamp`` (fused only): thread 0 of each CTA stores ``%globaltimer`` at
     entry, at the grid release, after its partial, at the barrier release and
@@ -486,8 +487,7 @@ class SmallDecode(_Common):
         warp = cute.arch.make_warp_uniform(cute.arch.warp_idx())
         lane = cute.arch.lane_idx()
         tw = tidx % 128
-        if const_expr(not self.fused):
-            cute.arch.griddepcontrol_launch_dependents()
+        cute.arch.griddepcontrol_launch_dependents()
         stamp_at = stamps + Int64(split + g * SPL) * 40
         if const_expr(self.stamp):  # noqa: SIM102
             if tidx == 0:
@@ -827,7 +827,6 @@ class SmallDecode(_Common):
                 while cur == gen:
                     cur = ld_acquire_i32(sync + 4)
         cute.arch.sync_threads()
-        cute.arch.griddepcontrol_launch_dependents()
         if const_expr(self.stamp):  # noqa: SIM102
             if tidx == 0:
                 st_global_u64(stamp_at + 24, globaltimer())
