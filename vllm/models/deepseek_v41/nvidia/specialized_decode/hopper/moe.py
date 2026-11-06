@@ -52,6 +52,12 @@ EARLY_DOWN_PROJ = os.environ.get("SUPERINFER_MOE_EARLY_DOWN_PROJ") == "1"
 # shared memory.
 DEEP_RING = os.environ.get("SUPERINFER_MOE_DEEP_RING") == "1"
 DEEP_RING_MAX_ROWS = 8
+# Experiment switch (off unless SUPERINFER_MOE_LEAN_CONSUMER=1), dense calls of
+# at most LEAN_CONSUMER_MAX_ROWS rows: the consumers are compiled for one 8-row
+# group only, with double-buffered A fragments, so ptxas pipelines the wgmmas
+# instead of serializing every one (C7511 on the all-widths kernel).
+LEAN_CONSUMER = os.environ.get("SUPERINFER_MOE_LEAN_CONSUMER") == "1"
+LEAN_CONSUMER_MAX_ROWS = 8
 # The fused shared expert beats or ties the stock one on its side stream up to
 # here.
 SHARED_MAX_ROWS = 144
@@ -212,6 +218,8 @@ class LaunchConfig(NamedTuple):
     # GEMM1 ring stages; compact stages (DEEP_RING).
     gemm1_stages: int = 3
     compact_stages: bool = False
+    # LEAN_CONSUMER (dense calls of <= 8 rows).
+    lean_consumer: bool = False
 
 
 def launch_config(
@@ -235,6 +243,7 @@ def launch_config(
         early_down_proj=EARLY_DOWN_PROJ and cluster,
         gemm1_stages=4 if deep else 3,
         compact_stages=deep,
+        lean_consumer=LEAN_CONSUMER and dense and rows <= LEAN_CONSUMER_MAX_ROWS,
     )
 
 
@@ -259,6 +268,7 @@ def _compiled(config: LaunchConfig):
         top_k=config.top_k,
         early_down_proj=config.early_down_proj,
         compact_stages=config.compact_stages,
+        lean_consumer=config.lean_consumer,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())

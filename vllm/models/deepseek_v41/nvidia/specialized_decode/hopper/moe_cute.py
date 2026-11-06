@@ -555,6 +555,7 @@ class LowBatchMoEKernel:
         top_k: int = MAX_TOPK,
         early_down_proj: bool = False,
         compact_stages: bool = False,
+        lean_consumer: bool = False,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -563,6 +564,9 @@ class LowBatchMoEKernel:
         self.per_lane = experts // 32
         self.cluster = cluster and dense
         self.edp = early_down_proj and self.cluster
+        # consumers compiled for one 8-row group (N = 8) only, wgmma pipelined
+        assert not lean_consumer or dense
+        self.lean = lean_consumer
         self.nchs_d = nchs
         assert not self.cluster or nchs % 2 == 0  # chunk parity == cluster rank
         self.shared = shared
@@ -1127,6 +1131,7 @@ class LowBatchMoEKernel:
         NS = self.ns1
         g = lane // 4
         t = lane % 4
+        af2 = cute.make_rmem_tensor((8,), Uint32)
         for i in cutlass.range_constexpr(N // 2):
             acc[i] = Float32(0.0)
         for js in cutlass.range(nst, unroll=1):
@@ -1137,9 +1142,8 @@ class LowBatchMoEKernel:
             qb = cute.make_rmem_tensor((6,), Uint32)
             ws0 = st + G1_WS + blk * 64 + 8 * g + 2 * R
             _dq_load(st + G1_W + blk * 2048, ws0, ws0 + 128, lane, R, qa)
-            for kb in cutlass.range_constexpr(2):
-                for kk in cutlass.range_constexpr(2):
-                    ki = 2 * kb + kk
+            if cutlass.const_expr(self.lean):
+                for ki in cutlass.range_constexpr(4):
                     if cutlass.const_expr(ki < 3):
                         wn = st + G1_W + ((ki + 1) * 2 + blk) * 2048
                         wsn = (
@@ -1149,16 +1153,46 @@ class LowBatchMoEKernel:
                             _dq_load(wn, wsn, wsn + 128, lane, R, qb)
                         else:
                             _dq_load(wn, wsn, wsn + 128, lane, R, qa)
-                    if cutlass.const_expr(ki % 2 == 0):
-                        _dq_conv(qa, af)
-                    else:
-                        _dq_conv(qb, af)
-                    _wgmma_k64_sw32(N, st + G1_B + ki * 512, af, d, kb * 16, Int32(kk))
-                wgmma_commit()
-                if cutlass.const_expr(kb == 1):
-                    wgmma_wait_n(1)
-                    _pin(N, d, 0)
-                    _promote(N, d, 0, acc, st + self.g1_as, 8, t)
+                    afk = af if ki % 2 == 0 else af2
+                    _dq_conv(qa if ki % 2 == 0 else qb, afk)
+                    _wgmma_k64_sw32(
+                        N, st + G1_B + ki * 512, afk, d, (ki // 2) * 16, Int32(ki % 2)
+                    )
+                    wgmma_commit()
+                    if cutlass.const_expr(ki < 3):
+                        wgmma_wait_n(1)
+                    if cutlass.const_expr(ki == 2):
+                        _pin(N, d, 0)
+                        _promote(N, d, 0, acc, st + self.g1_as, 8, t)
+            else:
+                for kb in cutlass.range_constexpr(2):
+                    for kk in cutlass.range_constexpr(2):
+                        ki = 2 * kb + kk
+                        if cutlass.const_expr(ki < 3):
+                            wn = st + G1_W + ((ki + 1) * 2 + blk) * 2048
+                            wsn = (
+                                st
+                                + G1_WS
+                                + ((2 * (ki + 1)) * 2 + blk) * 64
+                                + 8 * g
+                                + 2 * R
+                            )
+                            if cutlass.const_expr(ki % 2 == 0):
+                                _dq_load(wn, wsn, wsn + 128, lane, R, qb)
+                            else:
+                                _dq_load(wn, wsn, wsn + 128, lane, R, qa)
+                        if cutlass.const_expr(ki % 2 == 0):
+                            _dq_conv(qa, af)
+                        else:
+                            _dq_conv(qb, af)
+                        _wgmma_k64_sw32(
+                            N, st + G1_B + ki * 512, af, d, kb * 16, Int32(kk)
+                        )
+                    wgmma_commit()
+                    if cutlass.const_expr(kb == 1):
+                        wgmma_wait_n(1)
+                        _pin(N, d, 0)
+                        _promote(N, d, 0, acc, st + self.g1_as, 8, t)
             wgmma_wait_n(0)
             _pin(N, d, 16)
             _promote(N, d, 16, acc, st + self.g1_as + 4, 8, t)
@@ -1687,6 +1721,7 @@ class LowBatchMoEKernel:
         NS = self.ns2
         t = lane % 4
         g = lane // 4
+        af2 = cute.make_rmem_tensor((8,), Uint32)
         for i in cutlass.range_constexpr(N // 2):
             acc[i] = Float32(0.0)
         for js in cutlass.range(NPAIR // K2S, unroll=1):
@@ -1705,12 +1740,15 @@ class LowBatchMoEKernel:
                         _dq_load(wn, wsn, wsn + 128, lane, R, qb)
                     else:
                         _dq_load(wn, wsn, wsn + 128, lane, R, qa)
+                afk = af
+                if cutlass.const_expr(self.lean and ki % 2 == 1):
+                    afk = af2
                 if cutlass.const_expr(ki % 2 == 0):
-                    _dq_conv(qa, af)
+                    _dq_conv(qa, afk)
                 else:
-                    _dq_conv(qb, af)
+                    _dq_conv(qb, afk)
                 _wgmma_k64(
-                    N, st + G2_B + ki * 512, 1536, af, d, (ki % 2) * 16, Int32(0)
+                    N, st + G2_B + ki * 512, 1536, afk, d, (ki % 2) * 16, Int32(0)
                 )
                 wgmma_commit()
                 if cutlass.const_expr(ki > 0):
@@ -2465,8 +2503,8 @@ class LowBatchMoEKernel:
                     G = (ncol + 7) // 8
                     f13 = Float32(1.0)
                     ush = SH_U1 // (tsh % 32)
-                    if e == E_SH:
-                        if G == 1:
+                    if cutlass.const_expr(self.lean):
+                        if e == E_SH:
                             stage, phase = self._consume1_sh(
                                 8,
                                 ush,
@@ -2481,10 +2519,11 @@ class LowBatchMoEKernel:
                                 acc,
                                 d,
                             )
-                        elif G == 2:
-                            stage, phase = self._consume1_sh(
-                                16,
-                                ush,
+                        else:
+                            f13 = ldg_f32(g13 + _i64(e) * 4) * Float32(64.0)
+                            stage, phase = self._consume1(
+                                8,
+                                UPC,
                                 stage,
                                 phase,
                                 sbase,
@@ -2495,11 +2534,110 @@ class LowBatchMoEKernel:
                                 lane,
                                 acc,
                                 d,
+                                af,
+                            )
+                    else:
+                        if e == E_SH:
+                            if G == 1:
+                                stage, phase = self._consume1_sh(
+                                    8,
+                                    ush,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full,
+                                    empty,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                            elif G == 2:
+                                stage, phase = self._consume1_sh(
+                                    16,
+                                    ush,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full,
+                                    empty,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                            elif G == 3:
+                                stage, phase = self._consume1_sh(
+                                    24,
+                                    ush,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full,
+                                    empty,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                            else:
+                                stage, phase = self._consume1_sh(
+                                    32,
+                                    ush,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full,
+                                    empty,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                        else:
+                            f13 = ldg_f32(g13 + _i64(e) * 4) * Float32(64.0)
+                        if e == E_SH:
+                            pass
+                        elif G == 1:
+                            stage, phase = self._consume1(
+                                8,
+                                UPC,
+                                stage,
+                                phase,
+                                sbase,
+                                full,
+                                empty,
+                                blk,
+                                R,
+                                lane,
+                                acc,
+                                d,
+                                af,
+                            )
+                        elif G == 2:
+                            stage, phase = self._consume1(
+                                16,
+                                UPC,
+                                stage,
+                                phase,
+                                sbase,
+                                full,
+                                empty,
+                                blk,
+                                R,
+                                lane,
+                                acc,
+                                d,
+                                af,
                             )
                         elif G == 3:
-                            stage, phase = self._consume1_sh(
+                            stage, phase = self._consume1(
                                 24,
-                                ush,
+                                UPC,
                                 stage,
                                 phase,
                                 sbase,
@@ -2510,11 +2648,12 @@ class LowBatchMoEKernel:
                                 lane,
                                 acc,
                                 d,
+                                af,
                             )
                         else:
-                            stage, phase = self._consume1_sh(
+                            stage, phase = self._consume1(
                                 32,
-                                ush,
+                                UPC,
                                 stage,
                                 phase,
                                 sbase,
@@ -2525,75 +2664,8 @@ class LowBatchMoEKernel:
                                 lane,
                                 acc,
                                 d,
+                                af,
                             )
-                    else:
-                        f13 = ldg_f32(g13 + _i64(e) * 4) * Float32(64.0)
-                    if e == E_SH:
-                        pass
-                    elif G == 1:
-                        stage, phase = self._consume1(
-                            8,
-                            UPC,
-                            stage,
-                            phase,
-                            sbase,
-                            full,
-                            empty,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                    elif G == 2:
-                        stage, phase = self._consume1(
-                            16,
-                            UPC,
-                            stage,
-                            phase,
-                            sbase,
-                            full,
-                            empty,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                    elif G == 3:
-                        stage, phase = self._consume1(
-                            24,
-                            UPC,
-                            stage,
-                            phase,
-                            sbase,
-                            full,
-                            empty,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                    else:
-                        stage, phase = self._consume1(
-                            32,
-                            UPC,
-                            stage,
-                            phase,
-                            sbase,
-                            full,
-                            empty,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
                     r0 = blk * 64 + 16 * R + g
                     dsm = Int32(0)
                     if cutlass.const_expr(self.cluster):  # noqa: SIM102
@@ -2729,8 +2801,8 @@ class LowBatchMoEKernel:
                     G = (ncol + 7) // 8
                     n0 = 128 * nbp + 64 * blk + 16 * R + g
                     e = Int32(lds32(tab + rc * 4))
-                    if e == E_SH:
-                        if G == 1:
+                    if cutlass.const_expr(self.lean):
+                        if e == E_SH:
                             stage, phase = self._consume2_sh(
                                 8,
                                 stage,
@@ -2745,8 +2817,102 @@ class LowBatchMoEKernel:
                                 d,
                             )
                             self._store_rows(8, acc, sh, off, ncol, mask, n0, lane)
+                        else:
+                            stage, phase = self._consume2(
+                                8,
+                                stage,
+                                phase,
+                                sbase,
+                                full2,
+                                empty2,
+                                blk,
+                                R,
+                                lane,
+                                acc,
+                                d,
+                                af,
+                            )
+                            self._store_rows(8, acc, y, off, ncol, mask, n0, lane)
+                    else:
+                        if e == E_SH:
+                            if G == 1:
+                                stage, phase = self._consume2_sh(
+                                    8,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full2,
+                                    empty2,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                                self._store_rows(8, acc, sh, off, ncol, mask, n0, lane)
+                            elif G == 2:
+                                stage, phase = self._consume2_sh(
+                                    16,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full2,
+                                    empty2,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                                self._store_rows(16, acc, sh, off, ncol, mask, n0, lane)
+                            elif G == 3:
+                                stage, phase = self._consume2_sh(
+                                    24,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full2,
+                                    empty2,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                                self._store_rows(24, acc, sh, off, ncol, mask, n0, lane)
+                            else:
+                                stage, phase = self._consume2_sh(
+                                    32,
+                                    stage,
+                                    phase,
+                                    sbase,
+                                    full2,
+                                    empty2,
+                                    blk,
+                                    R,
+                                    lane,
+                                    acc,
+                                    d,
+                                )
+                                self._store_rows(32, acc, sh, off, ncol, mask, n0, lane)
+                        elif G == 1:
+                            stage, phase = self._consume2(
+                                8,
+                                stage,
+                                phase,
+                                sbase,
+                                full2,
+                                empty2,
+                                blk,
+                                R,
+                                lane,
+                                acc,
+                                d,
+                                af,
+                            )
+                            self._store_rows(8, acc, y, off, ncol, mask, n0, lane)
                         elif G == 2:
-                            stage, phase = self._consume2_sh(
+                            stage, phase = self._consume2(
                                 16,
                                 stage,
                                 phase,
@@ -2758,10 +2924,11 @@ class LowBatchMoEKernel:
                                 lane,
                                 acc,
                                 d,
+                                af,
                             )
-                            self._store_rows(16, acc, sh, off, ncol, mask, n0, lane)
+                            self._store_rows(16, acc, y, off, ncol, mask, n0, lane)
                         elif G == 3:
-                            stage, phase = self._consume2_sh(
+                            stage, phase = self._consume2(
                                 24,
                                 stage,
                                 phase,
@@ -2773,10 +2940,11 @@ class LowBatchMoEKernel:
                                 lane,
                                 acc,
                                 d,
+                                af,
                             )
-                            self._store_rows(24, acc, sh, off, ncol, mask, n0, lane)
+                            self._store_rows(24, acc, y, off, ncol, mask, n0, lane)
                         else:
-                            stage, phase = self._consume2_sh(
+                            stage, phase = self._consume2(
                                 32,
                                 stage,
                                 phase,
@@ -2788,72 +2956,9 @@ class LowBatchMoEKernel:
                                 lane,
                                 acc,
                                 d,
+                                af,
                             )
-                            self._store_rows(32, acc, sh, off, ncol, mask, n0, lane)
-                    elif G == 1:
-                        stage, phase = self._consume2(
-                            8,
-                            stage,
-                            phase,
-                            sbase,
-                            full2,
-                            empty2,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                        self._store_rows(8, acc, y, off, ncol, mask, n0, lane)
-                    elif G == 2:
-                        stage, phase = self._consume2(
-                            16,
-                            stage,
-                            phase,
-                            sbase,
-                            full2,
-                            empty2,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                        self._store_rows(16, acc, y, off, ncol, mask, n0, lane)
-                    elif G == 3:
-                        stage, phase = self._consume2(
-                            24,
-                            stage,
-                            phase,
-                            sbase,
-                            full2,
-                            empty2,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                        self._store_rows(24, acc, y, off, ncol, mask, n0, lane)
-                    else:
-                        stage, phase = self._consume2(
-                            32,
-                            stage,
-                            phase,
-                            sbase,
-                            full2,
-                            empty2,
-                            blk,
-                            R,
-                            lane,
-                            acc,
-                            d,
-                            af,
-                        )
-                        self._store_rows(32, acc, y, off, ncol, mask, n0, lane)
+                            self._store_rows(32, acc, y, off, ncol, mask, n0, lane)
             griddep_launch()
         cute.arch.sync_threads()
         if tid == 0:
