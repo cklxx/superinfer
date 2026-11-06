@@ -26,9 +26,14 @@ from vllm.models.deepseek_v41.common.engram import (
     Engram,
     _fused_engram_post_wkv_kernel,
 )
+from vllm.superinfer_flags import flag
 from vllm.triton_utils import triton
 
 logger = init_logger(__name__)
+
+# Layer 1's MoE waits for the chains: LowBatchMoE needs all its CTAs resident,
+# and a rank whose all-gather CTAs get no SMs would stall it on every peer.
+ENGRAM_JOIN_BEFORE_MOE = flag("SUPERINFER_ENGRAM_JOIN_BEFORE_MOE", default_on=False)
 
 
 # WKV kernels that keep no workspace shared with GEMMs on other streams
@@ -90,6 +95,11 @@ class EngramPrefetch:
                 "up to %d rows.",
                 max_rows,
             )
+            if ENGRAM_JOIN_BEFORE_MOE:
+                logger.info_once(
+                    "SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits "
+                    "for the Engram WKV chains."
+                )
 
     def start(self, num_tokens: int) -> None:
         """Start every layer's WKV chain once its lookup is done."""
@@ -109,6 +119,12 @@ class EngramPrefetch:
                 out[:num_tokens].copy_(kv)
             done.record(stream)
             self._pending.add(engram)
+
+    def wait(self) -> None:
+        """Make the current stream wait for the started chains, which stay
+        pending for their layers' ``forward``."""
+        if self._pending:
+            torch.cuda.current_stream().wait_stream(self.stream)
 
     def join(self) -> None:
         """Make the current stream wait for every chain no layer waited for."""

@@ -58,7 +58,7 @@ from ..attention.indexer import OVERLAP_MAX_ROWS, CandidateOverlap
 from ..attention.sparse_mla import SparseIndexTables, SparseMlaDecode
 from ..attention.step import AttentionStep, StepMla, StepTables
 from ..boundary.boundary import Boundaries, BoundaryState
-from ..engram.prefetch import EngramPrefetch
+from ..engram.prefetch import ENGRAM_JOIN_BEFORE_MOE, EngramPrefetch
 from ..moe.routed_expert_gemm import build_routed_expert_gemms
 from ..moe.step import MoEStep
 from .metadata_graphs import RECORDABLE_BUILDERS
@@ -348,7 +348,7 @@ class SpecializedDecode:
             if engram_hashes is not None and step.engram_prefetch:
                 self.engram.start(x.shape[0])
             state: BoundaryState | None = None
-            for plan in self.plans:
+            for index, plan in enumerate(self.plans):
                 layer = plan.layer
                 quant = None
                 if state is None:
@@ -378,6 +378,8 @@ class SpecializedDecode:
                 state.pending = plan.attention.run(layer_input, quant, positions, step)
                 bound.join(step)
                 state, ffn_input, _, _ = bound.sublayer(layer, True, state, step)
+                if index == 1 and ENGRAM_JOIN_BEFORE_MOE:
+                    self.engram.wait()
                 state.pending = plan.moe.run(ffn_input, input_ids, step)
                 bound.join(step)
             assert state is not None
