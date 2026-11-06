@@ -644,11 +644,12 @@ def test_fp32_index_key_store(ratio):
 # --------------------------------------------------------------- Engram
 
 
+@pytest.mark.parametrize("wait", [False, True])
 @pytest.mark.parametrize("masked", [False, True])
-def test_engram_wkv_prefetch_matches_inline(masked):
+def test_engram_wkv_prefetch_matches_inline(masked, wait):
     """The Engram WKV started on a side stream right after its (slow) host
     lookup, replayed from a CUDA graph, gives the stock forward's output
-    bitwise."""
+    bitwise, also when an earlier wait leaves the chain to its layer."""
     from tests.kernels.test_engram import _make_embedding
 
     hc_mult, dim, max_tokens = 4, 256, 16
@@ -688,6 +689,9 @@ def test_engram_wkv_prefetch_matches_inline(masked):
         def run(hashes=hashes, hidden=hidden, mask=mask, num_tokens=num_tokens):
             engram.prepare_embeddings(hashes)
             prefetch.start(num_tokens)
+            if wait:
+                prefetch.wait()
+                assert engram in prefetch._pending
             out = prefetch.forward(engram, hidden, hashes, mask)
             prefetch.join()
             return out
