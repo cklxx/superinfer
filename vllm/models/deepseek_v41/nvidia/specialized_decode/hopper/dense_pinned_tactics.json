@@ -1,0 +1,197 @@
+{
+ "version": 1,
+ "device": "NVIDIA H200 NVL (1785 MHz), TP4 per-rank shapes, verify rows 6 + draft rows 5",
+ "sources": {
+  "dt1r2": "fdc77979 / 6ac99d189",
+  "dt1r3-wqb": "33b7ff4c / fe85b4b20",
+  "dt2r1-verify": "c415b635 / a62b87b6f (rm 0/2 kernel unchanged in 07b7dc8ca)",
+  "dt2r3-draft": "07b677a2 / 27b0887aa (kernel 07b7dc8ca)"
+ },
+ "provenance": {
+  "engram_wkv:6": "dt2r1-verify",
+  "index_wq_b:6": "dt1r2",
+  "shared_down:6": "dt1r2",
+  "wo_a:6": "dt2r1-verify",
+  "wo_b:6": "dt2r1-verify",
+  "wq_b:6": "dt1r3-wqb",
+  "wqa_wkv:6": "dt2r1-verify",
+  "wo_b:5": "dt2r3-draft",
+  "wo_a:5": "dt2r3-draft",
+  "wqa_wkv:5": "dt2r3-draft"
+ },
+ "entries": [
+  {
+   "seam": "engram_wkv",
+   "rows": 6,
+   "n": 6400,
+   "k": 6144,
+   "cute": [
+    4,
+    8,
+    4,
+    2,
+    1,
+    4,
+    0,
+    1,
+    0
+   ]
+  },
+  {
+   "seam": "index_wq_b",
+   "rows": 6,
+   "n": 4096,
+   "k": 1280,
+   "cute": [
+    1,
+    16,
+    7,
+    2,
+    4,
+    1,
+    0,
+    2,
+    0
+   ]
+  },
+  {
+   "seam": "shared_down",
+   "rows": 6,
+   "n": 5120,
+   "k": 576,
+   "cute": [
+    1,
+    8,
+    8,
+    2,
+    4,
+    1,
+    0,
+    8,
+    0
+   ]
+  },
+  {
+   "seam": "wo_a",
+   "rows": 6,
+   "n": 2048,
+   "k": 4096,
+   "cute": [
+    2,
+    32,
+    2,
+    2,
+    2,
+    4,
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "seam": "wo_b",
+   "rows": 6,
+   "n": 5120,
+   "k": 2048,
+   "cute": [
+    2,
+    32,
+    2,
+    2,
+    2,
+    2,
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "seam": "wq_b",
+   "rows": 6,
+   "n": 8192,
+   "k": 1280,
+   "cute": [
+    2,
+    16,
+    5,
+    2,
+    2,
+    1,
+    0,
+    8,
+    0
+   ]
+  },
+  {
+   "seam": "wqa_wkv",
+   "rows": 6,
+   "n": 1792,
+   "k": 5120,
+   "cute": [
+    2,
+    16,
+    5,
+    2,
+    2,
+    4,
+    0,
+    2,
+    2
+   ]
+  },
+  {
+   "seam": "wo_b",
+   "rows": 5,
+   "n": 5120,
+   "k": 2048,
+   "cute": [
+    4,
+    8,
+    5,
+    2,
+    1,
+    4,
+    0,
+    2,
+    2
+   ]
+  },
+  {
+   "seam": "wo_a",
+   "rows": 5,
+   "n": 2048,
+   "k": 4096,
+   "cute": [
+    2,
+    32,
+    2,
+    2,
+    2,
+    4,
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "seam": "wqa_wkv",
+   "rows": 5,
+   "n": 1792,
+   "k": 5120,
+   "cute": [
+    2,
+    16,
+    5,
+    2,
+    2,
+    4,
+    0,
+    2,
+    2
+   ]
+  }
+ ],
+ "excluded": {
+  "wq_b:5": "draft wq_b pin (sk2 rm2) was timed on the plain call; it would turn off the draft's wq_b fold (folds() needs sk 1), so DISPATCH is kept"
+ }
+}

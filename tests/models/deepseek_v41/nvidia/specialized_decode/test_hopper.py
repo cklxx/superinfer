@@ -8,6 +8,7 @@ graph. Needs one SM90 GPU; under a minute.
 Run: pytest -v tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py
 """
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -520,6 +521,69 @@ def test_dense_calls_match_the_stock_linear(seam):
         assert _rel(got, stock) < 8e-3, (m, _rel(got, stock))
         if linear.publishes(m):
             assert torch.equal(linear(x), got), m
+
+
+def test_dense_pinned_tactic_takes_its_shape_only(tmp_path, monkeypatch):
+    """``SUPERINFER_DENSE_FP8_PINNED_TACTICS``: the pinned geometry serves its
+    (seam, rows, n, k) call, correctly; other row counts keep ``DISPATCH``."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
+
+    n, k = DENSE_SHAPES["wo_b"]
+    pinned = dense.Cute(1, 16, 5, 2, 4, 2, 0, 2)
+    assert pinned != dense.choice("wo_b", 6)
+    entry = {"seam": "wo_b", "rows": 6, "n": n, "k": k, "cute": list(pinned)}
+    path = tmp_path / "pinned.json"
+    path.write_text(json.dumps({"version": 1, "entries": [entry]}))
+    monkeypatch.setenv("SUPERINFER_DENSE_FP8_PINNED_TACTICS", str(path))
+    monkeypatch.setattr(dense, "PINNED", dense._load_pinned())
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(
+        "wo_b", layer.weight, layer.weight_scale, n, k, humming
+    )
+    assert linear._choice(6) == pinned
+    assert linear._choice(5) == dense.choice("wo_b", 5)
+    x = torch.randn(6, k, device=DEVICE).bfloat16()
+    assert _rel(linear(x), x.float() @ _dequant(w, scales).t()) < 5e-3
+
+
+def test_dense_shipped_pinned_tactics_fit_their_shapes():
+    """The table that is on by default parses and every pinned CuTe tactic
+    fits its (rows, n, k); a bad entry would silently fall back to Humming."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
+
+    entries = json.loads(dense.PINNED_TACTICS.read_text())["entries"]
+    assert entries
+    for e in entries:
+        assert dense.cute_fits(dense.Cute(*e["cute"]), e["rows"], e["n"], e["k"]), e
+
+
+@pytest.mark.parametrize("cn", [1, 2])
+def test_dense_split_k_reduce_modes_give_the_same_bits(cn):
+    """The split-K reduce modes (``Cute.rm``: cluster barriers, global
+    workspace with a last-arriver count, ``st.async`` pushes) sum the same
+    partials in the same order: equal outputs, also on repeated calls (the
+    workspace counters reset)."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
+
+    n, k = DENSE_SHAPES["wo_b"]
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(
+        "wo_b", layer.weight, layer.weight_scale, n, k, humming
+    )
+    x = torch.randn(6, k, device=DEVICE).bfloat16()
+    c = dense.Cute(2, 16, 5, 2, 2, 2, 0, cn)
+    outs = {}
+    for rm in (0, 1, 2) if cn == 1 else (0, 2):
+        g = c._replace(rm=rm)
+        assert dense.cute_fits(g, 6, n, k)
+        linear._choice = lambda rows, g=g: g
+        outs[rm] = [linear(x) for _ in range(3)]
+    want = outs[0][0]
+    assert _rel(want, x.float() @ _dequant(w, scales).t()) < 5e-3
+    for rm, got in outs.items():
+        assert all(torch.equal(o, want) for o in got), rm
 
 
 @pytest.mark.parametrize("rows", [1, 6, 8, 24, 48])
