@@ -10,7 +10,8 @@ timing, both arms must agree bitwise on exact-sum weights; the agreement on
 random weights (last-bit bias differences) is printed for information.
 
 Run: python benchmarks/kernels/benchmark_dspark_markov_fused_bias.py [--sweep]
-(--sweep also times other in-kernel bias launches: rank chunk, stages, warps).
+(--sweep also times other in-kernel bias launches: rank chunk, stages, warps;
+--profile-arm off|on replays one arm 3 times inside an NVTX range "ks", for ncu).
 """
 
 import argparse
@@ -183,6 +184,16 @@ def bench(args) -> None:
             print(f"{name} - off: {med[name] - med['off']:+.1f} us per step (median)")
 
 
+def profile(args) -> None:
+    case = make_case(args, exact=False, seed=1)
+    graph = make_arm(args, case, fused=args.profile_arm == "on")[0]
+    torch.cuda.nvtx.range_push("ks")
+    for _ in range(3):
+        graph.replay()
+    torch.accelerator.synchronize()
+    torch.cuda.nvtx.range_pop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--vocab", type=int, default=129280)
@@ -195,7 +206,11 @@ def main() -> None:
     parser.add_argument("--iters", type=int, default=200)
     parser.add_argument("--skip-check", action="store_true")
     parser.add_argument("--sweep", action="store_true")
+    parser.add_argument("--profile-arm", choices=("off", "on"))
     args = parser.parse_args()
+    if args.profile_arm:
+        profile(args)
+        return
     if not args.skip_check:
         check(args)
     bench(args)
