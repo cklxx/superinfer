@@ -30,7 +30,13 @@ The consumer warps (``4 * tw / wm`` column groups x ``kg`` k groups) wait, load
 X with bulk copies, then consume the stages; the k groups reduce through shared
 memory in a fixed order. K is split ``sk`` ways over a ``(sk, 1, 1)`` cluster,
 whose partials rank 0 sums through distributed shared memory in a fixed order,
-so the result is deterministic. Grouped mode (``wo_a``): output columns
+so the result is deterministic. Reduce mode ``rm`` (``sk`` > 1): 0 as above,
+over cluster barriers; 1 no cluster (``cn`` 1): every CTA stores its partial
+to a global workspace (``gamma``) and the last of its K slice to bump the tile's
+counter (``cos_sin``, u32 per tile, reset by that CTA) sums them in the same
+order; 2 the cluster as in 0, but the peers push with ``st.async`` onto an
+mbarrier of rank 0 and only rank 0 waits. All three give the same bits.
+Grouped mode (``wo_a``): output columns
 ``[g * n_group, (g + 1) * n_group)`` read ``X[:, g * x_gstride : ...]``.
 
 Publishing (``pub``): the epilogue also stores the BF16 output, negative zero
@@ -80,6 +86,7 @@ class DenseFp8Gemm:
         pub: also publish into a Lamport mailbox.
         fold: fold the query RMSNorm into the X stage and RoPE into the
             epilogue (``wq_b``; ``eps`` is the norm's epsilon).
+        rm: split-K reduce mode (module docstring).
 
     """
 
@@ -98,6 +105,7 @@ class DenseFp8Gemm:
         cn: int = 1,
         fold: int = 0,
         eps: float = 0.0,
+        rm: int = 0,
     ):
         assert (4 * tw) % wm == 0 and S % (2 * kg) == 0
         self.nt, self.mpad, self.tw, self.S, self.NS = nt, 8 * nt, tw, S, NS
@@ -110,6 +118,10 @@ class DenseFp8Gemm:
         self.cn = cn
         self.fold, self.eps = fold, eps
         assert not fold or (sk == 1 and not pub)
+        assert rm == 0 or (sk > 1 and not fold and (rm == 2 or cn == 1))
+        self.rm = rm
+        # Launched as a cluster (rm 1 never is).
+        self.cl = sk * cn > 1 and rm != 1
         self.w_bytes = S * tw * 1024
         self.s_bytes = (S // 2) * tw * 64
         self.stage_bytes = self.w_bytes + self.s_bytes
@@ -119,6 +131,8 @@ class DenseFp8Gemm:
         self.red_one = self.mpad * self.red_pitch * 4
         self.red_bytes = kg * self.red_one
         self.slot_bytes = max(sk - 1, 0) * self.mpad * 16 * tw * 16
+        if rm == 1:
+            self.slot_bytes = 0
         self.smem_bytes = (
             NS * self.stage_bytes
             + self.x_bytes
@@ -127,6 +141,7 @@ class DenseFp8Gemm:
             + 16 * NS
             + self.slot_bytes
             + 16
+            + (16 if rm == 2 else 0)
         )
 
     @cute.jit
@@ -156,7 +171,7 @@ class DenseFp8Gemm:
         T = N // (64 * self.tw)
         args = [x, w, s, y, M, N, K, Np, ldx, ldy, n_group, x_gstride]
         args += [mc, sst, rank_cap, tp_cap, gamma, cos_sin, pos]
-        if const_expr(self.sk * self.cn > 1):
+        if const_expr(self.cl):
             self.kernel(*args).launch(
                 grid=[T * self.sk, 1, 1],
                 block=[self.nthreads, 1, 1],
@@ -421,6 +436,158 @@ class DenseFp8Gemm:
                 if tidx == 0:
                     st_global_u32(sst + 4, stage)
 
+    @cute.jit
+    def reduce_global(
+        self,
+        s_red,
+        s_last,
+        ctid,
+        nct,
+        total,
+        t,
+        kidx,
+        ws,
+        cnt,
+        yg,
+        n0c,
+        ldy,
+        N,
+        mc,
+        stage,
+        rank_cap,
+        tp_cap,
+        cta,
+        tidx,
+        sst,
+    ):
+        """``rm`` 1: partial to workspace slot ``(t, kidx)``; the last CTA of
+        the K slice sums slots 0..sk-1 in order, stores and resets the count."""
+        sk, nv4 = self.sk, 16 * self.tw
+        pitch = self.mpad * nv4
+        named_bar_sync(15, nct)
+        base = ws + Int64((t * sk + kidx) * pitch) * 16
+        for e in cutlass.range(ctid, total, nct):
+            v0, v1, v2, v3 = self.sum_slots(
+                s_red + ((e // nv4) * self.red_pitch + (e % nv4) * 4) * 4
+            )
+            stg_f32x4(base + Int64(e) * 16, v0, v1, v2, v3)
+        fence_acq_rel_gpu()
+        named_bar_sync(15, nct)
+        if ctid == 0:
+            sts_u32(s_last, atom_add_acq_rel_u32(cnt + Int64(t) * 4))
+        named_bar_sync(15, nct)
+        if lds_u32(s_last) == sk - 1:
+            fence_acq_rel_gpu()
+            first = ws + Int64(t * sk * pitch) * 16
+            for e in cutlass.range(ctid, total, nct):
+                v0, v1, v2, v3 = ldg_cg_f32x4(first + Int64(e) * 16)
+                for pp in cutlass.range_constexpr(1, sk):
+                    u0, u1, u2, u3 = ldg_cg_f32x4(first + Int64(pp * pitch + e) * 16)
+                    v0 = v0 + u0
+                    v1 = v1 + u1
+                    v2 = v2 + u2
+                    v3 = v3 + u3
+                self.store_out(
+                    yg,
+                    e // nv4,
+                    n0c + (e % nv4) * 4,
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                    ldy,
+                    N,
+                    mc,
+                    stage,
+                    rank_cap,
+                    tp_cap,
+                    Int64(0),
+                    Int64(0),
+                )
+            if ctid == 0:
+                st_global_u32(cnt + Int64(t) * 4, Int32(0))
+            self.release_stage(cta, tidx, sst, stage)
+
+    @cute.jit
+    def reduce_push(
+        self,
+        s_red,
+        s_slot,
+        s_rbar,
+        ctid,
+        nct,
+        total,
+        kidx,
+        cidx,
+        M,
+        yg,
+        n0c,
+        ldy,
+        N,
+        mc,
+        stage,
+        rank_cap,
+        tp_cap,
+        cta,
+        tidx,
+        sst,
+    ):
+        """``rm`` 2: ranks > 0 push into rank 0's slots with ``st.async``,
+        completing bytes on its mbarrier; rank 0 alone waits, then sums as
+        ``rm`` 0 does."""
+        sk, nv4 = self.sk, 16 * self.tw
+        named_bar_sync(15, nct)
+        if const_expr(self.cn == 1):
+            cluster_wait_acquire()  # rank 0's mbarrier is initialized
+        if kidx > 0:
+            rbar = mapa(s_rbar, cidx * sk)
+            for e in cutlass.range(ctid, total, nct):
+                v0, v1, v2, v3 = self.sum_slots(
+                    s_red + ((e // nv4) * self.red_pitch + (e % nv4) * 4) * 4
+                )
+                st_async_f32x4(
+                    mapa(s_slot + ((kidx - 1) * total + e) * 16, cidx * sk),
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                    rbar,
+                )
+        else:
+            if ctid == 0:
+                mbar_arrive_expect_tx(s_rbar, (sk - 1) * total * 16)
+            done = mbar_try_wait(s_rbar, Int32(0))
+            while done == 0:
+                done = mbar_try_wait(s_rbar, Int32(0))
+            for e in cutlass.range(ctid, total, nct):
+                v0, v1, v2, v3 = self.sum_slots(
+                    s_red + ((e // nv4) * self.red_pitch + (e % nv4) * 4) * 4
+                )
+                for pp in cutlass.range_constexpr(sk - 1):
+                    u0, u1, u2, u3 = lds_f32x4(s_slot + (pp * total + e) * 16)
+                    v0 = v0 + u0
+                    v1 = v1 + u1
+                    v2 = v2 + u2
+                    v3 = v3 + u3
+                self.store_out(
+                    yg,
+                    e // nv4,
+                    n0c + (e % nv4) * 4,
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                    ldy,
+                    N,
+                    mc,
+                    stage,
+                    rank_cap,
+                    tp_cap,
+                    Int64(0),
+                    Int64(0),
+                )
+            self.release_stage(cta, tidx, sst, stage)
+
     @cute.kernel
     def kernel(
         self,
@@ -484,6 +651,8 @@ class DenseFp8Gemm:
                 mbar_init(s_full + 8 * i, DMA_WARPS * 32)
                 mbar_init(s_empty + 8 * i, self.cw)
             mbar_init(s_xbar, 1)
+            if const_expr(self.rm == 2):
+                mbar_init(s_xbar + 16, 1)
             fence_mbar_init()
         for i in cutlass.range(tidx, self.red_bytes // 16, self.nthreads):
             sts_f32x4(
@@ -492,7 +661,7 @@ class DenseFp8Gemm:
         if tidx < self.mpad:
             sts_u32(s_amax + tidx * 4, Int32(0))
         cute.arch.sync_threads()
-        if const_expr(sk * cn > 1):
+        if const_expr(self.cl):
             # s_red is zeroed and the X barrier armed before the peers write.
             cluster_arrive_release()
         cute.arch.griddepcontrol_launch_dependents()
@@ -525,9 +694,11 @@ class DenseFp8Gemm:
                     pol,
                 )
                 cp_async_arrive_noinc(s_full + 8 * stage)
-            if const_expr(sk > 1):
+            if const_expr(sk > 1 and self.rm == 0):
                 cluster_wait_acquire()
                 cluster_arrive_release()
+                cluster_wait_acquire()
+            if const_expr(self.rm == 2 and cn == 1):
                 cluster_wait_acquire()
         else:
             ctid = tidx
@@ -687,7 +858,53 @@ class DenseFp8Gemm:
                 # After the grid wait: the previous consumer advanced it.
                 stage = ld_volatile_u32(sst)
             total = M * nv4
-            if const_expr(sk > 1):
+            if const_expr(self.rm == 1):
+                self.reduce_global(
+                    s_red,
+                    s_xbar + 8,
+                    ctid,
+                    nct,
+                    total,
+                    t,
+                    kidx,
+                    gamma,
+                    cos_sin,
+                    yg,
+                    n0c,
+                    ldy,
+                    N,
+                    mc,
+                    stage,
+                    rank_cap,
+                    tp_cap,
+                    cta,
+                    tidx,
+                    sst,
+                )
+            elif const_expr(self.rm == 2):
+                self.reduce_push(
+                    s_red,
+                    s_slot,
+                    s_xbar + 16,
+                    ctid,
+                    nct,
+                    total,
+                    kidx,
+                    cidx,
+                    M,
+                    yg,
+                    n0c,
+                    ldy,
+                    N,
+                    mc,
+                    stage,
+                    rank_cap,
+                    tp_cap,
+                    cta,
+                    tidx,
+                    sst,
+                )
+            elif const_expr(sk > 1):
                 # Push this CTA's partial into its K group's rank 0 slot kidx.
                 named_bar_sync(15, nct)
                 if const_expr(cn == 1):
@@ -1086,6 +1303,41 @@ def st_dsmem_f32x4(addr: Int32, a, b, c, d):
     inline_ptx(
         "st.shared::cluster.v4.f32 [{$r0}], {{$r1}, {$r2}, {$r3}, {$r4}};",
         read_only_args=[addr, a, b, c, d],
+    )
+
+
+def st_async_f32x4(addr: Int32, a, b, c, d, mbar: Int32):
+    inline_ptx(
+        "st.async.shared::cluster.mbarrier::complete_tx::bytes.v4.f32 "
+        "[{$r0}], {{$r1}, {$r2}, {$r3}, {$r4}}, [{$r5}];",
+        read_only_args=[addr, a, b, c, d, mbar],
+    )
+
+
+def stg_f32x4(addr: Int64, a, b, c, d):
+    inline_ptx(
+        "st.global.v4.f32 [{$r0}], {{$r1}, {$r2}, {$r3}, {$r4}};",
+        read_only_args=[addr, a, b, c, d],
+    )
+
+
+def ldg_cg_f32x4(addr: Int64):
+    return inline_ptx(
+        "ld.global.cg.v4.f32 {{$w0}, {$w1}, {$w2}, {$w3}}, [{$r0}];",
+        write_only_types=[Float32, Float32, Float32, Float32],
+        read_only_args=[addr],
+    )
+
+
+def fence_acq_rel_gpu():
+    inline_ptx("fence.acq_rel.gpu;")
+
+
+def atom_add_acq_rel_u32(addr: Int64) -> Int32:
+    return inline_ptx(
+        "atom.add.acq_rel.gpu.global.u32 {$w0}, [{$r0}], 1;",
+        write_only_types=[Int32],
+        read_only_args=[addr],
     )
 
 
