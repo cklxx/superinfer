@@ -38,6 +38,8 @@ LAYERS = {
 # "min" (entry, grid wait and exit: t0, t1, t6) or "sampled" (t0, t1, t2, t6 in
 # the first and last CTA only).
 POINTS = os.environ.get("SUPERINFER_STAMPS_POINTS", "off")
+# DenseFp8Gemm seams to stamp (comma-separated ``DISPATCH`` keys), default all.
+SEAMS = {x for x in os.environ.get("SUPERINFER_STAMPS_SEAMS", "").split(",") if x}
 RING = 64
 RECORD = 8
 

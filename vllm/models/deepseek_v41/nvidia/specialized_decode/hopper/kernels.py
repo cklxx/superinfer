@@ -103,7 +103,9 @@ class AttentionLinears:
         prefix = getattr(attn, "prefix", "")
         if stamps.wanted(prefix) and stamps.POINTS != "off":
             for linear in linears.all():
-                if isinstance(linear, DenseFp8Linear):
+                if isinstance(linear, DenseFp8Linear) and (
+                    not stamps.SEAMS or linear.seam in stamps.SEAMS
+                ):
                     linear.enable_stamps(f"{prefix}.{linear.seam}")
         return linears
 
