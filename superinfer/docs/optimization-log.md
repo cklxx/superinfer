@@ -37,7 +37,7 @@ stack (A) is frozen; its rows follow the B table for reference.
 Accuracy, safe stack (run 56): gsm8k 0.984, long context 0.9974, gsm8k T0.6 0.980, logprob vs stock PASS (max 0.622,
 bound 0.948); main in run 54: 0.984 / 0.9974 / 0.988. Step (run 56 nsys, safe stack, ~136K): median 5211 µs; verify
 graph 4287 µs (82%), draft and post-forward graphs 15.6%, idle 240 µs. Verify critical path: LowBatchMoE 1525 µs
-(34.8%), DenseFp8Gemm 649, SmallDecode 444, Lamport AR 350, IdxLogits 185, CombineInvRope 174, router 146.
+(34.8%), DenseFp8Gemm 649, SmallDecode 444 (≈ 300 real; see the 11-06 SmallDecode row), Lamport AR 350, IdxLogits 185, CombineInvRope 174, router 146.
 [Report](../reports/b-base-run56-2026-11-05.md).
 
 Old stack (A, frozen 11-03):
@@ -162,6 +162,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-05 | MoE early route (every CTA routes all rows locally) | — | MEASURED 1×H200 NVL, real layer 10, real routes: 44.98 vs 43.99 µs (+2.24%, slower 5/5), bitwise | not run e2e; main 623.1 (run 52) | closed |
 | 11-06 | Router GEMM (LLBf16SplitK, 146 µs on the verify chain) | — | MODEL −80 to −120 µs/step from the run 56 critical path; harness for 1×H200 in progress | not run e2e; main 623.1 (run 52) | open |
 | 11-06 | DenseFp8Gemm (649 µs on the verify chain) | — | needs ncu at serving shapes; Johannesburg containers deny it (run 56), so 1×H200 VM next | not run e2e; main 623.1 (run 52) | open |
+| 11-06 | SmallDecode and side-stream contention, B base (run 56 trace re-read) | si-attn/contention-ab 5bf73b3df (harness) | MEASURED: the run 56 chain table over-credits SmallDecode. cpath_ts.py binds a PDL kernel only to preds that ended by its start, so in fold layers wq_b's tail lands on SmallDecode. Real SmallDecode after its last input is 8.0–8.6 µs (fold layers) and 7.5–7.7 (index-source layers), ≈ 300 of the 444 µs/step; ~140 is wq_b fold (credited 23). Side-pair contention on SmallDecode ≤ 15 µs/step. CombineInvRope's busy − run is PDL early start (tail 4.16 µs, overlap 0 in 10,668 of 10,680). GEMM wave effects unmeasured; 1×H200 A/B next. SmallDecode headroom MODEL ≤ ~115 µs/step upper bound; best lever (two key blocks per CTA) MODEL −40 to −50, not cheap | not run e2e; main 623.1 (run 52) | open (A/B); SmallDecode lever parked |
 
 ## Drafting (draft graph and its preparation)
 
