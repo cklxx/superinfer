@@ -28,12 +28,14 @@ and its scales in the Humming layout, a second copy of the weight.
 import json
 import os
 from functools import cache
+from pathlib import Path
 from typing import NamedTuple
 
 import torch
 from torch import nn
 
 from vllm.logger import init_logger
+from vllm.superinfer_flags import flag
 
 logger = init_logger(__name__)
 
@@ -234,13 +236,20 @@ def choice(seam: str, rows: int) -> Cute | dict | None:
     return table[min(above)] if rows > 0 and above else None
 
 
+PINNED_TACTICS = Path(__file__).with_name("dense_pinned_tactics.json")
+
+
 def _load_pinned() -> dict[tuple[str, int, int, int], Cute | dict]:
-    """Tactics pinned per ``(seam, rows, n, k)`` by the JSON file that
-    ``SUPERINFER_DENSE_FP8_PINNED_TACTICS`` names (written by
+    """Tactics pinned per ``(seam, rows, n, k)`` (written by
     ``benchmarks/kernels/benchmark_dense_fp8_tactics.py``); they take
-    precedence over ``DISPATCH``. Unset, nothing is pinned."""
-    path = os.environ.get("SUPERINFER_DENSE_FP8_PINNED_TACTICS", "")
-    if not path:
+    precedence over ``DISPATCH``. On SM90 the table is ``PINNED_TACTICS``
+    (TP4 shapes, measured on H200) unless ``SUPERINFER_DENSE_FP8_PINNED_TACTICS``
+    names another file or is ``0``."""
+    path = os.environ.get("SUPERINFER_DENSE_FP8_PINNED_TACTICS")
+    if path is None or path == "1":
+        on = flag("SUPERINFER_DENSE_FP8_PINNED_TACTICS")
+        path = str(PINNED_TACTICS) if on else ""
+    if path in ("", "0"):
         return {}
     with open(path) as f:
         entries = json.load(f)["entries"]
