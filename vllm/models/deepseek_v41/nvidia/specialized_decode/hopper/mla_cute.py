@@ -535,10 +535,10 @@ class SmallDecode(_Common):
         ch = lane // 8
         tk = wi * 8 + lane % 8 + (wg % 2) * 32
         kbase = kidx_ptr + Int64(g) * Int64(cap) * 4
-        pos = split * BN + tk
+        kpos = split * BN + tk
         vraw = Int32(-1)
         if is_sw and wg >= 1:
-            vraw = ld_cg_b32(kbase + Int64(pos) * 4)
+            vraw = ld_cg_b32(kbase + Int64(kpos) * 4)
         if const_expr(self.has_cu):  # noqa: SIM102
             if not is_sw and tidx == 256:
                 cute.arch.mbarrier_arrive_and_expect_tx(mbar_full, BN * D * 2)
@@ -580,7 +580,7 @@ class SmallDecode(_Common):
                 if valid:
                     self._gather_half(
                         vraw,
-                        pos,
+                        kpos,
                         klen,
                         tk,
                         ch,
@@ -727,7 +727,7 @@ class SmallDecode(_Common):
                 if is_sw:
                     self._gather_half(
                         vraw,
-                        pos,
+                        kpos,
                         klen,
                         tk,
                         ch,
