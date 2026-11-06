@@ -3,13 +3,18 @@
 """Sweep the Hopper DenseFp8Linear tactics per serving shape; write a pinned table.
 
 One H200. Per shape (seam, rows, N, K of a TP4 decode call): the current
-``DISPATCH`` choice is the baseline. Candidates are the legal ``Cute``
-geometries (``cute_fits``), plus Humming tilings where the baseline is Humming.
-Search:
+``DISPATCH`` choice (or the pinned one, with
+``SUPERINFER_DENSE_FP8_PINNED_TACTICS`` set) is the baseline. Candidates are
+the legal ``Cute`` geometries (``cute_fits``), plus Humming tilings where the
+baseline is Humming. Search:
 
-1. structure: every (tw, wm, kg, sk, cn), at the largest fitting stages for S=16
-   (else 8, 32) and the baseline's precision, screened on a short alternation;
-2. refine: the best structures over every fitting (S, NS, prec);
+0. seeds: the baseline and an earlier sweep's finalists (``--seeds LOG``) over
+   every fitting (S, NS, prec) and reduce mode;
+1. structure: every (tw, wm, kg, sk, cn, rm), at each S of 16, 8, 32 with its
+   largest fitting NS (<= 8) and the baseline's precision, the split-K reduce
+   modes rm 1 and 2 first, screened on a short alternation;
+2. refine: the best structures over every fitting (S, NS, prec) and reduce
+   mode, the structures interleaved;
 3. final: the best candidates against the baseline, 5 alternations of (CUDA
    graph of 100 calls) x 100 replays, the first round dropped.
 
@@ -18,10 +23,14 @@ weight from DRAM, and back-to-back calls overlap their weight prefetch with the
 previous call as PDL does in the decode chain. A candidate is kept only if its
 output is bitwise the baseline's, or within the baseline's error to an FP32
 reference (rel L2 <= 1.05x, max abs <= 1.5x). A shape is pinned when its
-winner beats the baseline by >= 2% and >= 0.15 us per call.
+winner beats the baseline by >= 2% and >= 0.15 us per call; a pinned
+baseline stays in the table when nothing beats it. ``DT_RM_MODES`` (default
+0,1,2) limits the reduce modes; ``--preflight`` checks them per shape first.
 
 Usage:
     python benchmarks/kernels/benchmark_dense_fp8_tactics.py --out pinned.json
+    python benchmarks/kernels/benchmark_dense_fp8_tactics.py --seeds old.log ...
+    python benchmarks/kernels/benchmark_dense_fp8_tactics.py --preflight 1
     python benchmarks/kernels/benchmark_dense_fp8_tactics.py --list
     CUTE_DSL_ARCH=sm_90a python ... --compile-only SHAPE [--limit N]
 
@@ -37,6 +46,7 @@ import statistics
 import time
 from types import SimpleNamespace
 
+import regex as re
 import torch
 
 from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
@@ -57,39 +67,51 @@ SHAPES = {
     "draft.wo_a": ("wo_a", 5, 2048, 4096, "group", 3),
     "draft.wo_b": ("wo_b", 5, 5120, 2048, "plain", 3),
 }
+RM_MODES = tuple(int(m) for m in os.environ.get("DT_RM_MODES", "0,1,2").split(","))
 HUMMING = ("_M8", "_M8S6", "_M8C2", "_M16S6", "_M16", "_M16C2", "_M16K256")
 
 
 def structures(n, k, rows, base, sk1):
-    """Stage 1: one geometry per (tw, wm, kg, sk, cn)."""
-    out = []
+    """Stage 1: per (tw, wm, kg, sk, cn, rm), each S at its largest fitting
+    NS; the rm 1 and 2 geometries, then the rest, each part shuffled."""
+    out = ([], [])
     prec = base.prec if isinstance(base, dense.Cute) else 0
-    for tw, wm, kg, sk, cn in itertools.product(
-        (1, 2, 4), (1, 2, 4), (1, 2, 4), (1, 2, 3, 4, 6, 8), (1, 2, 4, 8)
+    for tw, wm, kg, sk, cn, rm in itertools.product(
+        (1, 2, 4), (1, 2, 4), (1, 2, 4), (1, 2, 3, 4, 6, 8), (1, 2, 4, 8), RM_MODES
     ):
         if sk1 and sk != 1:
             continue
         for s in (16, 8, 32):
-            fit = [
-                c
-                for ns in (6, 5, 4, 3, 2)
-                if dense.cute_fits(
-                    c := dense.Cute(tw, s, ns, wm, kg, sk, prec, cn), rows, n, k
-                )
-            ]
-            if fit:
-                out.append(fit[0])
-                break
-    return out
+            for ns in range(8, 1, -1):
+                c = dense.Cute(tw, s, ns, wm, kg, sk, prec, cn, rm)
+                if dense.cute_fits(c, rows, n, k):
+                    out[rm == 0].append(c)
+                    break
+    for part in out:
+        random.Random(0).shuffle(part)  # a budget cut samples the whole space
+    return out[0] + out[1]
 
 
 def refinements(n, k, rows, c):
-    """Stage 2: every fitting (S, NS, prec) of ``c``'s structure."""
+    """Stage 2: every fitting (S, NS, prec) of ``c``'s structure, and ``c``
+    in the other reduce modes."""
     return [
         r
         for s, ns, prec in itertools.product((8, 16, 32), range(2, 9), (0, 1))
         if dense.cute_fits(r := c._replace(S=s, NS=ns, prec=prec), rows, n, k)
+    ] + [
+        r
+        for rm in RM_MODES
+        if rm != c.rm and dense.cute_fits(r := c._replace(rm=rm), rows, n, k)
     ]
+
+
+def interleave(lists):
+    out = []
+    for c in itertools.chain(*itertools.zip_longest(*lists)):
+        if c is not None and c not in out:
+            out.append(c)
+    return out
 
 
 def mxfp8(n, k, g):
@@ -244,7 +266,20 @@ def label(c):
     return "humming" + json.dumps(c, sort_keys=True, separators=(",", ":"))
 
 
-def sweep(name, budget_s, top):
+def load_seeds(path):
+    """The ``DT-FINAL`` geometries of an earlier sweep log, per shape."""
+    seeds = {}
+    with open(path or os.devnull) as f:
+        lines = f.read().splitlines()
+    for line in lines:
+        m = re.match(r"DT-FINAL (\S+) #\d+ \S+ us/call cute\(([^)]*)\)", line)
+        if m:
+            f = {k: int(v) for k, v in re.findall(r"([A-Za-z]+)(\d+)", m[2])}
+            seeds.setdefault(m[1], []).append(dense.Cute(**f))
+    return seeds
+
+
+def sweep(name, budget_s, top, seeds=()):
     t0 = time.monotonic()
     sh = Shape(name)
     base = sh.base()
@@ -273,12 +308,17 @@ def sweep(name, budget_s, top):
             ok_cache[key] = (ok, f"rel {rel:.2e} max {mx:.2e} bitwise {same}")
         return ok_cache[key]
 
+    tried = set()
+
     def screen(cands, until):
         res = []
         for c in cands:
             if time.monotonic() - t0 > until:
                 print(f"DT-BUDGET {name}: {until:.0f}s spent, {len(res)} screened")
                 break
+            if label(c) in tried:
+                continue
+            tried.add(label(c))
             if not admissible(c)[0]:
                 continue
             g = graph(sh.calls(c, fold), 20)
@@ -288,24 +328,26 @@ def sweep(name, budget_s, top):
         return sorted(res, key=lambda x: x[0])
 
     cands = structures(sh.n, sh.k, sh.rows, base, sk1=fold)
-    random.Random(0).shuffle(cands)  # a budget cut samples the whole space
     if os.environ.get("DT_HUMMING_ONLY") == "1":  # pre-SM90 plumbing check
         cands = []
     if not isinstance(base, dense.Cute) or sh.seam in ("index_wq_b", "shared_down"):
         cands += [getattr(dense, h) for h in HUMMING] + [dense.HEURISTIC]
-    stage1 = screen(cands, 0.65 * budget_s)
-    seeds = [c for _, c in stage1[:top] if isinstance(c, dense.Cute)]
     precs = (0,) if os.environ.get("DT_NO_PREC") == "1" else (0, 1)
-    stage2 = screen(
-        [
-            r
-            for c in seeds
-            for r in refinements(sh.n, sh.k, sh.rows, c)
-            if r != c and r.prec in precs
-        ],
-        budget_s,
-    )
-    best = sorted(stage1 + stage2, key=lambda x: x[0])[:top]
+
+    def refine(seeds):
+        return interleave(
+            [
+                [r for r in refinements(sh.n, sh.k, sh.rows, c) if r.prec in precs]
+                for c in seeds
+                if isinstance(c, dense.Cute)
+            ]
+        )
+
+    stage0 = screen(refine([base, *seeds]), (0.35 if seeds else 0.15) * budget_s)
+    stage1 = screen(cands, 0.7 * budget_s)
+    ranked = sorted(stage0 + stage1, key=lambda x: x[0])
+    stage2 = screen(refine([c for _, c in ranked[:top]]), budget_s)
+    best = sorted(ranked + stage2, key=lambda x: x[0])[:top]
     finals, finals_g = {}, {}
     for i, (_, c) in enumerate(best):
         finals_g[f"c{i}"] = c
@@ -326,6 +368,9 @@ def sweep(name, budget_s, top):
     if pin and plain and plain["win"] > plain["base"] * 1.02:
         pin = False
     choice = finals_g.get(win, base)
+    kept = not pin and (sh.seam, sh.rows, sh.n, sh.k) in dense.PINNED
+    if kept:  # the pinned baseline stays in the table
+        choice = base
     for rank, (k_, c) in enumerate(sorted(finals_g.items(), key=lambda kv: t[kv[0]])):
         print(
             f"DT-FINAL {name} #{rank} {t[k_]:.3f} us/call {label(c)} {admissible(c)[1]}"
@@ -334,13 +379,14 @@ def sweep(name, budget_s, top):
         f"DT-SHAPE {name} rows {sh.rows} {sh.n}x{sh.k}: base {label(base)} "
         f"{tb:.3f} us/call (rel {base_rel:.2e}); best {label(choice)} {tw:.3f} us/call "
         f"({100 * (tw / tb - 1):+.1f}%, {gain * sh.weight:+.1f} us/step at "
-        f"{sh.weight} calls); screened {len(stage1)}+{len(stage2)}"
+        f"{sh.weight} calls); screened {len(stage0)}+{len(stage1)}+{len(stage2)}"
         + (
             f"; no-fold base {plain['base']:.3f} win {plain['win']:.3f}"
             if plain
             else ""
         )
-        + f"; {'PIN' if pin else 'KEEP'} ({time.monotonic() - t0:.0f}s)",
+        + f"; {'PIN' if pin else 'KEEP-PINNED' if kept else 'KEEP'}"
+        + f" ({time.monotonic() - t0:.0f}s)",
         flush=True,
     )
     entry = {"seam": sh.seam, "rows": sh.rows, "n": sh.n, "k": sh.k}
@@ -349,7 +395,28 @@ def sweep(name, budget_s, top):
     else:
         entry["humming"] = choice
     summary = dict(entry, name=name, base=label(base), base_us=tb, best_us=tw, pin=pin)
-    return (entry if pin else None), summary
+    return (entry if pin or kept else None), summary
+
+
+def preflight(name, rm):
+    """Reduce mode ``rm`` on a split-K geometry of ``name``: bitwise its rm 0
+    twin, eager and after graph replays (the workspace counters reset)."""
+    sh = Shape(name)
+    for c in structures(sh.n, sh.k, sh.rows, sh.base(), sk1=False):
+        if c.rm == rm and dense.cute_fits(c._replace(rm=0), sh.rows, sh.n, sh.k):
+            break
+    else:
+        print(f"DT-PREFLIGHT {name} rm{rm} NONE")
+        return True
+    want = sh.calls(c._replace(rm=0))[0]()
+    got = [sh.calls(c)[0]()]
+    g = graph(sh.calls(c), 20)
+    g.replay()
+    got.append(sh.calls(c)[0]())
+    torch.accelerator.synchronize()
+    ok = all(torch.equal(o, want) for o in got)
+    print(f"DT-PREFLIGHT {name} rm{rm} {label(c)} {'PASS' if ok else 'FAIL'}")
+    return ok
 
 
 def main():
@@ -361,7 +428,14 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--compile-only")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--preflight", type=int, help="check this reduce mode, exit")
+    ap.add_argument("--seeds", help="an earlier sweep log: refine its finalists first")
     a = ap.parse_args()
+    seeds = load_seeds(a.seeds)
+    if a.preflight:
+        names = [n for n in a.shapes.split(",") if SHAPES[n][4] != "fold"]
+        ok = all([preflight(name, a.preflight) for name in names])
+        raise SystemExit(0 if ok else 1)
     if a.list or a.compile_only:
         for name in [a.compile_only] if a.compile_only else a.shapes.split(","):
             seam, rows, n, k, mode, _ = SHAPES[name]
@@ -384,7 +458,7 @@ def main():
         return
     entries, results = [], []
     for name in a.shapes.split(","):
-        entry, summary = sweep(name, a.budget_s, a.top)
+        entry, summary = sweep(name, a.budget_s, a.top, seeds.get(name, ()))
         results.append(summary)
         if entry:
             entries.append(entry)

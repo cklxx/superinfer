@@ -92,7 +92,7 @@ These act inside the PR's specialized decode. On SM90, four are on unless the sw
 | `SUPERINFER_B_AR_EARLY_RELEASE` | opt-in: the Lamport AR+mHC consumer releases its PDL dependents before the cross-rank wait (`ops/cute_dsl/all_reduce_mhc.py`); every run 54 hang had it on ([run 54](../reports/b-base-run54-2026-11-05.md)) |
 | `SUPERINFER_IDXSELECT_ROW_LOOPS` | IdxSelect2 loops over each row's own blocks, not `max_len` (`hopper/fused_indexer.py`) |
 | `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
-| `SUPERINFER_DENSE_FP8_PINNED_TACTICS` | opt-in, a path: the dense FP8 linears take the tactic pinned per (seam, rows, N, K) in that JSON table over `DISPATCH` (`hopper/dense.py`); the table comes from `benchmarks/kernels/benchmark_dense_fp8_tactics.py` |
+| `SUPERINFER_DENSE_FP8_PINNED_TACTICS` | opt-in, a path: the dense FP8 linears take the tactic pinned per (seam, rows, N, K) in that JSON table over `DISPATCH` (`hopper/dense.py`); the table comes from `benchmarks/kernels/benchmark_dense_fp8_tactics.py`. A CuTe entry may carry a 9th field, the split-K reduce mode `rm` (0 cluster barriers, the default; 1 global workspace with a last-arriver count; 2 `st.async` pushes onto rank 0's mbarrier); all three give the same bits |
 | `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
 
 Run 56 (4xH200 SXM, unprofiled, real sampler, 60 real160 prompts at T 0.7 and c1, legs B A A B, A = main, B = the four default-on switches), MEASURED:

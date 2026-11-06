@@ -547,6 +547,34 @@ def test_dense_pinned_tactic_takes_its_shape_only(tmp_path, monkeypatch):
     assert _rel(linear(x), x.float() @ _dequant(w, scales).t()) < 5e-3
 
 
+@pytest.mark.parametrize("cn", [1, 2])
+def test_dense_split_k_reduce_modes_give_the_same_bits(cn):
+    """The split-K reduce modes (``Cute.rm``: cluster barriers, global
+    workspace with a last-arriver count, ``st.async`` pushes) sum the same
+    partials in the same order: equal outputs, also on repeated calls (the
+    workspace counters reset)."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
+
+    n, k = DENSE_SHAPES["wo_b"]
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(
+        "wo_b", layer.weight, layer.weight_scale, n, k, humming
+    )
+    x = torch.randn(6, k, device=DEVICE).bfloat16()
+    c = dense.Cute(2, 16, 5, 2, 2, 2, 0, cn)
+    outs = {}
+    for rm in (0, 1, 2) if cn == 1 else (0, 2):
+        g = c._replace(rm=rm)
+        assert dense.cute_fits(g, 6, n, k)
+        linear._choice = lambda rows, g=g: g
+        outs[rm] = [linear(x) for _ in range(3)]
+    want = outs[0][0]
+    assert _rel(want, x.float() @ _dequant(w, scales).t()) < 5e-3
+    for rm, got in outs.items():
+        assert all(torch.equal(o, want) for o in got), rm
+
+
 @pytest.mark.parametrize("rows", [1, 6, 8, 24, 48])
 def test_wq_b_fold_matches_the_unfused_chain(rows):
     """``wq_b`` with the query RMSNorm folded into its X stage and the RoPE into
