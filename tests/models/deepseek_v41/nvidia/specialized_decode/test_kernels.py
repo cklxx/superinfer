@@ -1270,46 +1270,6 @@ def test_fused_markov_sampling_matches_eager(dtype):
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
-def test_fused_markov_bias_matches_eager(dtype):
-    """SUPERINFER_DSPARK_MARKOV_FUSED_BIAS: the sampling kernel that forms the
-    bias from the head itself draws the eager loop's tokens and caches its
-    logits bitwise (the bias sums are exact here), eagerly and replayed."""
-    case = _markov_case(dtype)
-    want_cache, want_tokens = _markov_outputs(case)
-    _markov_eager(case, want_cache, want_tokens)
-    sampler = DSparkFusedMarkovSampler(
-        case.max_reqs, MARKOV_VOCAB, case.embed, use_fp64=False
-    )
-    cache, tokens = _markov_outputs(case)
-
-    def run():
-        sampler.embed_anchor(case.input_ids, MARKOV_QUERY, case.rows)
-        for i in range(MARKOV_STEPS):
-            sampler.sample_step(
-                case.base,
-                None,
-                i,
-                case.idx_mapping,
-                case.sample_pos,
-                case.temperature,
-                case.seeds,
-                cache,
-                tokens,
-                head=case.head,
-            )
-
-    graph, _ = _capture(run)
-    for replay in range(3):
-        if replay:
-            cache.zero_()
-            tokens.zero_()
-            graph.replay()
-            torch.accelerator.synchronize()
-        assert torch.equal(tokens, want_tokens), replay
-        assert torch.equal(cache, want_cache), replay
-
-
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_sharded_markov_chain_matches_eager(dtype):
     """The vocabulary-sharded chain on one rank (the whole head) draws the
     eager loop's tokens and caches its logits bitwise, eagerly and replayed

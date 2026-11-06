@@ -19,6 +19,19 @@ from vllm.models.deepseek_v41.nvidia import flashmla
 from vllm.models.deepseek_v41.nvidia.flashmla import DeepseekV4FlashMLAAttention
 from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import sparse_mla
 from vllm.platforms import current_platform
+from vllm.v1.worker.gpu.spec_decode.dspark.fused_sample import (
+    DSparkFusedMarkovSampler,
+)
+
+from .test_kernels import (
+    MARKOV_QUERY,
+    MARKOV_STEPS,
+    MARKOV_VOCAB,
+    _capture,
+    _markov_case,
+    _markov_eager,
+    _markov_outputs,
+)
 
 pytestmark = pytest.mark.skipif(
     not (current_platform.is_cuda() and current_platform.is_device_capability(90)),
@@ -1007,3 +1020,43 @@ def test_combine_regrid_is_bitwise_equal(slots, requests, rows):
         torch.accelerator.synchronize()
         outs.append(rot.view(torch.int16))
     assert torch.equal(outs[0], outs[1])
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_fused_markov_bias_matches_eager(dtype):
+    """SUPERINFER_DSPARK_MARKOV_FUSED_BIAS: the sampling kernel that forms the
+    bias from the head itself draws the eager loop's tokens and caches its
+    logits bitwise (the bias sums are exact here), eagerly and replayed."""
+    case = _markov_case(dtype)
+    want_cache, want_tokens = _markov_outputs(case)
+    _markov_eager(case, want_cache, want_tokens)
+    sampler = DSparkFusedMarkovSampler(
+        case.max_reqs, MARKOV_VOCAB, case.embed, use_fp64=False
+    )
+    cache, tokens = _markov_outputs(case)
+
+    def run():
+        sampler.embed_anchor(case.input_ids, MARKOV_QUERY, case.rows)
+        for i in range(MARKOV_STEPS):
+            sampler.sample_step(
+                case.base,
+                None,
+                i,
+                case.idx_mapping,
+                case.sample_pos,
+                case.temperature,
+                case.seeds,
+                cache,
+                tokens,
+                head=case.head,
+            )
+
+    graph, _ = _capture(run)
+    for replay in range(3):
+        if replay:
+            cache.zero_()
+            tokens.zero_()
+            graph.replay()
+            torch.accelerator.synchronize()
+        assert torch.equal(tokens, want_tokens), replay
+        assert torch.equal(cache, want_cache), replay

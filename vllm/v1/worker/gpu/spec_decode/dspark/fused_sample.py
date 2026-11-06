@@ -34,8 +34,10 @@ from vllm.v1.worker.gpu.sample.gumbel import gumbel_noised_argmax, spec_step_see
 
 # gumbel_sample's block size, so block winners and tie-breaking agree.
 _BLOCK_SIZE = 1024
-# Rank columns per step of the in-kernel bias sum.
-_RANK_CHUNK = 16
+# In-kernel bias launch: rank columns per pipelined step, its stages, warps.
+_RANK_CHUNK = 32
+_RANK_STAGES = 2
+_FUSED_BIAS_WARPS = 8
 
 
 @triton.jit
@@ -98,6 +100,7 @@ def _markov_sample_kernel(
     HAS_NEXT: tl.constexpr,
     FUSED_BIAS: tl.constexpr = False,
     RANK_CHUNK: tl.constexpr = 32,
+    RANK_STAGES: tl.constexpr = 1,
 ):
     req = tl.program_id(0).to(tl.int64)
     block_idx = tl.program_id(1)
@@ -115,7 +118,7 @@ def _markov_sample_kernel(
         # embedding before its arrival below, and only the last arrival
         # overwrites it, so the read is never stale.
         acc = tl.zeros([BLOCK_SIZE], dtype=tl.float32)
-        for r0 in range(0, rank, RANK_CHUNK):
+        for r0 in tl.range(0, rank, RANK_CHUNK, num_stages=RANK_STAGES):
             r = r0 + tl.arange(0, RANK_CHUNK)
             r_mask = r < rank
             e = tl.load(embed_ptr + req * embed_stride + r, mask=r_mask, other=0.0)
@@ -288,9 +291,13 @@ class DSparkFusedMarkovSampler:
             logits_cache.dtype
         )
         embed = self.markov_embed[:num_reqs]
-        # The default launch is unchanged; the in-kernel bias wants more warps
-        # to keep enough head loads in flight.
-        launch = {"num_warps": 8} if head is not None else {}
+        launch = {}
+        if head is not None:
+            launch = {
+                "RANK_CHUNK": _RANK_CHUNK,
+                "RANK_STAGES": _RANK_STAGES,
+                "num_warps": _FUSED_BIAS_WARPS,
+            }
         _markov_sample_kernel[(num_reqs, self.num_blocks)](
             base_logits,
             base_logits.stride(0),
@@ -324,6 +331,5 @@ class DSparkFusedMarkovSampler:
             USE_FP64=self.use_fp64,
             HAS_NEXT=step + 1 < num_steps,
             FUSED_BIAS=head is not None,
-            RANK_CHUNK=_RANK_CHUNK,
             **launch,
         )
