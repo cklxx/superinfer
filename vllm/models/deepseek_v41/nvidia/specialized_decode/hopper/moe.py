@@ -24,6 +24,7 @@ before the next MoE layer runs. The kernel's counters are epoch-stamped or
 reset by their last user, so CUDA graph replays need no reset.
 """
 
+import os
 from functools import cache
 from typing import NamedTuple
 
@@ -41,6 +42,16 @@ MAX_ROWS = 144
 # memory (CLUSTER_MAX_ROWS).
 DENSE_MAX_ROWS = 16
 CLUSTER_MAX_ROWS = 16
+# Experiment switch (off unless SUPERINFER_MOE_EARLY_DOWN_PROJ=1), cluster calls:
+# GEMM1 runs the routed tiles pair group first and each GEMM2 stage waits only
+# for the pair group it reads.
+EARLY_DOWN_PROJ = os.environ.get("SUPERINFER_MOE_EARLY_DOWN_PROJ") == "1"
+# Experiment switch (off unless SUPERINFER_MOE_DEEP_RING=1), logits-routed
+# cluster calls of at most DEEP_RING_MAX_ROWS rows: stages sized for one 8-row
+# activation group, so both weight rings get deeper (4 + 6 stages) in the same
+# shared memory.
+DEEP_RING = os.environ.get("SUPERINFER_MOE_DEEP_RING") == "1"
+DEEP_RING_MAX_ROWS = 8
 # The fused shared expert beats or ties the stock one on its side stream up to
 # here.
 SHARED_MAX_ROWS = 144
@@ -196,6 +207,11 @@ class LaunchConfig(NamedTuple):
     shared_chunks: int
     # GEMM2 ring stages.
     gemm2_stages: int
+    # EARLY_DOWN_PROJ (cluster calls).
+    early_down_proj: bool = False
+    # GEMM1 ring stages; compact stages (DEEP_RING).
+    gemm1_stages: int = 3
+    compact_stages: bool = False
 
 
 def launch_config(
@@ -203,6 +219,8 @@ def launch_config(
 ) -> LaunchConfig:
     dense = rows <= DENSE_MAX_ROWS
     cluster = dense and rows <= CLUSTER_MAX_ROWS
+    # ids mode (hash-routed layers) spills in the compact variant: keep it out.
+    deep = DEEP_RING and cluster and rows <= DEEP_RING_MAX_ROWS and not ids_mode
     return LaunchConfig(
         experts=experts,
         top_k=top_k,
@@ -213,7 +231,10 @@ def launch_config(
         cluster=cluster,
         shared_chunks=10 if cluster else 20,
         # Above 8 rows the cluster's partial slot takes the fifth stage.
-        gemm2_stages=4 if cluster and rows > 8 else 5,
+        gemm2_stages=6 if deep else 4 if cluster and rows > 8 else 5,
+        early_down_proj=EARLY_DOWN_PROJ and cluster,
+        gemm1_stages=4 if deep else 3,
+        compact_stages=deep,
     )
 
 
@@ -226,6 +247,7 @@ def _compiled(config: LaunchConfig):
     from .moe_cute import LowBatchMoEKernel
 
     kernel = LowBatchMoEKernel(
+        ns1=config.gemm1_stages,
         ns2=config.gemm2_stages,
         ids_mode=config.ids_mode,
         dense=config.dense,
@@ -235,6 +257,8 @@ def _compiled(config: LaunchConfig):
         nchs=config.shared_chunks,
         experts=config.experts,
         top_k=config.top_k,
+        early_down_proj=config.early_down_proj,
+        compact_stages=config.compact_stages,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())

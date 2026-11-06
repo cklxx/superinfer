@@ -169,6 +169,10 @@ CHUNK_CAP = 8192  # partial slots
 SPT = KT1 // K1S  # 20 k256 units per GEMM1 tile
 SB1 = 26112  # GEMM1 stage + header, 256 B aligned (32 B swizzle pattern)
 HDR1 = SB1 - 128
+# Compact stages (one 8-row group of activations, <= 8 rows): deeper rings in
+# the same shared memory.
+SB1_C = 19712
+SB2_C = 14848
 NCW = 8
 PROD = 8
 SIG = 9
@@ -190,7 +194,8 @@ N_RESET = 5
 S_TILE = 0
 S_READY = RC_CAP * NPAIR
 S_ALL = S_READY + RC_CAP  # finalized tiles of the call (reset by the last CTA out)
-SYNC_WORDS = S_ALL + 4
+S_GRP = S_ALL + 4  # early down-proj: finalized tiles per (row chunk, pair group)
+SYNC_WORDS = S_GRP + RC_CAP * 3
 FRONT_SCRATCH = MAXM * MAX_TOPK * 4 + MAX_EXPERTS * MASKW * 4 + MAX_EXPERTS * 16 + 64
 TAB_BYTES = 4 * RC_CAP * 4
 SIG_BYTES = 80 + 2 * CL * 4 + 80
@@ -325,10 +330,10 @@ def red_bytes(ns2):
     return 128 * (8 if ns2 >= 5 else 16) * 4
 
 
-def smem_bytes(ns1, ns2, cluster=False):
+def smem_bytes(ns1, ns2, cluster=False, sb1=SB1, sb2=SB2):
     u = max(
-        ns1 * SB1 + FRONT_SCRATCH,
-        max(ns1 * SB1, ns2 * SB2) + (red_bytes(ns2) if cluster else 0),
+        ns1 * sb1 + FRONT_SCRATCH,
+        max(ns1 * sb1, ns2 * sb2) + (red_bytes(ns2) if cluster else 0),
     )
     return u + TAB_BYTES + 16 * (ns1 + ns2) + SIG_BYTES
 
@@ -355,6 +360,25 @@ def _ch_tile(ch: Int32, NCH: Int32, tshc: Int32):
     if ch >= cs:
         tile = tsh + (ch - cs) // NCH
         h = (ch - cs) % NCH
+    return tile, h
+
+
+@cute.jit
+def _ch_tile_pg(ch: Int32, NCH: Int32, tshc: Int32, nr: Int32):
+    """``_ch_tile`` with the routed tiles in (pair group, row chunk, pair)
+    order, so every row chunk's first pair group finishes first."""
+    tsh = tshc // 32
+    nchs = tshc % 32
+    cs = tsh * nchs
+    tile = ch // nchs
+    h = ch % nchs
+    if ch >= cs:
+        q = (ch - cs) // NCH
+        h = (ch - cs) % NCH
+        g = q // (3 * nr)
+        rem = q - g * 3 * nr
+        rcl = rem // 3
+        tile = tsh + rcl * NPAIR + 3 * g + (rem - rcl * 3)
     return tile, h
 
 
@@ -529,6 +553,8 @@ class LowBatchMoEKernel:
         nchs: int = 20,
         experts: int = MAX_EXPERTS,
         top_k: int = MAX_TOPK,
+        early_down_proj: bool = False,
+        compact_stages: bool = False,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -536,6 +562,7 @@ class LowBatchMoEKernel:
         self.top_k = top_k
         self.per_lane = experts // 32
         self.cluster = cluster and dense
+        self.edp = early_down_proj and self.cluster
         self.nchs_d = nchs
         assert not self.cluster or nchs % 2 == 0  # chunk parity == cluster rank
         self.shared = shared
@@ -545,7 +572,17 @@ class LowBatchMoEKernel:
         self.chunk_target = chunk_target
         self.ids_mode = ids_mode
         self.dense = dense
-        self.smem = smem_bytes(ns1, ns2, self.cluster)
+        self.compact = compact_stages
+        b1 = 1 if compact_stages else 4  # 8-row activation groups per stage
+        self.sb1 = SB1_C if compact_stages else SB1
+        self.hdr1 = self.sb1 - 128
+        self.g1_as = G1_B + b1 * 2048
+        self.sb2 = SB2_C if compact_stages else SB2
+        self.hdr2 = self.sb2 - 128
+        self.g2_as = G2_B + b1 * 1536
+        assert self.g1_as + b1 * 64 <= self.hdr1
+        assert self.g2_as + b1 * 96 <= self.hdr2
+        self.smem = smem_bytes(ns1, ns2, self.cluster, self.sb1, self.sb2)
 
     @cute.jit
     def __call__(
@@ -935,7 +972,7 @@ class LowBatchMoEKernel:
         for js in cutlass.range(nst, unroll=1):
             if js > 0:
                 mbar_wait(full + stage * 8, phase)
-            st = sbase + stage * SB1
+            st = sbase + stage * self.sb1
             for q in cutlass.range_constexpr(4):
                 self._wgmma_k32_f16(
                     N,
@@ -996,7 +1033,7 @@ class LowBatchMoEKernel:
         for js in cutlass.range(SH_V2, unroll=1):
             if js > 0:
                 mbar_wait(full + stage * 8, phase)
-            st = sbase + stage * SB2
+            st = sbase + stage * self.sb2
             for q in cutlass.range_constexpr(3):
                 self._wgmma_k32_f16(
                     N,
@@ -1095,7 +1132,7 @@ class LowBatchMoEKernel:
         for js in cutlass.range(nst, unroll=1):
             if js > 0:
                 mbar_wait(full + stage * 8, phase)
-            st = sbase + stage * SB1
+            st = sbase + stage * self.sb1
             qa = cute.make_rmem_tensor((6,), Uint32)
             qb = cute.make_rmem_tensor((6,), Uint32)
             ws0 = st + G1_WS + blk * 64 + 8 * g + 2 * R
@@ -1121,10 +1158,10 @@ class LowBatchMoEKernel:
                 if cutlass.const_expr(kb == 1):
                     wgmma_wait_n(1)
                     _pin(N, d, 0)
-                    _promote(N, d, 0, acc, st + G1_AS, 8, t)
+                    _promote(N, d, 0, acc, st + self.g1_as, 8, t)
             wgmma_wait_n(0)
             _pin(N, d, 16)
-            _promote(N, d, 16, acc, st + G1_AS + 4, 8, t)
+            _promote(N, d, 16, acc, st + self.g1_as + 4, 8, t)
             cute.arch.sync_warp()
             if lane == 0:
                 mbar_arrive(empty + stage * 8)
@@ -1160,7 +1197,9 @@ class LowBatchMoEKernel:
             bulk_g2s(
                 st + G1_B, xg + (_i64(js_u) * NG + off // 8) * 2048, G * 2048, fb, pol
             )
-            bulk_g2s(st + G1_AS, xsg + (_i64(js_u) * ENTP + off) * 8, G * 64, fb, pol)
+            bulk_g2s(
+                st + self.g1_as, xsg + (_i64(js_u) * ENTP + off) * 8, G * 64, fb, pol
+            )
 
     @cute.jit
     def _produce1(
@@ -1187,6 +1226,7 @@ class LowBatchMoEKernel:
         tsh: Int32,
         hb: Int32,
         pre: Int32,
+        nr: Int32,
     ):
         """GEMM1 weight tiles only; the signal warp issues the B tiles of each
         stage once its header is posted (``hb``), so waiting for the activations
@@ -1208,7 +1248,10 @@ class LowBatchMoEKernel:
                     nxt = ch + nblk
                 else:
                     nxt = nblk + atom_add_relaxed(work, 1)
-            tl, h = _ch_tile(ch, NCH, tsh)
+            if cutlass.const_expr(self.edp):
+                tl, h = _ch_tile_pg(ch, NCH, tsh, nr)
+            else:
+                tl, h = _ch_tile(ch, NCH, tsh)
             rc = tl // NPAIR
             p = tl % NPAIR
             e = Int32(lds32(tab + rc * 4))
@@ -1221,16 +1264,19 @@ class LowBatchMoEKernel:
                 running = Int32(0)
             for js in cutlass.range(skip, nst, unroll=1):
                 mbar_wait(empty + stage * 8, phase ^ 1)
-                st = sbase + stage * SB1
+                st = sbase + stage * self.sb1
                 fb = full + stage * 8
                 if running == 0:
-                    sts32(st + HDR1, Uint32(END))
+                    sts32(st + self.hdr1, Uint32(END))
                     mbar_arrive_expect_tx(fb, 0)
                     mbar_arrive(hb + stage * 8)
                 else:
                     js_u = h * nst + js
-                    sts32(st + HDR1, Uint32(ch))
-                    sts32(st + HDR1 + 4, Uint32(js_u))
+                    sts32(st + self.hdr1, Uint32(ch))
+                    sts32(st + self.hdr1 + 4, Uint32(js_u))
+                    if cutlass.const_expr(self.edp):
+                        sts32(st + self.hdr1 + 8, Uint32(tl))
+                        sts32(st + self.hdr1 + 12, Uint32(h))
                     if e == E_SH:
                         mbar_arrive_expect_tx(fb, 16384 + 512)
                         tma_load_4d(st + G1_W, sw13, 0, p, 0, js_u * 8, fb, pol)
@@ -1288,18 +1334,21 @@ class LowBatchMoEKernel:
         running = Int32(1)
         while running == 1:
             mbar_wait(hb + stage * 8, phase)
-            st = sbase + stage * SB1
+            st = sbase + stage * self.sb1
             fb = full + stage * 8
-            ch = Int32(lds32(st + HDR1))
+            ch = Int32(lds32(st + self.hdr1))
             if ch == END:
                 running = Int32(0)
                 cute.arch.sync_warp()
                 if lane == 0:
                     mbar_arrive(fb)
             else:
-                tl, h = _ch_tile(ch, NCH, tsh)
+                if cutlass.const_expr(self.edp):
+                    tl = Int32(lds32(st + self.hdr1 + 8))
+                else:
+                    tl, h = _ch_tile(ch, NCH, tsh)
                 rc = tl // NPAIR
-                js_u = Int32(lds32(st + HDR1 + 4))
+                js_u = Int32(lds32(st + self.hdr1 + 4))
                 if Int32(lds32(tab + rc * 4)) == E_SH:
                     self._xconv_sh(
                         st,
@@ -1560,6 +1609,10 @@ class LowBatchMoEKernel:
                 mbar_arrive_cluster(mapa(cfree, 1))
                 fence_gpu()
                 red_add_gpu(sync + _i64(S_READY + rc) * 4, 1)
+                if cutlass.const_expr(self.edp):
+                    red_add_gpu(
+                        sync + _i64(S_GRP + rc * 3 + (tile % NPAIR) // 3) * 4, 1
+                    )
                 red_add_gpu(sync + _i64(S_ALL) * 4, 1)
         return cph ^ 1
 
@@ -1639,7 +1692,7 @@ class LowBatchMoEKernel:
         for js in cutlass.range(NPAIR // K2S, unroll=1):
             if js > 0:
                 mbar_wait(full + stage * 8, phase)
-            st = sbase + stage * SB2
+            st = sbase + stage * self.sb2
             qa = cute.make_rmem_tensor((6,), Uint32)
             qb = cute.make_rmem_tensor((6,), Uint32)
             ws0 = st + G2_WS + blk * 64 + 8 * g + 2 * R
@@ -1664,11 +1717,19 @@ class LowBatchMoEKernel:
                     wgmma_wait_n(1)
                     _pin(N, d, ((ki - 1) % 2) * 16)
                     _promote(
-                        N, d, ((ki - 1) % 2) * 16, acc, st + G2_AS + (ki - 1) * 4, 12, t
+                        N,
+                        d,
+                        ((ki - 1) % 2) * 16,
+                        acc,
+                        st + self.g2_as + (ki - 1) * 4,
+                        12,
+                        t,
                     )
             wgmma_wait_n(0)
             _pin(N, d, ((K2S - 1) % 2) * 16)
-            _promote(N, d, ((K2S - 1) % 2) * 16, acc, st + G2_AS + (K2S - 1) * 4, 12, t)
+            _promote(
+                N, d, ((K2S - 1) % 2) * 16, acc, st + self.g2_as + (K2S - 1) * 4, 12, t
+            )
             cute.arch.sync_warp()
             if lane == 0:
                 mbar_arrive(empty + stage * 8)
@@ -1703,7 +1764,9 @@ class LowBatchMoEKernel:
             bulk_g2s(
                 st + G2_B, iq + (_i64(js) * NG + off // 8) * 1536, G * 1536, fb, pol
             )
-            bulk_g2s(st + G2_AS, isc + (_i64(js) * ENTP + off) * 12, G * 96, fb, pol)
+            bulk_g2s(
+                st + self.g2_as, isc + (_i64(js) * ENTP + off) * 12, G * 96, fb, pol
+            )
 
     @cute.jit
     def _wait_tiles(
@@ -1723,6 +1786,24 @@ class LowBatchMoEKernel:
                 all_ok = Int32(1)
             else:
                 while ld_acquire_i32(sync + _i64(S_READY + rc) * 4) < NPAIR:
+                    nanosleep(32)
+            fence_proxy_async_global()
+        return all_ok
+
+    @cute.jit
+    def _wait_group(
+        self, sync: Int64, rc: Int32, e: Int32, js: Int32, all_ok: Int32, n_all: Int32
+    ) -> Int32:
+        """The pair group a routed GEMM2 stage reads is finalized (the shared
+        row chunk: all 9 pairs); returns 1 once every tile of the call is."""
+        if all_ok == 0:
+            if ld_acquire_i32(sync + _i64(S_ALL) * 4) >= n_all:
+                all_ok = Int32(1)
+            elif e == E_SH:
+                while ld_acquire_i32(sync + _i64(S_READY + rc) * 4) < NPAIR:
+                    nanosleep(32)
+            else:
+                while ld_acquire_i32(sync + _i64(S_GRP + rc * 3 + js) * 4) < 3:
                     nanosleep(32)
             fence_proxy_async_global()
         return all_ok
@@ -1771,6 +1852,7 @@ class LowBatchMoEKernel:
         flushed = Int32(0)
         last_rc = Int32(-1)
         last_p = Int32(-1)
+        last_key = Int32(-1)
         all_ok = Int32(0)
         running = Int32(1)
         while running == 1:
@@ -1791,14 +1873,14 @@ class LowBatchMoEKernel:
                 stage = k % NS
                 phase = (k // NS) % 2
                 mbar_wait(empty + stage * 8, phase ^ 1)
-                st = sbase + stage * SB2
+                st = sbase + stage * self.sb2
                 fb = full + stage * 8
                 if running == 0:
-                    sts32(st + HDR2, Uint32(END))
+                    sts32(st + self.hdr2, Uint32(END))
                     mbar_arrive_expect_tx(fb, 0)
                 else:
-                    sts32(st + HDR2, Uint32(it))
-                    sts32(st + HDR2 + 4, Uint32(js))
+                    sts32(st + self.hdr2, Uint32(it))
+                    sts32(st + self.hdr2 + 4, Uint32(js))
                     if e == E_SH:
                         mbar_arrive_expect_tx(fb, 12288 + 384 + G * 1536)
                         tma_load_3d(st + G2_W, sw2, 0, 2 * nbp, 6 * js, fb, pol)
@@ -1812,33 +1894,58 @@ class LowBatchMoEKernel:
                             st + G2_WS, ts2, 0, nbp, e * 20 + js * 2 * K2S, fb, pol
                         )
                     if flushed == 1:
-                        p_lo, p_hi = self._stage_pairs(e, js)
-                        if rc != last_rc:
-                            all_ok = self._wait_tiles(
-                                sync, rc, p_lo, p_hi, stamp, all_ok, n_rc * NPAIR
-                            )
-                            last_rc = rc
-                            last_p = p_hi
+                        if cutlass.const_expr(self.edp):
+                            if rc * 8 + js != last_key:
+                                all_ok = self._wait_group(
+                                    sync, rc, e, js, all_ok, n_rc * NPAIR
+                                )
+                                last_key = rc * 8 + js
+                        else:
+                            p_lo, p_hi = self._stage_pairs(e, js)
+                            if rc != last_rc:
+                                all_ok = self._wait_tiles(
+                                    sync, rc, p_lo, p_hi, stamp, all_ok, n_rc * NPAIR
+                                )
+                                last_rc = rc
+                                last_p = p_hi
                         self._issue_b2(it, js, st, fb, tab, iq, isc, iqs, iscs, pol)
                     elif k == NS - 1:
                         flushed = Int32(1)
                         for k2 in cutlass.range(NS, unroll=1):
-                            st2 = sbase + k2 * SB2
-                            it2 = Int32(lds32(st2 + HDR2))
+                            st2 = sbase + k2 * self.sb2
+                            it2 = Int32(lds32(st2 + self.hdr2))
                             rc2 = it2 // NBP2
-                            js2 = Int32(lds32(st2 + HDR2 + 4))
-                            p_lo, p_hi = self._stage_pairs(
-                                Int32(lds32(tab + rc2 * 4)), js2
-                            )
-                            if rc2 != last_rc:
-                                all_ok = self._wait_tiles(
-                                    sync, rc2, p_lo, p_hi, stamp, all_ok, n_rc * NPAIR
+                            js2 = Int32(lds32(st2 + self.hdr2 + 4))
+                            if cutlass.const_expr(self.edp):
+                                if rc2 * 8 + js2 != last_key:
+                                    all_ok = self._wait_group(
+                                        sync,
+                                        rc2,
+                                        Int32(lds32(tab + rc2 * 4)),
+                                        js2,
+                                        all_ok,
+                                        n_rc * NPAIR,
+                                    )
+                                    last_key = rc2 * 8 + js2
+                            else:
+                                p_lo, p_hi = self._stage_pairs(
+                                    Int32(lds32(tab + rc2 * 4)), js2
                                 )
-                                last_rc = rc2
-                                last_p = p_hi
+                                if rc2 != last_rc:
+                                    all_ok = self._wait_tiles(
+                                        sync,
+                                        rc2,
+                                        p_lo,
+                                        p_hi,
+                                        stamp,
+                                        all_ok,
+                                        n_rc * NPAIR,
+                                    )
+                                    last_rc = rc2
+                                    last_p = p_hi
                             self._issue_b2(
                                 it2,
-                                Int32(lds32(st2 + HDR2 + 4)),
+                                Int32(lds32(st2 + self.hdr2 + 4)),
                                 st2,
                                 full + k2 * 8,
                                 tab,
@@ -1851,20 +1958,32 @@ class LowBatchMoEKernel:
                 k = k + 1
         if flushed == 0:
             for k2 in cutlass.range(k - 1, unroll=1):
-                st2 = sbase + k2 * SB2
-                it2 = Int32(lds32(st2 + HDR2))
+                st2 = sbase + k2 * self.sb2
+                it2 = Int32(lds32(st2 + self.hdr2))
                 rc2 = it2 // NBP2
-                js2 = Int32(lds32(st2 + HDR2 + 4))
-                p_lo, p_hi = self._stage_pairs(Int32(lds32(tab + rc2 * 4)), js2)
-                if rc2 != last_rc:
-                    all_ok = self._wait_tiles(
-                        sync, rc2, p_lo, p_hi, stamp, all_ok, n_rc * NPAIR
-                    )
-                    last_rc = rc2
-                    last_p = p_hi  # noqa: F841
+                js2 = Int32(lds32(st2 + self.hdr2 + 4))
+                if cutlass.const_expr(self.edp):
+                    if rc2 * 8 + js2 != last_key:
+                        all_ok = self._wait_group(
+                            sync,
+                            rc2,
+                            Int32(lds32(tab + rc2 * 4)),
+                            js2,
+                            all_ok,
+                            n_rc * NPAIR,
+                        )
+                        last_key = rc2 * 8 + js2
+                else:
+                    p_lo, p_hi = self._stage_pairs(Int32(lds32(tab + rc2 * 4)), js2)
+                    if rc2 != last_rc:
+                        all_ok = self._wait_tiles(
+                            sync, rc2, p_lo, p_hi, stamp, all_ok, n_rc * NPAIR
+                        )
+                        last_rc = rc2
+                        last_p = p_hi  # noqa: F841
                 self._issue_b2(
                     it2,
-                    Int32(lds32(st2 + HDR2 + 4)),
+                    Int32(lds32(st2 + self.hdr2 + 4)),
                     st2,
                     full + k2 * 8,
                     tab,
@@ -1958,13 +2077,14 @@ class LowBatchMoEKernel:
         smem = cute.arch.alloc_smem(cutlass.Uint8, self.smem, alignment=1024)
         sbase = smem_addr(smem)
         U = max(
-            NS * SB1 + FRONT_SCRATCH,
-            max(NS * SB1, NS2 * SB2) + (red_bytes(NS2) if self.cluster else 0),
+            NS * self.sb1 + FRONT_SCRATCH,
+            max(NS * self.sb1, NS2 * self.sb2)
+            + (red_bytes(NS2) if self.cluster else 0),
         )
         slot = sbase + max(
-            NS * SB1, NS2 * SB2
+            NS * self.sb1, NS2 * self.sb2
         )  # cluster: rank-1 partial (free of both rings)
-        s_ids = sbase + NS * SB1
+        s_ids = sbase + NS * self.sb1
         s_mask = s_ids + MAXM * MAX_TOPK * 4
         s_cnt = s_mask + MAX_EXPERTS * MASKW * 4
         s_off = s_cnt + MAX_EXPERTS * 4
@@ -2041,10 +2161,13 @@ class LowBatchMoEKernel:
                         for js in cutlass.range_constexpr(
                             min(SH_U1 // self.nchs_d, NS)
                         ):
-                            st0 = sbase + js * SB1
+                            st0 = sbase + js * self.sb1
                             js_u0 = h0 * nst0 + js
-                            sts32(st0 + HDR1, Uint32(bid))
-                            sts32(st0 + HDR1 + 4, Uint32(js_u0))
+                            sts32(st0 + self.hdr1, Uint32(bid))
+                            sts32(st0 + self.hdr1 + 4, Uint32(js_u0))
+                            if cutlass.const_expr(self.edp):
+                                sts32(st0 + self.hdr1 + 8, Uint32(tl0))
+                                sts32(st0 + self.hdr1 + 12, Uint32(h0))
                             mbar_arrive_expect_tx(full + js * 8, 16384 + 512)
                             tma_load_4d(
                                 st0 + G1_W,
@@ -2253,6 +2376,7 @@ class LowBatchMoEKernel:
                     tsh,
                     hb,
                     pre,
+                    n_rc - nsh_rc,
                 )
                 stamp = ldg_cg_i32(cnt + C_GEN * 4) + 1
                 self._produce2(
@@ -2280,7 +2404,21 @@ class LowBatchMoEKernel:
             if cutlass.const_expr(not self.dense and not self.ids_mode):
                 btgt = 2 * M
             self._b_loop(
-                x, M, xg, xsg, xgs, xsgs, cnt, btgt, NCH, tsh, sbase, full, hb, tab, bid
+                x,
+                M,
+                xg,
+                xsg,
+                xgs,
+                xsgs,
+                cnt,
+                btgt,
+                NCH,
+                tsh,
+                sbase,
+                full,
+                hb,
+                tab,
+                bid,
             )
             if lane == 0:
                 stamp = ldg_cg_i32(cnt + C_GEN * 4) + 1
@@ -2307,14 +2445,19 @@ class LowBatchMoEKernel:
                         mbar_arrive_cluster(mapa(cfree, 1))
             while running == 1:
                 mbar_wait(full + stage * 8, phase)
-                ch = Int32(lds32(sbase + stage * SB1 + HDR1))
+                ch = Int32(lds32(sbase + stage * self.sb1 + self.hdr1))
                 if ch >= n_chunks:
                     running = Int32(0)
                     cute.arch.sync_warp()
                     if lane == 0:
                         mbar_arrive(empty + stage * 8)
                 else:
-                    tl, hq = _ch_tile(ch, NCH, tsh)
+                    if cutlass.const_expr(self.edp):
+                        st_h = sbase + stage * self.sb1 + self.hdr1
+                        tl = Int32(lds32(st_h + 8))
+                        hq = Int32(lds32(st_h + 12))
+                    else:
+                        tl, hq = _ch_tile(ch, NCH, tsh)
                     rc = tl // NPAIR
                     e = Int32(lds32(tab + rc * 4))
                     ncol = Int32(lds32(tab + (2 * RC_CAP + rc) * 4))
@@ -2571,7 +2714,7 @@ class LowBatchMoEKernel:
             running = Int32(1)
             while running == 1:
                 mbar_wait(full2 + stage * 8, phase)
-                it = Int32(lds32(sbase + stage * SB2 + HDR2))
+                it = Int32(lds32(sbase + stage * self.sb2 + self.hdr2))
                 if it >= n_items:
                     running = Int32(0)
                     cute.arch.sync_warp()
@@ -2727,6 +2870,9 @@ class LowBatchMoEKernel:
         if lds32(s_fin) == Uint32(1):
             for i in cutlass.range(tid, n_rc, NTHR, unroll=1):
                 stg_i32(sync + _i64(S_READY + i) * 4, 0)
+            if cutlass.const_expr(self.edp):
+                for i in cutlass.range(tid, 3 * n_rc, NTHR, unroll=1):
+                    stg_i32(sync + _i64(S_GRP + i) * 4, 0)
             if tid == 0:
                 stg_i32(sync + _i64(S_ALL) * 4, 0)
         if cutlass.const_expr(self.cluster):

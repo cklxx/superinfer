@@ -812,6 +812,81 @@ def test_low_batch_moe_matches_the_stock_moe(
                 assert shared is None
 
 
+@pytest.mark.parametrize(
+    "num_experts,top_k", MOE_SHAPES, ids=[f"e{e}k{k}" for e, k in MOE_SHAPES]
+)
+def test_low_batch_moe_pipeline_switches_are_bitwise_equal(
+    dist_init, workspace_init, monkeypatch, num_experts, top_k
+):
+    """``SUPERINFER_MOE_EARLY_DOWN_PROJ`` (pair-group GEMM1 order, per-group
+    GEMM2 waits) and ``SUPERINFER_MOE_DEEP_RING`` (compact stages, deeper
+    rings) only reschedule the same tiles: routed rows and shared output are
+    bit for bit the default kernel's, logits-routed and from given top-k."""
+    from vllm.config import KernelConfig, VllmConfig, set_current_vllm_config
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import moe
+
+    config = VllmConfig(kernel_config=KernelConfig(moe_backend="humming"))
+    with set_current_vllm_config(config):
+        layer, _ = _stock_moe(num_experts, top_k)
+        gate_up_w, gate_up_s = _mxfp8_weight(2 * MOE_INTER, MOE_HIDDEN, seed=3)
+        down_w, down_s = _mxfp8_weight(MOE_HIDDEN, MOE_INTER, seed=4)
+        gate_up, _ = _humming_linear(gate_up_w, gate_up_s, [MOE_INTER, MOE_INTER])
+        down, _ = _humming_linear(down_w, down_s)
+        g = torch.Generator(device=DEVICE).manual_seed(1)
+        bias = torch.randn(num_experts, generator=g, device=DEVICE) * 0.05
+
+        def call_of(hash_routed: bool):
+            call = moe.HopperLowBatchMoE.of(
+                SimpleNamespace(
+                    experts=layer,
+                    n_activated_experts=top_k,
+                    scoring_func="sqrtsoftplus",
+                    renormalize=True,
+                    routed_scaling_factor=1.5,
+                    swiglu_limit=10.0,
+                    use_native_mega_moe=False,
+                    image_sentinel_lo=0,
+                    shared_experts=SimpleNamespace(
+                        gate_up_proj=gate_up, down_proj=down
+                    ),
+                    gate=SimpleNamespace(
+                        e_score_correction_bias=bias,
+                        bias_vl=None,
+                        tid2eid=torch.zeros(1) if hash_routed else None,
+                    ),
+                )
+            )
+            assert call is not None
+            return call
+
+        by_logits, by_ids = call_of(False), call_of(True)
+        switches = ((False, False), (True, False), (False, True), (True, True))
+        for m in (1, 2, 6, 8, 12, 16):
+            x = torch.randn(m, MOE_HIDDEN, generator=g, device=DEVICE).bfloat16()
+            logits = torch.randn(m, num_experts, generator=g, device=DEVICE)
+            ids, weights = _routing(logits, bias, top_k)
+            for given in (False, True):
+                runs = []
+                for edp, deep in switches:
+                    monkeypatch.setattr(moe, "EARLY_DOWN_PROJ", edp)
+                    monkeypatch.setattr(moe, "DEEP_RING", deep)
+                    call = by_ids if given else by_logits
+                    cfg = call._config(m, given, False)
+                    assert cfg.early_down_proj == edp
+                    assert cfg.compact_stages == (deep and m <= 8 and not given)
+                    if given:
+                        routed, shared = call(x, topk_ids=ids, topk_weights=weights)
+                    else:
+                        routed, shared = call(x, router_logits=logits)
+                    route = routed.expanded_idx_to_permuted_idx
+                    runs.append(
+                        (routed.gemm2_permuted[route.long()].clone(), shared.clone())
+                    )
+                for (edp, deep), (rows, sh) in zip(switches[1:], runs[1:]):
+                    assert torch.equal(rows, runs[0][0]), (m, given, edp, deep)
+                    assert torch.equal(sh, runs[0][1]), (m, given, edp, deep)
+
+
 # ------------------------------------------------------------ fused FP8 indexer
 
 
