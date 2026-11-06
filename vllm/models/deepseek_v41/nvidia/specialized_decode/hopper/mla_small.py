@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from vllm.forward_context import get_forward_context
+from vllm.superinfer_flags import flag
 
 from ...flashmla import DeepseekV4FlashMLAAttention
 from ..attention.sparse_mla import sparse_index_key
@@ -38,6 +39,12 @@ MAX_ROWS = 12
 _HEADS = 16
 _ROWS_PER_GROUP = 64 // _HEADS
 _SWA_WIDTH, _TOP_K = 128, 512
+# Opt-in: SmallDecode merges its own partials into the wo_a input (no
+# CombineInvRope launch) where its grid fits beside the side streams' CTAs.
+_FUSED_COMBINE = flag("SUPERINFER_ATTN_FUSED_COMBINE", default_on=False)
+# SMs left to the kernels that may run beside the fused decode's grid barrier:
+# the mHC coefficients (16 + 6 CTAs) and the KV insert (6).
+_SIDE_SMS = 28
 
 
 def _log2(n: int) -> int:
@@ -46,7 +53,7 @@ def _log2(n: int) -> int:
 
 
 @cache
-def _compiled(kind: str, compressed: bool):
+def _compiled(kind: str, compressed: bool, fused: bool = False, stamp: bool = False):
     import cutlass.cute as cute
     from cutlass import Float32, Int32, Int64
     from cutlass.cute.runtime import make_fake_stream
@@ -61,16 +68,25 @@ def _compiled(kind: str, compressed: bool):
         kernel = mla_cute.CuPrep3(_HEADS)
         args = [p, i, i, p, p, p, p, i, i, p, p, i, p, p, p, i, i, i]
     elif kind == "decode":
-        kernel = mla_cute.SmallDecode(_HEADS, compressed)
+        kernel = mla_cute.SmallDecode(_HEADS, compressed, fused, stamp)
         args = [p, i, i, p, i, i, p, p, i, p, p, p, i, p, p, p, p, Float32(1.0)]
-        args += [p, p, i, i, i]
+        args += [p, p, i, i, i, p, i, i, p, p, p, p]
     else:
         kernel = mla_cute.Combine(_HEADS, compressed)
         args = [p, p, p, p, i, i, i, i, i]
     return cute.compile(kernel, *args, make_fake_stream())
 
 
-def _launch(kind: str, compressed: bool, *args: Any) -> None:
+def mla_splits(compressed: bool) -> int:
+    """SmallDecode's partial slots per row group."""
+    from .mla_cute import NBC, NSWB
+
+    return NSWB + (NBC if compressed else 0)
+
+
+def _launch(
+    kind: str, compressed: bool, *args: Any, fused: bool = False, stamp: bool = False
+) -> None:
     """``kind``'s kernel on the current stream; tensors pass their address,
     floats and ``("i64", n)`` pass as 64-bit, other ints as Int32."""
     from cutlass import Float32, Int32, Int64
@@ -87,7 +103,7 @@ def _launch(kind: str, compressed: bool, *args: Any) -> None:
             values.append(Float32(arg))
         else:
             values.append(Int32(arg))
-    _compiled(kind, compressed)(*values, current_cu_stream())
+    _compiled(kind, compressed, fused, stamp)(*values, current_cu_stream())
 
 
 class SmallMlaDecode:
@@ -139,6 +155,15 @@ class SmallMlaDecode:
         )
         self.unions: dict[str, tuple[torch.Tensor, ...]] = {}
         self.empty = torch.zeros(16, dtype=torch.int32, device=device)
+        # The fused decode's grid barrier: [arrivals, generation].
+        self.sync = torch.zeros(2, dtype=torch.int32, device=device)
+        self.fused_ctas = (
+            torch.cuda.get_device_properties(device).multi_processor_count - _SIDE_SMS
+            if _FUSED_COMBINE
+            else 0
+        )
+        # A bench's per-CTA timestamps of the fused decode (``mla_cute``), or None.
+        self.stamps: torch.Tensor | None = None
         self.stream = torch.cuda.Stream(device)
         self.union_done = torch.cuda.Event()
         # The step's rows per request, or 0 when it runs FlashMLA.
@@ -237,7 +262,34 @@ class SmallMlaDecode:
         swa_cache = attn.swa_cache_layer.kv_cache
         per_request = -(-self.query_len // _ROWS_PER_GROUP)
         shape = (self.query_len, per_request, self.groups)
-        # The decode writes only its partials; the combine writes the output.
+        splits = mla_splits(compressed)
+        fused = out is None and splits * self.groups <= self.fused_ctas
+        rotated = None
+        z = ("i64", 0)
+        rot: tuple = (z, 0, 0, z, z, z, z)
+        if out is None:
+            assert positions is not None
+            rows = q.shape[0]
+            groups = attn.n_local_groups
+            rotated = torch.empty(
+                rows,
+                groups,
+                attn.n_local_heads // groups * 512,
+                dtype=torch.bfloat16,
+                device=q.device,
+            )
+            if fused:
+                rot = (
+                    rotated,
+                    rotated.stride(0),
+                    rotated.stride(1),
+                    positions,
+                    attn.rotary_emb.cos_sin_cache,
+                    self.sync,
+                    z if self.stamps is None else self.stamps,
+                )
+        # The decode writes its partials; the combine (or, fused, the decode
+        # itself) writes the output.
         _launch(
             "decode",
             compressed,
@@ -262,6 +314,9 @@ class SmallMlaDecode:
             self.work_o,
             self.work_ml,
             *shape,
+            *rot,
+            fused=fused,
+            stamp=fused and self.stamps is not None,
         )
         if out is not None:
             _launch(
@@ -278,19 +333,12 @@ class SmallMlaDecode:
             return None
         from . import attn_chain
 
-        assert positions is not None
-        rows = q.shape[0]
-        groups = attn.n_local_groups
-        rotated = torch.empty(
-            rows,
-            groups,
-            attn.n_local_heads // groups * 512,
-            dtype=torch.bfloat16,
-            device=q.device,
-        )
+        assert rotated is not None
+        if fused:
+            return rotated
         attn_chain.launch(
             "combine",
-            40 if compressed else 8,
+            splits,
             self.work_o,
             self.work_ml,
             attn.attn_sink,
@@ -360,3 +408,6 @@ class SmallMlaDecode:
                 ("combine", True),
             ):
                 _compiled(kind, compressed)
+            if self.fused_ctas:
+                _compiled("decode", False, True)
+                _compiled("decode", True, True)

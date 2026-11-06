@@ -8,6 +8,7 @@ graph. Needs one SM90 GPU; under a minute.
 Run: pytest -v tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py
 """
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -357,6 +358,64 @@ def _rope_cache(positions: int = 4096) -> torch.Tensor:
     g = torch.Generator(device=DEVICE).manual_seed(7)
     angles = torch.rand(positions, 32, generator=g, device=DEVICE) * 6.28
     return torch.cat([angles.cos(), angles.sin()], -1).contiguous()
+
+
+@pytest.mark.parametrize("graph", [False, True], ids=["eager", "graph"])
+def test_fused_combine_matches_the_combine_kernel(monkeypatch, graph):
+    """SmallDecode merging its own partials (``SUPERINFER_ATTN_FUSED_COMBINE``)
+    writes CombineInvRope's wo_a input bit for bit on every layer of one 6-row
+    request, whose grid fits the SM budget; each fused launch passes one grid
+    barrier, and a CUDA graph of the step replays."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import mla_small
+
+    monkeypatch.setattr(sys.modules[__name__], "SEQ_LENS", (2000,))
+    monkeypatch.setattr(sys.modules[__name__], "TOKENS", ROWS)
+    monkeypatch.setattr(mla_small, "_FUSED_COMBINE", True)
+    step = Step(seed=0)
+    decode = sparse_mla.FlashMlaDecode(sparse_mla.FlashMlaTables(step.layers))
+    small = decode.tables.small
+    assert small is not None and small.fused_ctas > 0
+    small.warm_up()
+    cos_sin = _rope_cache()
+    positions = torch.arange(ROWS, device=DEVICE) * 37 % 4096
+    context = ForwardContext(
+        {}, step.by_layer, {}, cudagraph_runtime_mode=CUDAGraphMode.FULL
+    )
+
+    def rotated() -> list[torch.Tensor]:
+        outs = []
+        with override_forward_context(context):
+            decode.tables.reset()
+            for layer_id, layer in enumerate(step.layers):
+                layer.rotary_emb = SimpleNamespace(cos_sin_cache=cos_sin)
+                layer.n_local_groups = 2
+                if layer_id in step.sources:
+                    step.topk.copy_(step.sources[layer_id])
+                outs.append(decode.run_rotated(layer, step.q[layer_id], positions))
+        return outs
+
+    budget = small.fused_ctas
+    small.fused_ctas = 0
+    expected = rotated()
+    small.fused_ctas = budget
+    if not graph:
+        actual = rotated()
+        replays = 1
+    else:
+        rotated()
+        torch.accelerator.synchronize()
+        cuda_graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(cuda_graph):
+            actual = rotated()
+        replays = 3
+        for _ in range(replays):
+            cuda_graph.replay()
+        replays += 1
+    torch.accelerator.synchronize()
+    assert small.sync.tolist() == [0, replays * len(LAYOUT)]
+    for layer_id, (a, e) in enumerate(zip(actual, expected)):
+        assert torch.isfinite(e).all(), layer_id
+        assert torch.equal(a, e), layer_id
 
 
 @pytest.mark.parametrize("rows", [1, 6, 8])
