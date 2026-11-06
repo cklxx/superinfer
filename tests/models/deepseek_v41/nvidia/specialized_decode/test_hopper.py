@@ -8,6 +8,7 @@ graph. Needs one SM90 GPU; under a minute.
 Run: pytest -v tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py
 """
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -520,6 +521,30 @@ def test_dense_calls_match_the_stock_linear(seam):
         assert _rel(got, stock) < 8e-3, (m, _rel(got, stock))
         if linear.publishes(m):
             assert torch.equal(linear(x), got), m
+
+
+def test_dense_pinned_tactic_takes_its_shape_only(tmp_path, monkeypatch):
+    """``SUPERINFER_DENSE_FP8_PINNED_TACTICS``: the pinned geometry serves its
+    (seam, rows, n, k) call, correctly; other row counts keep ``DISPATCH``."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
+
+    n, k = DENSE_SHAPES["wo_b"]
+    pinned = dense.Cute(1, 16, 5, 2, 4, 2, 0, 2)
+    assert pinned != dense.choice("wo_b", 6)
+    entry = {"seam": "wo_b", "rows": 6, "n": n, "k": k, "cute": list(pinned)}
+    path = tmp_path / "pinned.json"
+    path.write_text(json.dumps({"version": 1, "entries": [entry]}))
+    monkeypatch.setenv("SUPERINFER_DENSE_FP8_PINNED_TACTICS", str(path))
+    monkeypatch.setattr(dense, "PINNED", dense._load_pinned())
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(
+        "wo_b", layer.weight, layer.weight_scale, n, k, humming
+    )
+    assert linear._choice(6) == pinned
+    assert linear._choice(5) == dense.choice("wo_b", 5)
+    x = torch.randn(6, k, device=DEVICE).bfloat16()
+    assert _rel(linear(x), x.float() @ _dequant(w, scales).t()) < 5e-3
 
 
 @pytest.mark.parametrize("rows", [1, 6, 8, 24, 48])

@@ -25,6 +25,8 @@ only as BF16, dequantized at load. ``fp8_wo_a`` rebuilds the exact FP8 weight
 and its scales in the Humming layout, a second copy of the weight.
 """
 
+import json
+import os
 from functools import cache
 from typing import NamedTuple
 
@@ -229,6 +231,29 @@ def choice(seam: str, rows: int) -> Cute | dict | None:
     return table[min(above)] if rows > 0 and above else None
 
 
+def _load_pinned() -> dict[tuple[str, int, int, int], Cute | dict]:
+    """Tactics pinned per ``(seam, rows, n, k)`` by the JSON file that
+    ``SUPERINFER_DENSE_FP8_PINNED_TACTICS`` names (written by
+    ``benchmarks/kernels/benchmark_dense_fp8_tactics.py``); they take
+    precedence over ``DISPATCH``. Unset, nothing is pinned."""
+    path = os.environ.get("SUPERINFER_DENSE_FP8_PINNED_TACTICS", "")
+    if not path:
+        return {}
+    with open(path) as f:
+        entries = json.load(f)["entries"]
+    pinned = {
+        (e["seam"], e["rows"], e["n"], e["k"]): (
+            Cute(*e["cute"]) if "cute" in e else e["humming"]
+        )
+        for e in entries
+    }
+    logger.info("Dense FP8: %d tactics pinned by %s", len(pinned), path)
+    return pinned
+
+
+PINNED = _load_pinned()
+
+
 def _staged_rows(k: int, sk: int) -> int:
     return ((k // 16 + sk - 1) // sk + 3) // 2 * 2
 
@@ -352,7 +377,8 @@ class DenseFp8Linear:
         return cls(seam, linear.weight, linear.weight_scale, n, k, kernel)
 
     def _choice(self, rows: int) -> Cute | dict | None:
-        c = choice(self.seam, rows)
+        key = (self.seam, rows, self.n, self.k)
+        c = PINNED[key] if key in PINNED else choice(self.seam, rows)
         if isinstance(c, Cute):
             return c if cute_fits(c, rows, self.n, self.k) else None
         return c if self.humming is not None else None
