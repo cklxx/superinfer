@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Dispatch DSV4.1 mHC operations and overlap coefficient generation."""
 
+from collections.abc import Callable
 from functools import cache, partial
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -183,6 +184,7 @@ def mhc_pre_delayed_overlap(
     stream: torch.cuda.Stream,
     layer_input: torch.Tensor | None = None,
     defer_stats: bool = False,
+    forks: list[Callable[[], None]] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Prepare the input on the caller stream and coefficients on another stream.
 
@@ -190,7 +192,9 @@ def mhc_pre_delayed_overlap(
     input is ready on the caller stream; join stream before using coefficients.
     The caller must retain the weights and coefficient outputs until the join.
     With ``defer_stats`` the coefficients are left unwritten for an
-    ``MHCStats`` request over these outputs.
+    ``MHCStats`` request over these outputs. With ``forks`` the side-stream
+    launch is appended there instead, for the caller to run later on the same
+    stream; it then forks from the caller stream at that point.
     """
     from vllm.model_executor.kernels.mhc.warmup import (
         MHC_PRE_NORM_KERNEL,
@@ -246,19 +250,25 @@ def mhc_pre_delayed_overlap(
         save_pre_mix=True,
         rms_numel=x.shape[1],
     )
-    main = torch.cuda.current_stream()
     # Prioritize input readiness for small batches before releasing statistics.
     if compute_input and (n <= 8 or defer_stats):
         epilogue(split_mode="input")
     if defer_stats:
         logger.info_once("DSV4.1 mHC: coefficients deferred to the next sublayer.")
         return outputs
-    stream.wait_stream(main)
-    with torch.cuda.stream(stream):
-        tf32_hc_prenorm_gemm(x, fn, mix, sqr, splits)
-        epilogue(split_mode="stats")
-    for tensor in (x, mix, sqr):
-        tensor.record_stream(stream)
+
+    def fork() -> None:
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            tf32_hc_prenorm_gemm(x, fn, mix, sqr, splits)
+            epilogue(split_mode="stats")
+        for tensor in (x, mix, sqr):
+            tensor.record_stream(stream)
+
+    if forks is None:
+        fork()
+    else:
+        forks.append(fork)
     if compute_input and n > 8:
         epilogue(split_mode="input")
     return outputs

@@ -18,6 +18,7 @@ attention input as MXFP8 for ``fused_wqa_wkv``, and writes only the streams
 injection and the final collapse.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from vllm.distributed import tensor_model_parallel_all_reduce
+from vllm.logger import init_logger
 from vllm.model_executor.kernels.mhc.tilelang import (
     mhc_post_tilelang,
     mhc_pre_delayed_tilelang,
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
     from ...model import DeepseekV4DecoderLayer
     from ..runtime.decode import DecodeStep
     from .all_reduce import BoundaryAllReduce
+
+logger = init_logger(__name__)
 
 
 @dataclass
@@ -82,14 +86,19 @@ class Boundaries:
 
     The next sublayer's mHC coefficients run on ``mhc_stream`` for the steps
     whose ``side_stream`` gate is set; the target's layers share the stream
-    with the DSpark draft's.
+    with the DSpark draft's. With ``late_fork`` an attention sublayer's
+    coefficients wait in ``forks`` for its attention step to ``fork`` them,
+    or for the ``join``.
     """
+
+    late_fork = False
 
     def __init__(
         self, all_reduce: "BoundaryAllReduce", mhc_stream: torch.cuda.Stream
     ) -> None:
         self.all_reduce = all_reduce
         self.mhc_stream = mhc_stream
+        self.forks: list[Callable[[], None]] = []
 
     def first(
         self, layer: "DeepseekV4DecoderLayer", x: torch.Tensor, step: "DecodeStep"
@@ -152,6 +161,13 @@ class Boundaries:
             None if quant is None else (quant.data, quant.scale),
         )
         stream = self.mhc_stream if step.side_stream else torch.cuda.current_stream()
+        assert not self.forks
+        late = self.late_fork and not ffn and step.side_stream and not capture_aux
+        if late:
+            logger.info_once(
+                "SUPERINFER_MHC_LATE_FORK live: attention sublayers fork the mHC "
+                "coefficients after wq_b."
+            )
         aux = None
         if capture_aux and step.side_stream:
             streams_ready = torch.cuda.Event()
@@ -173,6 +189,7 @@ class Boundaries:
             norm_eps=norm.variance_epsilon,
             stream=stream,
             layer_input=layer_input,
+            forks=self.forks if late else None,
         )
         if capture_aux and step.side_stream:
             # residual.mean(dim=1), after the coefficients on the side stream.
@@ -199,8 +216,14 @@ class Boundaries:
         x = tensor_model_parallel_all_reduce(state.pending)
         return mhc_post_tilelang(x, state.residual, state.post, state.comb)
 
+    def fork(self) -> None:
+        """Launch the coefficients left in ``forks``."""
+        while self.forks:
+            self.forks.pop(0)()
+
     def join(self, step: "DecodeStep") -> None:
         """Make the current stream wait for the side-stream coefficients."""
+        self.fork()
         if step.side_stream:
             torch.cuda.current_stream().wait_stream(self.mhc_stream)
 

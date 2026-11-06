@@ -136,7 +136,9 @@ class HopperDraftDecode(DraftDecode):
         self.plans = [
             DraftLayerPlan(
                 layer=layer,
-                attention=HopperAttentionStep(attn, tables, mla, self.all_reduce),
+                attention=HopperAttentionStep(
+                    attn, tables, mla, self.all_reduce, self.boundaries
+                ),
                 moe=HopperDraftMoEStep(layer.ffn, self.max_rows),
             )
             for layer, attn in zip(layers, attns)

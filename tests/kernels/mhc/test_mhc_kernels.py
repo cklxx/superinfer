@@ -310,10 +310,12 @@ def test_deepseek_v41_mhc_pre_delayed(
 @pytest.mark.parametrize("num_tokens", [0, 1, 8, 9, 32, 128, 256])
 @pytest.mark.parametrize("entry", ["broadcast", "identity", "carried"])
 @pytest.mark.parametrize("hidden_size,hc_mult", [(4096, 2), (5120, 4), (7168, 4)])
+@pytest.mark.parametrize("late", [False, True])
 def test_deepseek_v41_mhc_overlap_preserves_outputs_on_replay(
-    num_tokens, entry, hidden_size, hc_mult
+    num_tokens, entry, hidden_size, hc_mult, late
 ):
-    """The input is usable before joining; coefficients stay exact on graph replay."""
+    """The input is usable before joining; coefficients stay exact on graph replay,
+    also when their side-stream launch is deferred past later forward work."""
     from vllm.models.deepseek_v41.nvidia.ops.mhc import mhc_pre_delayed_overlap
     from vllm.utils.deep_gemm import is_deep_gemm_supported
 
@@ -345,8 +347,13 @@ def test_deepseek_v41_mhc_overlap_preserves_outputs_on_replay(
     side = torch.cuda.Stream()
 
     def run():
-        outputs = mhc_pre_delayed_overlap(*args, **kwargs, stream=side)
+        forks: list = []
+        outputs = mhc_pre_delayed_overlap(
+            *args, **kwargs, stream=side, forks=forks if late else None
+        )
         consumed_input = outputs[2].clone()
+        for fork in forks:
+            fork()
         torch.cuda.current_stream().wait_stream(side)
         return (*outputs, consumed_input)
 

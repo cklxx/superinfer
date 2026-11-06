@@ -41,6 +41,9 @@ logger = init_logger(__name__)
 # chain steps of layers without an indexer; the KV half of the norm kernel then
 # runs on a side stream, joined before the MLA reads the SWA cache.
 WQB_FOLD = flag("SUPERINFER_B_WQB_FOLD")
+# Fork the next attention sublayer's mHC coefficients after ``wq_b`` on chain
+# steps instead of at the boundary, so they run beside the MLA, not the GEMMs.
+MHC_LATE_FORK = flag("SUPERINFER_MHC_LATE_FORK", default_on=False)
 
 
 class HopperAttentionStep(AttentionStep):
@@ -61,11 +64,13 @@ class HopperAttentionStep(AttentionStep):
         tables: StepTables,
         mla: StepMla,
         all_reduce: "BoundaryAllReduce",
+        boundaries: Boundaries,
         fused_indexer: "FusedDecodeIndexer | None" = None,
     ) -> None:
         super().__init__(attn, tables, mla, None, False, None, None)
         self.linears = kernels.AttentionLinears.of(attn)
         self.all_reduce = all_reduce
+        self.boundaries = boundaries
         self.fused_indexer = fused_indexer
         self.chain = attn_chain.applies(attn) and isinstance(mla, FlashMlaDecode)
         self._chain_step = False
@@ -99,6 +104,7 @@ class HopperAttentionStep(AttentionStep):
             and self.linears.wo_a is not None
             and self.linears.wo_a.serves(rows)
         ):
+            self.boundaries.fork()
             return super().run(x, quant, positions, step)
         attn = self.attn
         by_layer = get_forward_context().attn_metadata
@@ -129,6 +135,7 @@ class HopperAttentionStep(AttentionStep):
         finally:
             self._chain_step = False
             self._fold_args = self._fold_out = None
+        self.boundaries.fork()
         if fold:
             self._kv_events[1].wait()
         indexer = attn.indexer
@@ -255,6 +262,8 @@ class HopperBoundaries(Boundaries):
     Steps above the fused kernel's capacity take the stock decode's unfused
     boundary: the TP all-reduce and the mHC post, after which the mHC pre
     computes the layer input itself."""
+
+    late_fork = MHC_LATE_FORK
 
     def post_only(
         self, state: BoundaryState, fuse_partial: bool = False

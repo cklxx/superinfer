@@ -84,13 +84,14 @@ So `decode_backend=latency_specialized` with default switches runs the PR's deco
 
 ## Hopper decode stack
 
-These act inside the PR's specialized decode. On SM90, four are on unless the switch is set to something other than `1` (`flag()` in `vllm/superinfer_flags.py`). The AR early release is off unless its switch is `1`.
+These act inside the PR's specialized decode. On SM90, four are on unless the switch is set to something other than `1` (`flag()` in `vllm/superinfer_flags.py`). The AR early release and the mHC late fork are off unless their switch is `1`.
 
 | Switch | What it does |
 | --- | --- |
 | `SUPERINFER_B_WQB_FOLD` | `wq_b` folds the query RMSNorm and RoPE on layers without an indexer (`hopper/steps.py`) |
 | `SUPERINFER_B_AR_EARLY_RELEASE` | opt-in: the Lamport AR+mHC consumer releases its PDL dependents before the cross-rank wait (`ops/cute_dsl/all_reduce_mhc.py`); every run 54 hang had it on ([run 54](../reports/b-base-run54-2026-11-05.md)) |
 | `SUPERINFER_IDXSELECT_ROW_LOOPS` | IdxSelect2 loops over each row's own blocks, not `max_len` (`hopper/fused_indexer.py`) |
+| `SUPERINFER_MHC_LATE_FORK` | opt-in: chain steps fork the next attention sublayer's mHC coefficients (`tf32_hc_prenorm_gemm` + stats epilogue) after `wq_b` instead of at the boundary, so they run beside SmallDecode/CombineInvRope, not `wqa_wkv`/`wq_b` (`boundary/boundary.py` `forks`, `hopper/steps.py`); the MoE sublayer's fork is unchanged |
 | `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
 | `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
 

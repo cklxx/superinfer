@@ -168,7 +168,12 @@ class HopperSpecializedDecode(SpecializedDecode):
                 layer_id=layer_id,
                 layer=layer,
                 attention=HopperAttentionStep(
-                    attn, tables, mla, self.all_reduce, self.fused_indexer
+                    attn,
+                    tables,
+                    mla,
+                    self.all_reduce,
+                    self.boundaries,
+                    self.fused_indexer,
                 ),
                 moe=HopperMoEStep(layer.ffn, self.max_rows),
                 engram=layer.engram,
