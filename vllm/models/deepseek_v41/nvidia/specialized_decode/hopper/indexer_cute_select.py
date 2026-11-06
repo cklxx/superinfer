@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""CuTe DSL top-k per row, one CTA (512 threads) per row, values held in
-registers (NPT per thread):
+"""CuTe DSL top-k per row, one CTA (512 threads) per row, values held per
+thread (up to NPT, sized for max_len; the loops stop at the row's own block
+count, so the cost follows the row length, not max_len):
 
 1. block min/max of the finite values;
 2. 4096-bin *linear* histogram over [min, max] (bin 0 = -inf), so atomics
@@ -23,7 +24,7 @@ import math
 import cuda.bindings.driver as cuda
 import cutlass
 import cutlass.cute as cute
-from cutlass import Float32, Int32, Int64, Uint32
+from cutlass import Float32, Int32, Int64, Uint32, const_expr
 
 from .indexer_ptx import f32_bits, ld_f32, ld_nc_b32, red_or_b32, st_global_b32
 
@@ -34,8 +35,9 @@ CAND = 1024
 
 
 class IdxSelect2:
-    def __init__(self, K: int = 512, max_len: int = 16384):
+    def __init__(self, K: int = 512, max_len: int = 16384, row_loops: bool = True):
         self.K = K
+        self.row_loops = row_loops
         n = (max_len + CB - 1) // CB
         # so[] holds 2048; the classify count packs (above << 20) | boundary
         assert n < 1 << 20 and K <= 2048, (max_len, K)
@@ -221,7 +223,10 @@ class IdxSelect2:
         """Narrow a boundary bin of more than CAND blocks. Key words: value
         (phase 0) then inverted index (phase 1); state in ctl[4..7], kst[0..1].
         Ends with the at most CAND remaining blocks in cv/ci and ctl[3]."""
-        K, NPT = self.K, self.NPT
+        K = self.K
+        nk = Int32(self.NPT)
+        if const_expr(self.row_loops):
+            nk = (L + NT - 1) // NT
         for _ in cutlass.range(12, unroll=1):
             cute.arch.sync_threads()
             if ctl[6] > CAND:
@@ -233,7 +238,7 @@ class IdxSelect2:
                 cute.arch.sync_threads()
                 la = Uint32(0xFFFFFFFF)
                 lr = Uint32(0)
-                for k in cutlass.range_constexpr(NPT):
+                for k in cutlass.range(nk, unroll=4):
                     i = k * NT + tid
                     if self._active(vals[k], i, L, lo, sc, bstar, ph, hp, pl, lp):
                         x = self._sortable(vals[k])
@@ -259,7 +264,7 @@ class IdxSelect2:
                     for e in cutlass.range_constexpr(NB // NT):
                         hist[e * NT + tid] = 0
                     cute.arch.sync_threads()
-                    for k in cutlass.range_constexpr(NPT):
+                    for k in cutlass.range(nk, unroll=4):
                         i = k * NT + tid
                         if self._active(vals[k], i, L, lo, sc, bstar, ph, hp, pl, lp):
                             x = self._sortable(vals[k])
@@ -274,7 +279,7 @@ class IdxSelect2:
                     d = ctl[8]
                     taken = ctl[9]
                     c = Int32(0)
-                    for k in cutlass.range_constexpr(NPT):
+                    for k in cutlass.range(nk, unroll=4):
                         i = k * NT + tid
                         if self._active(vals[k], i, L, lo, sc, bstar, ph, hp, pl, lp):
                             x = self._sortable(vals[k])
@@ -283,7 +288,7 @@ class IdxSelect2:
                             if Int32((x >> Uint32(sh)) & Uint32(0xFFF)) > d:
                                 c += 1
                     off = self._xscan(c, wsum, lane, warp) + K - ctl[1]
-                    for k in cutlass.range_constexpr(NPT):
+                    for k in cutlass.range(nk, unroll=4):
                         i = k * NT + tid
                         if self._active(vals[k], i, L, lo, sc, bstar, ph, hp, pl, lp):
                             x = self._sortable(vals[k])
@@ -307,11 +312,11 @@ class IdxSelect2:
         ph, pl = ctl[4], ctl[5]
         hp, lp = kst[0], kst[1]
         c = Int32(0)
-        for k in cutlass.range_constexpr(NPT):
+        for k in cutlass.range(nk, unroll=4):
             if self._active(vals[k], k * NT + tid, L, lo, sc, bstar, ph, hp, pl, lp):
                 c += 1
         pe = self._xscan(c, wsum, lane, warp)
-        for k in cutlass.range_constexpr(NPT):
+        for k in cutlass.range(nk, unroll=4):
             i = k * NT + tid
             if self._active(vals[k], i, L, lo, sc, bstar, ph, hp, pl, lp):
                 cv[pe] = vals[k]
@@ -356,6 +361,9 @@ class IdxSelect2:
         cute.arch.griddepcontrol_wait()
         Lp = ld_nc_b32(seq + Int64(t) * 4)
         L = (Lp + CB - 1) // CB
+        nk = Int32(NPT)
+        if const_expr(self.row_loops):
+            nk = (L + NT - 1) // NT
         for i in cutlass.range(tid, cbst, NT, unroll=1):
             st_global_b32(cbits + (Int64(t) * cbst + Int64(i)) * 4, Uint32(0))
         row = Int64(t) * Int64(lst)
@@ -372,7 +380,7 @@ class IdxSelect2:
             vals = cute.make_rmem_tensor(NPT, Float32)
             hi = Float32(-math.inf)
             nlo = Float32(-math.inf)  # max of -v over finite values (= -min)
-            for k in cutlass.range_constexpr(NPT):
+            for k in cutlass.range(nk, unroll=4):
                 i = k * NT + tid
                 v = Float32(-math.inf)
                 if i < L:
@@ -386,7 +394,7 @@ class IdxSelect2:
             sc = Float32(0.0)
             if hi > lo:
                 sc = Float32(NB - 3) / (hi - lo)
-            for k in cutlass.range_constexpr(NPT):
+            for k in cutlass.range(nk, unroll=4):
                 if k * NT + tid < L:
                     cute.arch.atomic_add(
                         hist.iterator + self._bin(vals[k], lo, sc),
@@ -436,7 +444,7 @@ class IdxSelect2:
             ngt = K - need
             # classify: count per thread, one block scan, then write at offsets
             cnt = Int32(0)  # (gt << 20) | eq
-            for k in cutlass.range_constexpr(NPT):
+            for k in cutlass.range(nk, unroll=4):
                 if k * NT + tid < L:
                     b = self._bin(vals[k], lo, sc)
                     if b > bstar:
@@ -458,7 +466,7 @@ class IdxSelect2:
             ex = wo + inc2 - cnt
             pg = ex >> 20
             pe = ex & 0xFFFFF
-            for k in cutlass.range_constexpr(NPT):
+            for k in cutlass.range(nk, unroll=4):
                 i = k * NT + tid
                 if i < L:
                     b = self._bin(vals[k], lo, sc)

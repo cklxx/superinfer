@@ -82,6 +82,27 @@ So `decode_backend=latency_specialized` with default switches runs the PR's deco
 
 `superinfer/kernels/*`: `vllm/` imports `attn_layer`, `index_logits` and the MoE GEMM again, from the pack (`PYTHONPATH=/workspace/si`). Their own checks and benches were written against v0.32.0 internals and are not re-run on this base.
 
+## Hopper decode stack
+
+These act inside the PR's specialized decode. On SM90, four are on unless the switch is set to something other than `1` (`flag()` in `vllm/superinfer_flags.py`). The AR early release is off unless its switch is `1`.
+
+| Switch | What it does |
+| --- | --- |
+| `SUPERINFER_B_WQB_FOLD` | `wq_b` folds the query RMSNorm and RoPE on layers without an indexer (`hopper/steps.py`) |
+| `SUPERINFER_B_AR_EARLY_RELEASE` | opt-in: the Lamport AR+mHC consumer releases its PDL dependents before the cross-rank wait (`ops/cute_dsl/all_reduce_mhc.py`); every run 54 hang had it on ([run 54](../reports/b-base-run54-2026-11-05.md)) |
+| `SUPERINFER_IDXSELECT_ROW_LOOPS` | IdxSelect2 loops over each row's own blocks, not `max_len` (`hopper/fused_indexer.py`) |
+| `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
+| `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
+
+Run 56 (4xH200 SXM, unprofiled, real sampler, 60 real160 prompts at T 0.7 and c1, legs B A A B, A = main, B = the four default-on switches), MEASURED:
+
+| | main (A) | stack (B) |
+| --- | --- | --- |
+| median ITL, two legs | 5.34 / 5.31 ms | 5.13 / 5.11 ms |
+| acceptance length | 2.939 | 3.072 |
+
+Paired by request, B/A decode rate is ×1.033. On B's server, gsm8k is 0.984, longctx 0.9974 and gsm8k T0.6 0.980; all three gates and the logprob check against the stock decode pass.
+
 ## Limits
 
 These are from `si-spec-adopt.md` § 1, read from code at 382b4f475.

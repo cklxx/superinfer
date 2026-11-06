@@ -522,6 +522,51 @@ def test_dense_calls_match_the_stock_linear(seam):
             assert torch.equal(linear(x), got), m
 
 
+@pytest.mark.parametrize("rows", [1, 6, 8, 24, 48])
+def test_wq_b_fold_matches_the_unfused_chain(rows):
+    """``wq_b`` with the query RMSNorm folded into its X stage and the RoPE into
+    its epilogue (``SUPERINFER_B_WQB_FOLD``) equals the unfused chain bit for
+    bit: ``norm_kv_insert``'s normalized query, then ``wq_b``, then ``q_rope``,
+    on the live heads; from the raw strided ``fused_wqa_wkv`` output. 6 rows is
+    the DSpark verify step; 48 the last CuTe row count."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        attn_chain,
+        dense,
+    )
+
+    n, k = DENSE_SHAPES["wq_b"]
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(
+        "wq_b", layer.weight, layer.weight_scale, n, k, humming
+    )
+    assert linear.folds(rows) and not linear.folds(49)
+    g = torch.Generator(device=DEVICE).manual_seed(100 + rows)
+    eps, block_size, blocks = 1e-6, PAGE, 16
+    qr_kv = (torch.randn(rows, 1792 + 64, generator=g, device=DEVICE) * 3).bfloat16()
+    qr_kv = qr_kv[:, :1792]
+    q_weight = (1 + 0.1 * torch.randn(1280, generator=g, device=DEVICE)).bfloat16()
+    kv_weight = (1 + 0.1 * torch.randn(512, generator=g, device=DEVICE)).bfloat16()
+    cos_sin = _rope_cache()
+    positions = torch.randint(0, 4096, (rows,), generator=g, device=DEVICE)
+    slots = torch.randperm(blocks * block_size, generator=g, device=DEVICE)[:rows]
+    attn = SimpleNamespace(
+        eps=eps,
+        q_norm=SimpleNamespace(weight=q_weight),
+        kv_norm=SimpleNamespace(weight=kv_weight),
+        rotary_emb=SimpleNamespace(cos_sin_cache=cos_sin),
+        swa_cache_layer=SimpleNamespace(kv_cache=_v4_cache(blocks, block_size, g)),
+    )
+    metadata = SimpleNamespace(slot_mapping=slots, block_size=block_size)
+
+    qr = attn_chain.norm_kv_insert(attn, qr_kv, positions, metadata)
+    want = attn_chain.q_rope(attn, linear(qr).view(rows, 16, 512), positions)
+    got = linear.fold_q(qr_kv, q_weight, eps, cos_sin, positions)
+    torch.accelerator.synchronize()
+    assert got.shape == (rows, 64, 512)
+    assert torch.equal(got[:, :16], want[:, :16])
+
+
 def test_fp8_wo_a_matches_the_stock_bmm():
     """The FP8 copy of the stock BF16 ``wo_a`` (dequantized at load) is exact,
     and its grouped call on the inverse RoPE's group-major output matches the
@@ -916,3 +961,49 @@ def test_candidate_select_is_exact_on_crowded_and_tied_rows(max_model_len, rows_
             if x >> b & 1
         }  # fmt: skip
         assert bitset == want, r
+
+
+@pytest.mark.parametrize("slots", [8, 40])
+@pytest.mark.parametrize("requests", [1, 2])
+@pytest.mark.parametrize("rows", [1, 3, 4, 5, 6, 8])
+def test_combine_regrid_is_bitwise_equal(slots, requests, rows):
+    """CombineInvRope with one CTA per live (row, head) writes the same bits as
+    the tile-slot layout, including a part-filled row group, splits with no
+    keys and a (row, head) with none at all; nothing else is written."""
+    from cutlass import Int32, Int64
+
+    from vllm.models.deepseek_v41.nvidia.ops.cute_dsl.primitives import (
+        current_cu_stream,
+    )
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import attn_chain
+
+    torch.manual_seed(rows * 10 + requests)
+    heads, bm, dv = 16, 64, 512
+    ngr = -(-rows // 4)
+    groups, tokens = requests * ngr, requests * rows
+    work_o = (2 * torch.randn(groups * slots * bm * dv, device=DEVICE)).bfloat16()
+    m = 5 * torch.randn(groups * slots * bm, device=DEVICE)
+    lsum = 2 * torch.rand(groups * slots * bm, device=DEVICE)
+    lsum[torch.rand_like(lsum) < 0.3] = 0
+    lsum.view(groups, slots, bm)[0, :, 3] = 0
+    ml = torch.stack([m, lsum], -1).contiguous()
+    sink = torch.randn(heads, device=DEVICE)
+    pos = torch.randint(0, 4096, (tokens,), device=DEVICE)
+    cos_sin = torch.randn(4096, 64, device=DEVICE)
+    outs = []
+    for regrid in (False, True):
+        rot = torch.full((tokens, 2, 4096), 7.0, device=DEVICE, dtype=torch.bfloat16)
+        attn_chain.compiled("combine", (slots, regrid))(
+            *[Int64(x.data_ptr()) for x in (work_o, ml, sink, rot)],
+            Int32(rot.stride(0)),
+            Int32(rot.stride(1)),
+            Int64(pos.data_ptr()),
+            Int64(cos_sin.data_ptr()),
+            Int32(rows),
+            Int32(ngr),
+            Int32(groups),
+            current_cu_stream(),
+        )
+        torch.accelerator.synchronize()
+        outs.append(rot.view(torch.int16))
+    assert torch.equal(outs[0], outs[1])

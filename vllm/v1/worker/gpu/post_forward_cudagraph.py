@@ -58,10 +58,12 @@ import torch
 
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag
 from vllm.triton_utils import tl, triton
 from vllm.utils.torch_utils import current_stream
 from vllm.v1.worker.gpu.sample.output import SamplerOutput
 from vllm.v1.worker.gpu.sample.states import NO_LOGPROBS
+from vllm.v1.worker.gpu.spec_decode.dspark.post_forward_ab import PostForwardAB
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler import (
     RejectionSampler,
     get_max_chunk_logits,
@@ -197,9 +199,11 @@ class PostForwardCudaGraphs:
                 ", ".join(reasons),
             )
             return None
-        return cls(
+        graphs = cls(
             speculator, runner.max_num_reqs, runner.max_num_tokens, runner.device
         )
+        graphs.ab = PostForwardAB.create(runner)
+        return graphs
 
     def __init__(
         self,
@@ -230,6 +234,15 @@ class PostForwardCudaGraphs:
         self.graphs: dict[Hashable, tuple[torch.cuda.CUDAGraph, PostForwardOutput]]
         self.graphs = {}
         self.warmed_up: set[Hashable] = set()
+        # Temperature-only requests (T not in {0, 1}, no other processing) get
+        # a variant graph that applies the temperature on device.
+        self.temperature_graph = flag("SUPERINFER_DSPARK_TEMPERATURE_GRAPH")
+        if self.temperature_graph:
+            logger.info_once(
+                "SUPERINFER_DSPARK_TEMPERATURE_GRAPH: temperature-only requests "
+                "replay a variant post-forward graph."
+            )
+        self.ab: PostForwardAB | None = None
 
     def _step_eligible(
         self,
@@ -261,8 +274,13 @@ class PostForwardCudaGraphs:
         prompt_logprobs = runner.prompt_logprobs_worker
         assert sampler is not None and prompt_logprobs is not None
         idx_mapping_np = input_batch.idx_mapping_np
+        processing = (
+            sampler.needs_other_processing
+            if self.temperature_graph
+            else sampler.needs_logits_processing
+        )
         return not (
-            np.any(sampler.needs_logits_processing[idx_mapping_np])
+            np.any(processing[idx_mapping_np])
             or sampler.sampling_states.max_num_logprobs(idx_mapping_np) != NO_LOGPROBS
             or np.any(prompt_logprobs.uses_prompt_logprobs[idx_mapping_np])
             or prompt_logprobs.token_id_scores
@@ -330,7 +348,12 @@ class PostForwardCudaGraphs:
             logits_indices=self.logits_indices[:num_logits],
         )
         drafter_hidden_states = get_drafter_hidden_states(runner.model, hidden_states)
+        variant = bool(
+            self.temperature_graph
+            and np.any(sampler.needs_logits_processing[input_batch.idx_mapping_np])
+        )
         key = (
+            variant,
             num_reqs,
             input_batch.num_tokens,
             *(
@@ -358,7 +381,10 @@ class PostForwardCudaGraphs:
                 speculator.fork_target_context(
                     batch, drafter_hidden_states, aux_hidden_states
                 )
-            sampler_output = rejection_sampler(logits, batch, speculator.draft_logits)
+            with sampler.temperature_only(variant):
+                sampler_output = rejection_sampler(
+                    logits, batch, speculator.draft_logits
+                )
             num_sampled = sampler_output.num_sampled
             num_rejected = sampler_output.num_rejected
             runner.postprocess_sampled(
@@ -385,7 +411,7 @@ class PostForwardCudaGraphs:
 
         # Eager or captured, the region reads the copies.
         with _reading_copies(host_backed, (temperature, seeds, prefill_len)):
-            outputs = self._run(key, post_forward, runner.output_copy_stream)
+            outputs = self._run(key, post_forward, runner.output_copy_stream, variant)
         speculator.inputs_prepared = True
         return outputs
 
@@ -394,6 +420,7 @@ class PostForwardCudaGraphs:
         key: Hashable,
         fn: Callable[[], PostForwardOutput],
         output_copy_stream: torch.cuda.Stream,
+        variant: bool = False,
     ) -> PostForwardOutput:
         """Run ``fn`` eagerly (first step of a key, or past the graph limit),
         capture it (second step), or replay its graph."""
@@ -423,5 +450,8 @@ class PostForwardCudaGraphs:
         graph, outputs = entry
         # The previous step's outputs may still be in the copy to the host.
         current_stream().wait_stream(output_copy_stream)
+        if self.ab is not None and self.ab.wants(variant):
+            self.ab.check(fn, graph, outputs, variant)
+            return outputs
         graph.replay()
         return outputs

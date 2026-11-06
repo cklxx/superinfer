@@ -275,6 +275,18 @@ class HopperSpecializedDecode(SpecializedDecode):
             }
             for eps in chain_eps:
                 attn_chain.warm_up(eps)
+            folded = 0
+            for plans, _ in executors:
+                for plan in plans:
+                    attention = cast(HopperAttentionStep, plan.attention)
+                    attention.warm_up_fold()
+                    folded += attention.fold
+            if folded:
+                logger.info_once(
+                    "SUPERINFER_B_WQB_FOLD=1: wq_b folds the query norm and RoPE "
+                    "on %d layers.",
+                    folded,
+                )
             for linear, shape_rows in by_shape.values():
                 for m in sorted(shape_rows):
                     linear.warm_up(m)
