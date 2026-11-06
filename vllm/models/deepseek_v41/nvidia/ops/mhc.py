@@ -52,6 +52,10 @@ _MHC_SM90 = flag("SUPERINFER_MHC_SM90")
 # Opt-in: K splits (CTAs) of the side-stream coefficient GEMM, for a shorter
 # side pair on more SMs; unset keeps compute_mhc_pre_num_splits.
 _SIDE_SPLITS = int(os.environ.get("SUPERINFER_MHC_SIDE_SPLITS", "0"))
+# Opt-in: the side-stream coefficient GEMM as an FP32 Triton GEMV
+# (``mhc_gemv``) whose CTAs share SMs, instead of DeepGEMM's TF32 kernel,
+# which holds each SM's whole smem beside the attention chain.
+_SIDE_GEMV = flag("SUPERINFER_MHC_SIDE_GEMV", default_on=False)
 
 # The fused all-reduce + mHC kernel of the overlap path, built once by
 # init_mhc_all_reduce.
@@ -268,10 +272,19 @@ def mhc_pre_delayed_overlap(
         logger.info_once("DSV4.1 mHC: coefficients deferred to the next sublayer.")
         return outputs
 
+    gemm = tf32_hc_prenorm_gemm
+    if _SIDE_GEMV and side:
+        from .mhc_gemv import hc_prenorm_gemv
+
+        logger.info_once(
+            "SUPERINFER_MHC_SIDE_GEMV live: side mHC GEMM is the FP32 GEMV."
+        )
+        gemm = hc_prenorm_gemv
+
     def fork() -> None:
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
-            tf32_hc_prenorm_gemm(x, fn, mix, sqr, splits)
+            gemm(x, fn, mix, sqr, splits)
             epilogue(split_mode="stats")
         for tensor in (x, mix, sqr):
             tensor.record_stream(stream)

@@ -28,6 +28,7 @@ Arms, on identical inputs (the chain's outputs are compared bitwise):
        tf32_hc_prenorm_gemm does (exclusive SMs)
   fork the side-stream fork and join around an empty kernel (graph structure)
   hc   the side GEMM (tf32_hc_prenorm_gemm) alone, without its epilogue
+  gemv ovl with the side GEMM as the FP32 Triton GEMV (SUPERINFER_MHC_SIDE_GEMV)
   bw   instead of them, 22 CTAs that stream the side GEMM's 2 MB fp32 weight
        (memory traffic alone); both forked at layer start like ovl
 
@@ -74,7 +75,7 @@ from types import SimpleNamespace
 ROWS_DEFAULT = 6
 HEADS, LOCAL_HEADS, HEAD_DIM, WINDOW, TOP_K, PAGE = 64, 16, 512, 128, 512, 64
 HIDDEN, HC, Q_LORA, KV, O_GROUPS, O_RANK = 5120, 4, 1280, 512, 2, 1024
-ARMS = ("off", "ovl", "late", "ser", "occ", "bw", "occx", "fork", "hc")
+ARMS = ("off", "ovl", "late", "ser", "occ", "bw", "occx", "fork", "hc", "gemv")
 SYNTH_CTAS = 22
 DENSE = {"wqa_wkv": (1792, 5120), "wq_b": (8192, 1280), "wo_b": (5120, 2048)}
 
@@ -465,7 +466,7 @@ class Bench:
             self.decode.tables.reset()
             for i, layer in enumerate(self.layers):
                 forks: list = []
-                if arm.rstrip("0123456789") in ("ovl", "late"):
+                if arm.rstrip("0123456789") in ("ovl", "late", "gemv"):
                     late = arm.startswith("late")
                     self._side(self.mhc_stream, forks if late else None)
                 elif arm == "ser":
@@ -512,6 +513,7 @@ class Bench:
     def graph(self, arm: str):
         from vllm.models.deepseek_v41.nvidia.ops import mhc
 
+        mhc._SIDE_GEMV = arm == "gemv"
         digits = arm.removeprefix("ovl").removeprefix("late")
         mhc._SIDE_SPLITS = int(digits) if digits != arm and digits.isdigit() else 0
         t = self.torch

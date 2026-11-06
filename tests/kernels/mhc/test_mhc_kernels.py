@@ -421,6 +421,27 @@ def test_deepseek_v41_mhc_overlap_side_splits(num_tokens, monkeypatch):
         torch.testing.assert_close(a, b)
 
 
+@pytest.mark.skipif(not current_platform.is_cuda(), reason="CUDA required")
+@pytest.mark.parametrize("num_tokens", [1, 6, 20])
+def test_hc_prenorm_gemv_matches_fp64(num_tokens):
+    """The side-stream GEMV (SUPERINFER_MHC_SIDE_GEMV) keeps the split-K
+    contract of tf32_hc_prenorm_gemm at FP32 accuracy."""
+    from vllm.models.deepseek_v41.nvidia.ops.mhc_gemv import hc_prenorm_gemv
+
+    set_random_seed(0)
+    splits, n, k = 16, 24, 4 * 5120
+    x = torch.randn(num_tokens, k, device=DEVICE).bfloat16()
+    fn = torch.randn(n, k, device=DEVICE) * 0.02
+    out = torch.empty(splits, num_tokens, n, device=DEVICE)
+    sqr = torch.empty(splits, num_tokens, device=DEVICE)
+    hc_prenorm_gemv(x, fn, out, sqr, splits)
+    ref = x.double() @ fn.double().T
+    torch.testing.assert_close(out.sum(0).double(), ref, rtol=0, atol=1e-5)
+    torch.testing.assert_close(
+        sqr.sum(0).double(), (x.double() ** 2).sum(-1), rtol=1e-6, atol=0
+    )
+
+
 def mhc_fused_post_pre_delayed_ref(
     x: torch.Tensor,
     residual: torch.Tensor,

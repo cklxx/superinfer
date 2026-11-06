@@ -93,6 +93,7 @@ These act inside the PR's specialized decode. On SM90, four are on unless the sw
 | `SUPERINFER_IDXSELECT_ROW_LOOPS` | IdxSelect2 loops over each row's own blocks, not `max_len` (`hopper/fused_indexer.py`) |
 | `SUPERINFER_MHC_LATE_FORK` | opt-in: chain steps fork the next attention sublayer's mHC coefficients (`tf32_hc_prenorm_gemm` + stats epilogue) after `wq_b` instead of at the boundary, so they run beside SmallDecode/CombineInvRope, not `wqa_wkv`/`wq_b` (`boundary/boundary.py` `forks`, `hopper/steps.py`); the MoE sublayer's fork is unchanged |
 | `SUPERINFER_MHC_SIDE_SPLITS` | opt-in `=N`: the side-stream mHC coefficient GEMM (`tf32_hc_prenorm_gemm`) runs on N K splits (CTAs) instead of `compute_mhc_pre_num_splits`'s 16 (`ops/mhc.py`); split sums reorder, so not bitwise |
+| `SUPERINFER_MHC_SIDE_GEMV` | opt-in: the side-stream mHC coefficient GEMM is an FP32 Triton split-K GEMV (`ops/mhc_gemv.py`) whose CTAs share SMs, instead of DeepGEMM's TF32 kernel that holds each SM's whole smem; FP32 instead of TF32, so not bitwise |
 | `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
 | `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
 
