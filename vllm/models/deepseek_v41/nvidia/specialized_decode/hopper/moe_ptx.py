@@ -1074,6 +1074,24 @@ def cluster_sync_all(*, loc=None, ip=None):
 
 
 @dsl_user_op
+def cluster_arrive_relaxed(*, loc=None, ip=None):
+    """barrier.cluster arrive without release semantics (every thread)."""
+    _asm(None, [], "barrier.cluster.arrive.relaxed;", "", loc, ip, side_effects=True)
+
+
+@dsl_user_op
+def cluster_arrive_release(*, loc=None, ip=None):
+    """barrier.cluster arrive (release), every thread; split from the wait."""
+    _asm(None, [], "barrier.cluster.arrive.release;", "", loc, ip, side_effects=True)
+
+
+@dsl_user_op
+def cluster_wait(*, loc=None, ip=None):
+    """barrier.cluster wait (acquire), every thread."""
+    _asm(None, [], "barrier.cluster.wait.acquire;", "", loc, ip, side_effects=True)
+
+
+@dsl_user_op
 def score_of(logit, *, loc=None, ip=None) -> Float32:
     """sqrt(softplus(x)), softplus(x) = x for x > 20 else log(1 + exp(x))."""
     return Float32(
