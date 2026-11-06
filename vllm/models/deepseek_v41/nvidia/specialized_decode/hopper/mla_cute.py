@@ -803,7 +803,10 @@ class SmallDecode(_Common):
         assigns them, from the partials now in global memory."""
         H, SPL, rpg = self.H, self.S, self.rpg
         # An even register split again (168 x 384 fits the SM) for the code
-        # all warps share.
+        # all warps share. The MMA warpgroup must hold its 192 first: in a
+        # split without keys the other two reach their increase before it
+        # does and would take the registers its increase waits for.
+        cute.arch.sync_threads()
         if wg == 0:
             cute.arch.setmaxregister_decrease(168)
         else:
