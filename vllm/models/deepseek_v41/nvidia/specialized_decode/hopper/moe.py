@@ -33,6 +33,7 @@ from torch import nn
 
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.moe_output import UnfinalizedMoEOutput
+from vllm.superinfer_flags import flag
 
 # Rows of the largest call: at 144 rows the kernel with its fused shared
 # expert ties the stock MoE with the shared expert on the side stream (the
@@ -53,17 +54,17 @@ EARLY_DOWN_PROJ = os.environ.get("SUPERINFER_MOE_EARLY_DOWN_PROJ") == "1"
 # shared memory.
 DEEP_RING = os.environ.get("SUPERINFER_MOE_DEEP_RING") == "1"
 DEEP_RING_MAX_ROWS = 8
-# Experiment switch (off unless SUPERINFER_MOE_LEAN_CONSUMER=1), dense calls of
+# On by default on SM90 (SUPERINFER_MOE_LEAN_CONSUMER), dense calls of
 # at most LEAN_CONSUMER_MAX_ROWS rows: the consumers are compiled for one 8-row
 # group only, with double-buffered A fragments, so ptxas pipelines the wgmmas
 # instead of serializing every one (C7511 on the all-widths kernel).
-LEAN_CONSUMER = os.environ.get("SUPERINFER_MOE_LEAN_CONSUMER") == "1"
+LEAN_CONSUMER = flag("SUPERINFER_MOE_LEAN_CONSUMER")
 LEAN_CONSUMER_MAX_ROWS = 8
-# Experiment switch (off unless SUPERINFER_MOE_LEAN_BARRIERS=1), cluster calls of
+# On by default on SM90 (SUPERINFER_MOE_LEAN_BARRIERS), cluster calls of
 # at most LEAN_CONSUMER_MAX_ROWS rows (the 9..16-row variant spills):
 # relaxed start cluster arrive, the exit counter on the producer warp (off the
 # consumers' tail) and the exit cluster arrive right after the last DSMEM use.
-LEAN_BARRIERS = os.environ.get("SUPERINFER_MOE_LEAN_BARRIERS") == "1"
+LEAN_BARRIERS = flag("SUPERINFER_MOE_LEAN_BARRIERS")
 
 logger = init_logger(__name__)
 # The fused shared expert beats or ties the stock one on its side stream up to
