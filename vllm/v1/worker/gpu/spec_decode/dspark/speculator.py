@@ -23,6 +23,7 @@ CUDA graphs (FULL, mirroring DFlash) cover the whole draft step: the parallel
 backbone forward AND the sequential Markov sampling.
 """
 
+import os
 from typing import Any
 
 import torch
@@ -93,6 +94,9 @@ class DSparkSpeculator(DFlashSpeculator):
         # Set in load_draft_model when the fused loop draws what the eager one
         # does.
         self._fused_sampler: DSparkFusedMarkovSampler | None = None
+        # SUPERINFER_DSPARK_MARKOV_FUSED_BIAS: the Markov head the fused
+        # sampling kernel multiplies by itself (no bias GEMM per position).
+        self._fused_bias_head: torch.Tensor | None = None
         # Set in load_draft_model when the model shares its Markov head for the
         # vocabulary-sharded chain.
         self._sharded_sampler: DSparkShardedMarkovSampler | None = None
@@ -173,6 +177,23 @@ class DSparkSpeculator(DFlashSpeculator):
                 tp_group.cpu_group if tp_group.world_size > 1 else None,
                 self.max_num_reqs,
             )
+        if (
+            self._fused_sampler is not None
+            and self._sharded_sampler is None
+            and get_head_weight is not None
+            and os.environ.get("SUPERINFER_DSPARK_MARKOV_FUSED_BIAS") == "1"
+        ):
+            head_weight = get_head_weight()
+            if (
+                head_weight is not None
+                and head_weight.shape == (draft_vocab_size, self._fused_sampler.rank)
+                and head_weight.stride(1) == 1
+            ):
+                self._fused_bias_head = head_weight
+                logger.info(
+                    "SUPERINFER_DSPARK_MARKOV_FUSED_BIAS: the Markov bias GEMM "
+                    "runs inside the fused sampling kernel."
+                )
         get_shard = getattr(model, "draft_logits_shard", None)
         if self._sharded_sampler is not None and get_shard is not None:
             self._draft_local_logits = self._sharded_sampler.accepts_shard(get_shard())
@@ -322,10 +343,11 @@ class DSparkSpeculator(DFlashSpeculator):
         markov_embed = sampler.embed_anchor(
             self.input_buffers.input_ids, self.num_query_per_req, num_reqs
         )
+        head = self._fused_bias_head
         for i in range(n_spec):
             sampler.sample_step(
                 base_logits,
-                self.model.markov_bias(markov_embed),
+                None if head is not None else self.model.markov_bias(markov_embed),
                 i,
                 idx_mapping,
                 sample_pos,
@@ -333,6 +355,7 @@ class DSparkSpeculator(DFlashSpeculator):
                 self.seeds,
                 self.draft_logits,
                 self.draft_tokens,
+                head=head,
             )
 
     def _sample_sequential_topk(self, num_reqs: int, head_hidden: torch.Tensor) -> None:

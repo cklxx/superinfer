@@ -17,6 +17,14 @@ its Markov embedding row into the next position's GEMM input. The noise is a
 hash of ``(seed, draft step, position, token)``, the step mixed into the seed
 as ``gumbel_sample`` does for a cached column, so the fused loop draws exactly
 the eager loop's tokens.
+
+With ``SUPERINFER_DSPARK_MARKOV_FUSED_BIAS=1`` the bias GEMM moves into the
+sampling kernel too: each program forms its vocabulary block's bias from the
+``[vocab, rank]`` head and the position's Markov embedding (fp32 sum rounded to
+BF16, as the GEMM's output is). That removes, per position, the GEMM launch,
+the memset node cuBLAS puts before it in the graph and the bias round trip. A
+bias element can differ from cuBLAS's in its last bit when the sum is inexact
+(reduction order), as in the sharded chain (``sharded_markov.py``).
 """
 
 import torch
@@ -26,6 +34,8 @@ from vllm.v1.worker.gpu.sample.gumbel import gumbel_noised_argmax, spec_step_see
 
 # gumbel_sample's block size, so block winners and tie-breaking agree.
 _BLOCK_SIZE = 1024
+# Rank columns per step of the in-kernel bias sum.
+_RANK_CHUNK = 16
 
 
 @triton.jit
@@ -52,7 +62,7 @@ def _markov_sample_kernel(
     base_logits_ptr,
     base_stride_0,
     base_stride_1,
-    # [num_reqs, vocab_size]
+    # [num_reqs, vocab_size], or with FUSED_BIAS the [vocab_size, rank] head
     bias_ptr,
     bias_stride,
     step,
@@ -86,6 +96,8 @@ def _markov_sample_kernel(
     BLOCK_R: tl.constexpr,
     USE_FP64: tl.constexpr,
     HAS_NEXT: tl.constexpr,
+    FUSED_BIAS: tl.constexpr = False,
+    RANK_CHUNK: tl.constexpr = 32,
 ):
     req = tl.program_id(0).to(tl.int64)
     block_idx = tl.program_id(1)
@@ -97,7 +109,25 @@ def _markov_sample_kernel(
         mask=mask,
         other=float("-inf"),
     )
-    bias = tl.load(bias_ptr + req * bias_stride + block, mask=mask, other=0.0)
+    if FUSED_BIAS:
+        # bias[v] = head[v, :] . embed[req, :], fp32 sum rounded to the head's
+        # dtype like the GEMM output. Every program of this request reads the
+        # embedding before its arrival below, and only the last arrival
+        # overwrites it, so the read is never stale.
+        acc = tl.zeros([BLOCK_SIZE], dtype=tl.float32)
+        for r0 in range(0, rank, RANK_CHUNK):
+            r = r0 + tl.arange(0, RANK_CHUNK)
+            r_mask = r < rank
+            e = tl.load(embed_ptr + req * embed_stride + r, mask=r_mask, other=0.0)
+            w = tl.load(
+                bias_ptr + block[:, None].to(tl.int64) * bias_stride + r[None, :],
+                mask=mask[:, None] & r_mask[None, :],
+                other=0.0,
+            )
+            acc += tl.sum(w.to(tl.float32) * e.to(tl.float32)[None, :], axis=1)
+        bias = acc.to(bias_ptr.dtype.element_ty)
+    else:
+        bias = tl.load(bias_ptr + req * bias_stride + block, mask=mask, other=0.0)
     # The eager add's rounding: fp32 sum, rounded once to the cache dtype.
     logits = (base.to(tl.float32) + bias.to(tl.float32)).to(
         logits_cache_ptr.dtype.element_ty
@@ -228,7 +258,7 @@ class DSparkFusedMarkovSampler:
     def sample_step(
         self,
         base_logits: torch.Tensor,  # [num_reqs, num_steps, vocab_size]
-        bias: torch.Tensor,  # [num_reqs, vocab_size]
+        bias: torch.Tensor | None,  # [num_reqs, vocab_size]
         step: int,
         idx_mapping: torch.Tensor,  # [num_reqs * num_steps]
         sample_pos: torch.Tensor,  # [num_reqs * num_steps]
@@ -236,19 +266,31 @@ class DSparkFusedMarkovSampler:
         seeds: torch.Tensor,  # [max_num_reqs]
         logits_cache: torch.Tensor,  # [max_num_reqs, num_steps, vocab_size]
         draft_tokens: torch.Tensor,  # [max_num_reqs, num_steps]
+        head: torch.Tensor | None = None,  # [vocab_size, rank]
     ) -> None:
         """Sample position ``step`` into ``draft_tokens[:, step]`` and, unless
         it is the last position, leave the sampled tokens' Markov embeddings in
-        ``self.markov_embed`` for the next bias GEMM."""
+        ``self.markov_embed`` for the next bias GEMM.
+
+        Given ``head`` instead of ``bias``, the kernel forms the bias itself
+        from ``head`` and ``self.markov_embed``."""
         num_reqs, num_steps, vocab_size = base_logits.shape
         assert vocab_size == self.vocab_size
-        assert base_logits.stride(2) == 1 and bias.stride(1) == 1
+        assert (bias is None) != (head is None)
+        if head is not None:
+            assert head.shape == (vocab_size, self.rank) and head.stride(1) == 1
+            bias = head
+        assert bias is not None
+        assert base_logits.stride(2) == 1 and bias.stride(-1) == 1
         assert logits_cache.size(-1) >= vocab_size and logits_cache.stride(2) == 1
         # The eager path caches base_logits + bias in the cache's dtype.
         assert torch.promote_types(base_logits.dtype, bias.dtype) == (
             logits_cache.dtype
         )
         embed = self.markov_embed[:num_reqs]
+        # The default launch is unchanged; the in-kernel bias wants more warps
+        # to keep enough head loads in flight.
+        launch = {"num_warps": 8} if head is not None else {}
         _markov_sample_kernel[(num_reqs, self.num_blocks)](
             base_logits,
             base_logits.stride(0),
@@ -281,4 +323,7 @@ class DSparkFusedMarkovSampler:
             BLOCK_R=self.block_r,
             USE_FP64=self.use_fp64,
             HAS_NEXT=step + 1 < num_steps,
+            FUSED_BIAS=head is not None,
+            RANK_CHUNK=_RANK_CHUNK,
+            **launch,
         )
