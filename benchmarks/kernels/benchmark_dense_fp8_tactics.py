@@ -62,6 +62,16 @@ SHAPES = {
     "verify.index_wq_b": ("index_wq_b", 6, 4096, 1280, "plain", 8),
     "verify.shared_down": ("shared_down", 6, 5120, 576, "plain", 40),
     "verify.engram_wkv": ("engram_wkv", 6, 6400, 6144, "plain", 2),
+    **{  # DSpark K = 6 and 7: 7 and 8 verify rows
+        f"verify{r}.{seam}": (seam, r, n, k, mode, w)
+        for r in (7, 8)
+        for seam, n, k, mode, w in (
+            ("wqa_wkv", 1792, 5120, "plain", 40),
+            ("wo_a", 2048, 4096, "group", 40),
+            ("wo_b", 5120, 2048, "plain", 40),
+            ("engram_wkv", 6400, 6144, "plain", 2),
+        )
+    },
     "draft.wqa_wkv": ("wqa_wkv", 5, 1792, 5120, "plain", 3),
     "draft.wq_b": ("wq_b", 5, 8192, 1280, "fold", 3),
     "draft.wo_a": ("wo_a", 5, 2048, 4096, "group", 3),
@@ -213,7 +223,10 @@ class Shape:
             self.fold_args = (qr_kv, gamma, eps, cos_sin, positions)
 
     def base(self):
-        return self.linears[0]._choice(self.rows)
+        """The served choice; above a seam's table (engram_wkv past 6 rows)
+        the stock linear, i.e. Humming's own heuristic."""
+        c = self.linears[0]._choice(self.rows)
+        return dense.HEURISTIC if c is None else c
 
     def calls(self, c, fold=False):
         for lin in self.linears:
@@ -419,6 +432,50 @@ def preflight(name, rm):
     return ok
 
 
+def check(path, names):
+    """Each CuTe entry of the table at ``path`` for ``names``: bitwise
+    repeatable (eager twice and after graph replays), bitwise its rm 0 twin
+    for rm 1 and 2, and within the unpinned choice's error to the FP32
+    reference. Prints a ``DT-CHECK`` line each; returns the failing keys."""
+    with open(path) as f:
+        entries = {
+            (e["seam"], e["rows"], e["n"], e["k"]): e for e in json.load(f)["entries"]
+        }
+    bad = []
+    for name in names:
+        seam, rows, n, k, mode, _ = SHAPES[name]
+        e = entries.get((seam, rows, n, k))
+        if e is None or "cute" not in e:
+            continue
+        sh, c = Shape(name), dense.Cute(*e["cute"])
+        ref = dense.choice(seam, rows) or dense.HEURISTIC
+        _, ref_rel, ref_max = sh.error(ref)
+        out, rel, mx = sh.error(c)
+        got = [sh.calls(c)[0]()]
+        g = graph(sh.calls(c), 20)
+        g.replay()
+        got.append(sh.calls(c)[0]())
+        torch.accelerator.synchronize()
+        rep = all(torch.equal(o, out) for o in got)
+        t0 = c._replace(rm=0)
+        twin = (
+            c.rm == 0
+            or not dense.cute_fits(t0, rows, n, k)  # rm 1 frees the slots
+            or torch.equal(sh.calls(t0)[0](), out)
+        )
+        err = rel <= ref_rel * 1.05 + 1e-7 and mx <= ref_max * 1.5
+        ok = rep and twin and err
+        print(
+            f"DT-CHECK {name} {label(c)} repeat {rep} rm0-twin {twin} rel {rel:.2e} "
+            f"(unpinned {ref_rel:.2e}) max {mx:.2e} (unpinned {ref_max:.2e}) "
+            f"{'PASS' if ok else 'FAIL'}",
+            flush=True,
+        )
+        if not ok:
+            bad.append([seam, rows, n, k])
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="dense_fp8_pinned_tactics.json")
@@ -430,7 +487,13 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--preflight", type=int, help="check this reduce mode, exit")
     ap.add_argument("--seeds", help="an earlier sweep log: refine its finalists first")
+    ap.add_argument("--check", help="check this table's entries for --shapes, exit")
     a = ap.parse_args()
+    if a.check:
+        bad = check(a.check, a.shapes.split(","))
+        with open(a.out, "w") as f:
+            json.dump({"failed": bad}, f)
+        raise SystemExit(0)
     seeds = load_seeds(a.seeds)
     if a.preflight:
         names = [n for n in a.shapes.split(",") if SHAPES[n][4] != "fold"]
