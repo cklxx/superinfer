@@ -381,6 +381,46 @@ def test_deepseek_v41_mhc_overlap_preserves_outputs_on_replay(
         check(captured)
 
 
+@pytest.mark.skipif(
+    not HAS_TILELANG_MHC or not HAS_MHC_OVERLAP_ARCH,
+    reason="SM90 or SM100 TileLang mHC required",
+)
+@pytest.mark.parametrize("num_tokens", [1, 6])
+def test_deepseek_v41_mhc_overlap_side_splits(num_tokens, monkeypatch):
+    """SUPERINFER_MHC_SIDE_SPLITS: the side-stream GEMM on more K splits only
+    reorders the split sums, so the coefficients stay within FP32 rounding."""
+    from vllm.models.deepseek_v41.nvidia.ops import mhc
+    from vllm.utils.deep_gemm import is_deep_gemm_supported
+
+    if not is_deep_gemm_supported():
+        pytest.skip("DeepGEMM required")
+    set_random_seed(42)
+    hc_mult, hidden_size = 4, 5120
+    mix_size = hc_mult * (hc_mult + 2)
+    residual = torch.randn(
+        num_tokens, hc_mult, hidden_size, dtype=torch.bfloat16, device=DEVICE
+    )
+    fn = torch.randn(mix_size, hc_mult * hidden_size, device=DEVICE) * 0.02
+    scale = torch.tensor([0.5, 0.25, 1.0], device=DEVICE)
+    base = torch.randn(mix_size, device=DEVICE)
+    weight = torch.empty(hidden_size, dtype=torch.bfloat16, device=DEVICE).uniform_(
+        0.5, 1.5
+    )
+    pre_mix = torch.rand(num_tokens, hc_mult, device=DEVICE)
+    args = (residual, fn, scale, base, 1e-20, 1e-6, 1e-6, 2.0, 20)
+    kwargs = dict(pre_mix=pre_mix, norm_weight=weight, norm_eps=1e-20)
+    side = torch.cuda.Stream()
+
+    def run(splits):
+        monkeypatch.setattr(mhc, "_SIDE_SPLITS", splits)
+        outputs = mhc.mhc_pre_delayed_overlap(*args, **kwargs, stream=side)
+        torch.cuda.current_stream().wait_stream(side)
+        return [o.clone() for o in outputs]
+
+    for a, b in zip(run(48), run(0), strict=True):
+        torch.testing.assert_close(a, b)
+
+
 def mhc_fused_post_pre_delayed_ref(
     x: torch.Tensor,
     residual: torch.Tensor,

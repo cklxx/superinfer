@@ -22,6 +22,9 @@ Arms, on identical inputs (the chain's outputs are compared bitwise):
   ovl  side kernels on the mHC side stream, as served
   late the same, forked after wq_b instead of at layer start
   ser  the same side kernels on the forward stream, before the layer
+  occ  instead of them, 22 CTAs that only spin for --occ-us (SM occupancy alone)
+  bw   instead of them, 22 CTAs that stream the side GEMM's 2 MB fp32 weight
+       (memory traffic alone); both forked at layer start like ovl
 
 Per arm: one graph of the whole step, replayed ``--reps`` times per timing,
 arms alternated ``--runs`` times (the first round dropped), median per step.
@@ -29,11 +32,18 @@ arms alternated ``--runs`` times (the first round dropped), median per step.
               the chain slowed by it, plus the join if the side work is longer)
   overlap gain = ser - ovl
   late gain = ovl - late (what the late fork saves)
+  occ / bw inflation = occ - off / bw - off: which property of the side pair
+  inflates the chain (SM occupancy or memory traffic)
 Output lines (one per arm, then the verdict):
   CONTENTION arm <a> step_us <median> layer_us <median / layers> runs [...]
   CONTENTION inflation_us_per_layer <x> overlap_gain_us_per_layer <y>
              side_alone_us_per_layer <ser - off> late_gain_us_per_layer <z>
+             occ_inflation_us_per_layer <o> bw_inflation_us_per_layer <w>
              bitwise <b> PASS|FAIL
+``--side-splits N`` adds arms ovlN / lateN: the side GEMM on N K splits (CTAs,
+``SUPERINFER_MHC_SIDE_SPLITS``), forked at layer start / after wq_b; prints
+  CONTENTION side_splits N gain_ovl_us_per_layer <ovl - ovlN>
+             gain_late_us_per_layer <ovl - lateN>
 PASS = the chain replays bitwise reproducibly and equal across arms.
 
 ``--arm A`` runs only arm A's graph ``--reps`` x ``--runs`` times (under nsys).
@@ -57,8 +67,47 @@ from types import SimpleNamespace
 ROWS_DEFAULT = 6
 HEADS, LOCAL_HEADS, HEAD_DIM, WINDOW, TOP_K, PAGE = 64, 16, 512, 128, 512, 64
 HIDDEN, HC, Q_LORA, KV, O_GROUPS, O_RANK = 5120, 4, 1280, 512, 2, 1024
-ARMS = ("off", "ovl", "late", "ser")
+ARMS = ("off", "ovl", "late", "ser", "occ", "bw")
+SYNTH_CTAS = 22
 DENSE = {"wqa_wkv": (1792, 5120), "wq_b": (8192, 1280), "wo_b": (5120, 2048)}
+
+
+try:
+    import triton
+    import triton.language as tl
+except ImportError:  # only the occ / bw arms need it
+    triton = None
+
+if triton is not None:
+
+    @triton.jit
+    def _now(dummy):
+        return tl.inline_asm_elementwise(
+            "mov.u64 $0, %globaltimer;",
+            "=l,r",
+            [dummy],
+            dtype=tl.int64,
+            is_pure=False,
+            pack=1,
+        )
+
+    @triton.jit
+    def _spin_kernel(out_ptr, ns):
+        pid = tl.program_id(0)
+        t0 = _now(pid)
+        t = t0
+        while t - t0 < ns:
+            t = _now(pid)
+        tl.store(out_ptr + pid, t - t0)
+
+    @triton.jit
+    def _stream_kernel(src_ptr, out_ptr, per_prog, BLOCK: tl.constexpr):
+        pid = tl.program_id(0)
+        acc = tl.zeros([BLOCK], dtype=tl.float32)
+        for off in range(0, per_prog, BLOCK):
+            idx = off + tl.arange(0, BLOCK)
+            acc += tl.load(src_ptr + pid * per_prog + idx, mask=idx < per_prog)
+        tl.store(out_ptr + pid, tl.sum(acc))
 
 
 def parse() -> argparse.Namespace:
@@ -73,7 +122,9 @@ def parse() -> argparse.Namespace:
     ap.add_argument("--share", type=float, default=0.9)
     ap.add_argument("--runs", type=int, default=6)
     ap.add_argument("--reps", type=int, default=50)
-    ap.add_argument("--arm", choices=ARMS)
+    ap.add_argument("--arm")
+    ap.add_argument("--occ-us", type=float, default=14.0)
+    ap.add_argument("--side-splits", type=int, default=0)
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument(
         "--stub", action="store_true", help="torch stand-ins for the SM90 kernels"
@@ -194,6 +245,8 @@ class Bench:
         self.kv_events = [torch.cuda.Event() for _ in range(2)]
         self.mhc_stream = torch.cuda.Stream()
         self.mhc = self._mhc_inputs()
+        self.synth_out = torch.zeros(SYNTH_CTAS, device=dev)
+        self.synth_ns = torch.zeros(SYNTH_CTAS, dtype=torch.int64, device=dev)
         self.outputs: list = []
 
     # ------------------------------------------------------------- inputs
@@ -269,6 +322,24 @@ class Bench:
             stream=stream, layer_input=m["layer_input"], forks=forks,
         )  # fmt: skip
 
+    def _synthetic(self, kind: str) -> None:
+        """``occ`` or ``bw`` on the mHC side stream, forked from the forward."""
+        import torch
+
+        stream = self.mhc_stream
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            if kind == "occ":
+                _spin_kernel[(SYNTH_CTAS,)](
+                    self.synth_ns, int(self.a.occ_us * 1e3), num_warps=1
+                )
+            else:
+                fn = self.mhc["fn"]
+                per = fn.numel() // SYNTH_CTAS
+                _stream_kernel[(SYNTH_CTAS,)](
+                    fn, self.synth_out, per, BLOCK=1024, num_warps=4
+                )
+
     def step(self, arm: str) -> list:
         """One step's attention sublayers on the current stream."""
         from vllm.config import CUDAGraphMode
@@ -287,10 +358,13 @@ class Bench:
             self.decode.tables.reset()
             for i, layer in enumerate(self.layers):
                 forks: list = []
-                if arm in ("ovl", "late"):
-                    self._side(self.mhc_stream, forks if arm == "late" else None)
+                if arm.rstrip("0123456789") in ("ovl", "late"):
+                    late = arm.startswith("late")
+                    self._side(self.mhc_stream, forks if late else None)
                 elif arm == "ser":
                     self._side(main)
+                elif arm in ("occ", "bw"):
+                    self._synthetic(arm)
                 if i in self.sources:
                     self.topk.copy_(self.sources[i])
                 qr_kv = self.dense["wqa_wkv"](self.x)
@@ -310,7 +384,7 @@ class Bench:
                 rotated = self.decode.run_rotated(layer, q, self.positions)
                 out = self.dense["wo_b"](self.dense["wo_a"](rotated))
                 outs.append(out)
-                if arm in ("ovl", "late"):
+                if arm != "off" and arm != "ser":
                     main.wait_stream(self.mhc_stream)
             main.wait_stream(self.kv_stream)
         return outs
@@ -329,6 +403,10 @@ class Bench:
         self.dense["wq_b"].warm_up_fold(self.a.rows, 1e-6)
 
     def graph(self, arm: str):
+        from vllm.models.deepseek_v41.nvidia.ops import mhc
+
+        digits = arm.lstrip("abcdefghijklmnopqrstuvwxyz")
+        mhc._SIDE_SPLITS = int(digits) if digits else 0
         t = self.torch
         s = t.cuda.Stream()
         s.wait_stream(t.cuda.current_stream())
@@ -419,6 +497,8 @@ def main() -> int:
         print("CONTENTION-COMPILE PASS", flush=True)
         return 0
     arms = [a.arm] if a.arm else list(ARMS)
+    if a.side_splits and not a.arm:
+        arms += [f"ovl{a.side_splits}", f"late{a.side_splits}"]
     graphs = {arm: bench.graph(arm) for arm in arms}
 
     def outputs(arm):
@@ -462,16 +542,35 @@ def main() -> int:
         gain = (med["ser"] - med["ovl"]) / n
         alone = (med["ser"] - med["off"]) / n
         late = (med["ovl"] - med["late"]) / n
+        occ = (med["occ"] - med["off"]) / n
+        bw = (med["bw"] - med["off"]) / n
         print(
             f"CONTENTION inflation_us_per_layer {infl:+.2f} "
             f"overlap_gain_us_per_layer {gain:+.2f} "
             f"side_alone_us_per_layer {alone:+.2f} "
-            f"late_gain_us_per_layer {late:+.2f} bitwise {equal} "
+            f"late_gain_us_per_layer {late:+.2f} "
+            f"occ_inflation_us_per_layer {occ:+.2f} "
+            f"bw_inflation_us_per_layer {bw:+.2f} bitwise {equal} "
             f"deterministic {deterministic} {'PASS' if equal else 'FAIL'}",
             flush=True,
         )
+        if a.side_splits:
+            k = a.side_splits
+            split_ovl = (med["ovl"] - med[f"ovl{k}"]) / n
+            split_late = (med["ovl"] - med[f"late{k}"]) / n
+            print(
+                f"CONTENTION side_splits {k} gain_ovl_us_per_layer {split_ovl:+.2f} "
+                f"gain_late_us_per_layer {split_late:+.2f} (vs ovl, 16 splits)",
+                flush=True,
+            )
+            result.update(split_gain_ovl=split_ovl, split_gain_late=split_late)
         result.update(
-            inflation=infl, overlap_gain=gain, side_alone=alone, late_gain=late
+            inflation=infl,
+            overlap_gain=gain,
+            side_alone=alone,
+            late_gain=late,
+            occ_inflation=occ,
+            bw_inflation=bw,
         )
     if a.json:
         with open(a.json, "w") as f:

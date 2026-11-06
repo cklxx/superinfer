@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Dispatch DSV4.1 mHC operations and overlap coefficient generation."""
 
+import os
 from collections.abc import Callable
 from functools import cache, partial
 from typing import TYPE_CHECKING, NamedTuple, cast
@@ -48,6 +49,9 @@ def mhc_overlap_max_tokens() -> int:
 # The overlap path, and with it the fused all-reduce + mHC, on SM90 too,
 # with DeepGEMM's SM90 TF32 prenorm.
 _MHC_SM90 = flag("SUPERINFER_MHC_SM90")
+# Opt-in: K splits (CTAs) of the side-stream coefficient GEMM, for a shorter
+# side pair on more SMs; unset keeps compute_mhc_pre_num_splits.
+_SIDE_SPLITS = int(os.environ.get("SUPERINFER_MHC_SIDE_SPLITS", "0"))
 
 # The fused all-reduce + mHC kernel of the overlap path, built once by
 # init_mhc_all_reduce.
@@ -220,6 +224,13 @@ def mhc_pre_delayed_overlap(
     if n == 0:
         return outputs
     splits = compute_mhc_pre_num_splits(x.shape[1], n)
+    side = stream != torch.cuda.current_stream() and not defer_stats
+    if _SIDE_SPLITS > 0 and splits > 1 and side:
+        logger.info_once(
+            "SUPERINFER_MHC_SIDE_SPLITS live: side-stream mHC GEMM on %d splits.",
+            _SIDE_SPLITS,
+        )
+        splits = _SIDE_SPLITS
     mix = torch.empty(
         (splits, n, hc * (hc + 2)), device=residual.device, dtype=torch.float32
     )
