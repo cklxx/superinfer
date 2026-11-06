@@ -547,6 +547,17 @@ def test_dense_pinned_tactic_takes_its_shape_only(tmp_path, monkeypatch):
     assert _rel(linear(x), x.float() @ _dequant(w, scales).t()) < 5e-3
 
 
+def test_dense_shipped_pinned_tactics_fit_their_shapes():
+    """The table that is on by default parses and every pinned CuTe tactic
+    fits its (rows, n, k); a bad entry would silently fall back to Humming."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import dense
+
+    entries = json.loads(dense.PINNED_TACTICS.read_text())["entries"]
+    assert entries
+    for e in entries:
+        assert dense.cute_fits(dense.Cute(*e["cute"]), e["rows"], e["n"], e["k"]), e
+
+
 @pytest.mark.parametrize("cn", [1, 2])
 def test_dense_split_k_reduce_modes_give_the_same_bits(cn):
     """The split-K reduce modes (``Cute.rm``: cluster barriers, global
