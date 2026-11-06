@@ -285,7 +285,9 @@ def cute_fits(c: Cute, rows: int, n: int, k: int) -> bool:
 
 
 @cache
-def _compiled(nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0):
+def _compiled(
+    nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0, stamp=0
+):
     import cutlass
     import cutlass.cute as cute
 
@@ -312,6 +314,7 @@ def _compiled(nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0)
         int(fold),
         eps,
         c.rm,
+        int(stamp),
     )
     tensors = [
         fake(cutlass.BFloat16),
@@ -321,7 +324,7 @@ def _compiled(nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0)
     ]
     ints = [cutlass.Int32(1)] * 8 + [cutlass.Int64(0), cutlass.Int64(0)]
     ints += [cutlass.Int32(0), cutlass.Int32(0)]
-    ints += [cutlass.Int64(0)] * 3
+    ints += [cutlass.Int64(0)] * 4 + [cutlass.Int32(0)]
     return cute.compile(
         kernel, *tensors, *ints, current_cu_stream(), options="--enable-tvm-ffi"
     )
@@ -361,6 +364,18 @@ class DenseFp8Linear:
         self._np = weight.shape[-1] // 4
         self.humming = humming
         self._rm_bufs: dict = {}
+        # Diagnostic phase stamps (``stamps``), set by ``AttentionLinears.of``.
+        self.stamps: torch.Tensor | None = None
+        self.stamp_ctas = 0
+        self.stamp_mode = 0
+
+    def enable_stamps(self, name: str) -> None:
+        """Build this linear's CuTe calls with ``stamps.py`` phase stamps."""
+        from . import stamps
+
+        self.stamp_ctas = self.n // 64 * 8
+        self.stamps = stamps.buffer(name, self.stamp_ctas, self.weight.device)
+        self.stamp_mode = {"min": 2, "sampled": 3}.get(stamps.POINTS, 1)
 
     @classmethod
     def of(cls, seam: str, linear: nn.Module) -> "DenseFp8Linear | None":
@@ -420,7 +435,13 @@ class DenseFp8Linear:
         a ``rows``-row call, before CUDA graph capture."""
         c = self._choice(rows)
         if isinstance(c, Cute):
-            _compiled((rows + 7) // 8, c, _staged_rows(self.k, c.sk), publish)
+            _compiled(
+                (rows + 7) // 8,
+                c,
+                _staged_rows(self.k, c.sk),
+                publish,
+                stamp=self.stamp_mode,
+            )
             if c.rm == 1:
                 self._workspace(c, rows)
         elif c is not None:
@@ -464,7 +485,11 @@ class DenseFp8Linear:
             group_stride = self.k if self.n_group else 0
             span = x.shape[1]
         fn = _compiled(
-            (rows + 7) // 8, c, _staged_rows(self.k, c.sk), all_reduce is not None
+            (rows + 7) // 8,
+            c,
+            _staged_rows(self.k, c.sk),
+            all_reduce is not None,
+            stamp=self.stamp_mode,
         )
         mc = sst = rank_cap = tp_cap = ws = cnt = 0
         if c.rm == 1:
@@ -495,6 +520,7 @@ class DenseFp8Linear:
             ws,
             cnt,
             0,
+            *self._stamp_args(),
             current_cu_stream(),
         )
 
@@ -513,6 +539,11 @@ class DenseFp8Linear:
             )
         ws, cnt = bufs[key]
         return ws.data_ptr(), cnt.data_ptr()
+
+    def _stamp_args(self) -> tuple[int, int]:
+        if self.stamps is None:
+            return 0, 0
+        return self.stamps.data_ptr(), self.stamp_ctas
 
     def folds(self, rows: int) -> bool:
         """Whether ``fold_q`` takes ``rows`` rows (``wq_b`` on an unsplit CuTe
@@ -551,7 +582,15 @@ class DenseFp8Linear:
         out = torch.empty(
             rows, 64, FOLD_HEAD, dtype=torch.bfloat16, device=qr_kv.device
         )
-        fn = _compiled((rows + 7) // 8, c, _staged_rows(self.k, c.sk), False, True, eps)
+        fn = _compiled(
+            (rows + 7) // 8,
+            c,
+            _staged_rows(self.k, c.sk),
+            False,
+            True,
+            eps,
+            self.stamp_mode,
+        )
         ldx, ldy = qr_kv.stride(0), out.stride(0)
         fn(
             qr_kv.as_strided(((rows - 1) * ldx + self.k,), (1,)),
@@ -573,6 +612,7 @@ class DenseFp8Linear:
             gamma.data_ptr(),
             cos_sin.data_ptr(),
             positions.data_ptr(),
+            *self._stamp_args(),
             current_cu_stream(),
         )
         return out
@@ -581,7 +621,15 @@ class DenseFp8Linear:
         """Compile ``fold_q``'s kernel for ``rows`` rows."""
         c = self._choice(rows)
         assert isinstance(c, Cute)
-        _compiled((rows + 7) // 8, c, _staged_rows(self.k, c.sk), False, True, eps)
+        _compiled(
+            (rows + 7) // 8,
+            c,
+            _staged_rows(self.k, c.sk),
+            False,
+            True,
+            eps,
+            self.stamp_mode,
+        )
 
 
 def fp8_wo_a(wo_a: nn.Module, n_groups: int) -> DenseFp8Linear | None:

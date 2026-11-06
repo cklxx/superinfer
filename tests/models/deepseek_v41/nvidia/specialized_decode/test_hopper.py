@@ -620,6 +620,56 @@ def test_wq_b_fold_matches_the_unfused_chain(rows):
     assert torch.equal(got[:, :16], want[:, :16])
 
 
+@pytest.mark.parametrize("points", ["full", "sampled"])
+@pytest.mark.parametrize("seam", ["wqa_wkv", "wq_b", "wo_b"])
+def test_dense_stamps_are_ordered_and_leave_the_output_unchanged(
+    monkeypatch, tmp_path, seam, points
+):
+    """With ``hopper/stamps.py`` stamps (diagnostic), a 6-row call writes one
+    record per stamped CTA (all, or the first and last when sampled) per launch
+    with non-decreasing phase times, and its output equals the unstamped call's;
+    ``wqa_wkv`` and ``wo_b`` cover split K."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        dense,
+        stamps,
+    )
+
+    monkeypatch.setattr(stamps, "DIR", str(tmp_path))
+    monkeypatch.setattr(stamps, "POINTS", points)
+    n, k = DENSE_SHAPES[seam]
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(seam, layer.weight, layer.weight_scale, n, k, humming)
+    rows = 6
+    c = dense.choice(seam, rows)
+    assert isinstance(c, dense.Cute)
+    g = torch.Generator(device=DEVICE).manual_seed(1)
+    x = torch.randn(rows, k, generator=g, device=DEVICE).bfloat16()
+    plain = linear(x)
+    linear.enable_stamps(f"model.layers.10.{seam}")
+    launches = 3
+    for _ in range(launches):
+        assert torch.equal(linear(x), plain)
+    torch.accelerator.synchronize()
+    assert linear.stamps is not None
+    ctas = n // (64 * c.tw) * c.sk
+    words = linear.stamps.cpu()
+    counters = words[: linear.stamp_ctas]
+    stamped = torch.zeros(linear.stamp_ctas, dtype=torch.bool)
+    stamped[[0, ctas - 1] if points == "sampled" else slice(0, ctas)] = True
+    assert (counters[stamped] == launches).all() and (counters[~stamped] == 0).all()
+    ring = words[linear.stamp_ctas :].view(stamps.RING, linear.stamp_ctas, 8)
+    for seq in range(launches):
+        rec = ring[seq, stamped]
+        assert (rec[:, 0] == seq).all()
+        t = rec[:, 1:]
+        live = t > 0
+        assert live[:, 0].all() and live[:, -1].all()
+        for i in range(1, 7):
+            prev = t[:, :i].masked_fill(~live[:, :i], 0).max(1).values
+            assert ((t[:, i] >= prev) | ~live[:, i]).all(), (seq, i)
+
+
 def test_fp8_wo_a_matches_the_stock_bmm():
     """The FP8 copy of the stock BF16 ``wo_a`` (dequantized at load) is exact,
     and its grouped call on the inverse RoPE's group-major output matches the

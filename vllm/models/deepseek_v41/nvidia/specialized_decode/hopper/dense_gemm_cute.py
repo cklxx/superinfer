@@ -54,6 +54,17 @@ epilogue applies ``attn_cute.QRope``'s GPT-J RoPE to dims 448..511 of each
 head from the BF16-rounded sums, writing the padded ``[M, 64, 512]`` query.
 Both match the unfused kernels bitwise.
 
+Stamping (``stamp``, diagnostic, ``hopper/stamps.py``): thread 0 of each CTA
+records %globaltimer at entry (t0), after the grid wait (t1), with X staged
+(t2), after its own MMAs (t3), with every consumer's partial in shared memory
+(t4), after the split-K reduce (t5; t4 for ``rm`` 1 and 2) and after its
+stores (t6); ``stamp`` 2
+keeps only t0, t1 and t6. Each point goes to a 64-byte shared-memory record as
+it is taken (no register lives across the kernel); the thread writes the record
+to the ring at exit. ``stamp`` 3 (sampled) keeps t0, t1, t2 and t6 in the first
+and last CTA only, which claim their ring slot at entry so that the atomic's
+round trip is off the exit path.
+
 Every launch uses programmatic dependent launch and triggers its dependents
 right after its prologue.
 """
@@ -62,7 +73,9 @@ import cutlass
 import cutlass.cute as cute
 from cuda.bindings.driver import CUstream
 from cutlass import Float32, Int32, Int64, const_expr
+from cutlass._mlir.dialects import nvvm
 from cutlass.cute.arch import inline_ptx
+from cutlass.cutlass_dsl import T, dsl_user_op
 
 from .attn_cute import bf2, ldf_nc, ldg4_nc, ldi64_cg, pk, rsqrt_approx, warp_sum
 
@@ -106,6 +119,7 @@ class DenseFp8Gemm:
         fold: int = 0,
         eps: float = 0.0,
         rm: int = 0,
+        stamp: int = 0,
     ):
         assert (4 * tw) % wm == 0 and S % (2 * kg) == 0
         self.nt, self.mpad, self.tw, self.S, self.NS = nt, 8 * nt, tw, S, NS
@@ -116,7 +130,7 @@ class DenseFp8Gemm:
         self.prec, self.pub = prec, pub
         assert sk * cn <= 8
         self.cn = cn
-        self.fold, self.eps = fold, eps
+        self.fold, self.eps, self.stamp = fold, eps, stamp
         assert not fold or (sk == 1 and not pub)
         assert rm == 0 or (sk > 1 and not fold and (rm == 2 or cn == 1))
         self.rm = rm
@@ -142,7 +156,15 @@ class DenseFp8Gemm:
             + self.slot_bytes
             + 16
             + (16 if rm == 2 else 0)
+            + (64 if stamp else 0)
         )
+
+    def stamping(self, tidx, cta):
+        """Whether this thread writes the CTA's stamp record."""
+        if const_expr(self.stamp == 3):
+            last = cute.arch.grid_dim()[0] - 1
+            return (tidx == 0) & ((cta == 0) | (cta == last))
+        return tidx == 0
 
     @cute.jit
     def __call__(
@@ -166,11 +188,13 @@ class DenseFp8Gemm:
         gamma: Int64,
         cos_sin: Int64,
         pos: Int64,
+        stamps: Int64,
+        max_ctas: Int32,
         stream: CUstream,
     ):
         T = N // (64 * self.tw)
         args = [x, w, s, y, M, N, K, Np, ldx, ldy, n_group, x_gstride]
-        args += [mc, sst, rank_cap, tp_cap, gamma, cos_sin, pos]
+        args += [mc, sst, rank_cap, tp_cap, gamma, cos_sin, pos, stamps, max_ctas]
         if const_expr(self.cl):
             self.kernel(*args).launch(
                 grid=[T * self.sk, 1, 1],
@@ -610,10 +634,19 @@ class DenseFp8Gemm:
         gamma: Int64,
         cos_sin: Int64,
         pos: Int64,
+        stamps: Int64,
+        max_ctas: Int32,
     ):
         S, NS, tw, nt, sk = self.S, self.NS, self.tw, self.nt, self.sk
         tidx, _, _ = cute.arch.thread_idx()
         cta, _, _ = cute.arch.block_idx()
+        t_entry = Int64(0)
+        seq = Int32(0)
+        if const_expr(self.stamp > 0):  # noqa: SIM102
+            if self.stamping(tidx, cta):
+                t_entry = globaltimer()
+                if const_expr(self.stamp == 3):
+                    seq = atom_add_u32(stamps + Int64(cta) * 8, Int32(1))
         warp = tidx // 32
         lane = tidx % 32
 
@@ -627,6 +660,12 @@ class DenseFp8Gemm:
         s_empty = s_full + 8 * NS
         s_slot = s_empty + 8 * NS
         s_xbar = s_slot + self.slot_bytes
+        s_stamp = s_xbar + (32 if self.rm == 2 else 16)  # past rm 2's mbarrier
+        if const_expr(self.stamp > 0):  # noqa: SIM102
+            if self.stamping(tidx, cta):
+                sts_u64(s_stamp + 8, t_entry)
+                for i in cutlass.range_constexpr(2, 8):
+                    sts_u64(s_stamp + 8 * i, Int64(0))
 
         xg = x.iterator.toint()
         wg = w.iterator.toint()
@@ -715,6 +754,9 @@ class DenseFp8Gemm:
                         w3,
                     )
             cute.arch.griddepcontrol_wait()
+            if const_expr(self.stamp > 0):  # noqa: SIM102
+                if self.stamping(tidx, cta):
+                    sts_u64(s_stamp + 16, globaltimer())
             if const_expr(cn > 1):
                 cluster_wait_acquire()  # the peers' X barriers are armed
             # Stage X[:, rb * 16 : re * 16] once, one bulk copy per token; with
@@ -782,6 +824,12 @@ class DenseFp8Gemm:
                         sts_u32(s_amax + tok * 4, mx)
                 named_bar_sync(14, nct)
 
+            if const_expr(self.stamp in (1, 3)):  # noqa: SIM102
+                if self.stamping(tidx, cta):
+                    sts_u64(s_stamp + 24, globaltimer())
+                    if const_expr(self.stamp == 3):
+                        # X has landed, so the entry atomic has long returned.
+                        sts_u64(s_stamp, Int64(seq))
             ngi = warp // self.kg
             kgi = warp % self.kg
             g = lane // 4
@@ -830,6 +878,9 @@ class DenseFp8Gemm:
                 if lane == 0:
                     mbar_arrive(s_empty + 8 * stage)
 
+            if const_expr(self.stamp == 1):  # noqa: SIM102
+                if tidx == 0:
+                    sts_u64(s_stamp + 32, globaltimer())
             # Undo the per-token pre-scale; one shared slot per k group.
             for jm in cutlass.range_constexpr(self.wm):
                 nl = (ngi * self.wm + jm) * 16 + g
@@ -858,6 +909,11 @@ class DenseFp8Gemm:
                 # After the grid wait: the previous consumer advanced it.
                 stage = ld_volatile_u32(sst)
             total = M * nv4
+            if const_expr(self.rm > 0 and self.stamp == 1):  # noqa: SIM102
+                if tidx == 0:  # t4 = t5: the reduce runs inside reduce_*
+                    t5 = globaltimer()
+                    sts_u64(s_stamp + 40, t5)
+                    sts_u64(s_stamp + 48, t5)
             if const_expr(self.rm == 1):
                 self.reduce_global(
                     s_red,
@@ -907,6 +963,9 @@ class DenseFp8Gemm:
             elif const_expr(sk > 1):
                 # Push this CTA's partial into its K group's rank 0 slot kidx.
                 named_bar_sync(15, nct)
+                if const_expr(self.stamp == 1):  # noqa: SIM102
+                    if tidx == 0:
+                        sts_u64(s_stamp + 40, globaltimer())
                 if const_expr(cn == 1):
                     cluster_wait_acquire()
                 for e in cutlass.range(ctid, total, nct):
@@ -929,6 +988,9 @@ class DenseFp8Gemm:
                 cluster_arrive_release()
                 if kidx == 0:
                     cluster_wait_acquire()
+                    if const_expr(self.stamp == 1):  # noqa: SIM102
+                        if tidx == 0:
+                            sts_u64(s_stamp + 48, globaltimer())
                     for e in cutlass.range(ctid, total, nct):
                         tok = e // nv4
                         c4 = e % nv4
@@ -965,6 +1027,11 @@ class DenseFp8Gemm:
                     cluster_wait_acquire()
             else:
                 named_bar_sync(15, nct)
+                if const_expr(self.stamp == 1):  # noqa: SIM102
+                    if tidx == 0:
+                        t5 = globaltimer()
+                        sts_u64(s_stamp + 40, t5)
+                        sts_u64(s_stamp + 48, t5)
                 for e in cutlass.range(ctid, total, nct):
                     tok = e // nv4
                     c4 = e % nv4
@@ -989,6 +1056,25 @@ class DenseFp8Gemm:
                         pos,
                     )
                 self.release_stage(cta, tidx, sst, stage)
+            if const_expr(self.stamp > 0):  # noqa: SIM102
+                if self.stamping(tidx, cta):
+                    sts_u64(s_stamp + 56, globaltimer())
+                    if const_expr(self.stamp == 3):
+                        seq = Int32(lds_u64(s_stamp))
+                    else:
+                        seq = atom_add_u32(stamps + Int64(cta) * 8, Int32(1))
+                    rec = (
+                        stamps
+                        + Int64(max_ctas) * 8
+                        + (Int64(seq % 64) * Int64(max_ctas) + Int64(cta)) * 64
+                    )
+                    sts_u64(s_stamp, Int64(seq))
+                    for i in cutlass.range_constexpr(4):
+                        st_global_u64x2(
+                            rec + i * 16,
+                            lds_u64(s_stamp + 16 * i),
+                            lds_u64(s_stamp + 16 * i + 8),
+                        )
 
 
 # PTX building blocks.
@@ -1118,6 +1204,18 @@ def lds_f32x4(addr: Int32):
 
 def sts_u32(addr: Int32, v: Int32):
     inline_ptx("st.shared.b32 [{$r0}], {$r1};", read_only_args=[addr, v])
+
+
+def sts_u64(addr: Int32, v: Int64):
+    inline_ptx("st.shared.b64 [{$r0}], {$r1};", read_only_args=[addr, v])
+
+
+def lds_u64(addr: Int32) -> Int64:
+    return inline_ptx(
+        "ld.shared.b64 {$w0}, [{$r0}];",
+        write_only_types=[Int64],
+        read_only_args=[addr],
+    )
 
 
 def sts_f32(addr: Int32, a):
@@ -1347,6 +1445,26 @@ def cluster_arrive_release():
 
 def cluster_wait_acquire():
     inline_ptx("barrier.cluster.wait.acquire.aligned;")
+
+
+@dsl_user_op
+def globaltimer(*, loc=None, ip=None) -> Int64:
+    return Int64(nvvm.read_ptx_sreg_globaltimer(T.i64(), loc=loc, ip=ip))
+
+
+def atom_add_u32(addr: Int64, v: Int32) -> Int32:
+    return inline_ptx(
+        "atom.global.add.u32 {$w0}, [{$r0}], {$r1};",
+        write_only_types=[Int32],
+        read_only_args=[addr, v],
+    )
+
+
+def st_global_u64x2(addr: Int64, a: Int64, b: Int64):
+    inline_ptx(
+        "st.global.v2.u64 [{$r0}], { {$r1}, {$r2} };",
+        read_only_args=[addr, a, b],
+    )
 
 
 def pack_bf16x2(a, b) -> Int32:
