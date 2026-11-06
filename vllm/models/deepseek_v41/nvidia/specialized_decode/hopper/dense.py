@@ -25,6 +25,8 @@ only as BF16, dequantized at load. ``fp8_wo_a`` rebuilds the exact FP8 weight
 and its scales in the Humming layout, a second copy of the weight.
 """
 
+import json
+import os
 from functools import cache
 from typing import NamedTuple
 
@@ -53,6 +55,9 @@ class Cute(NamedTuple):
     prec: int
     # The CTAs of a K slice per cluster, which multicast X to each other.
     cn: int = 1
+    # Split-K reduce: 0 cluster barriers, 1 global workspace (last CTA of the
+    # K slice sums; no cluster), 2 st.async pushes onto rank 0's mbarrier.
+    rm: int = 0
 
 
 def _humming(
@@ -229,6 +234,29 @@ def choice(seam: str, rows: int) -> Cute | dict | None:
     return table[min(above)] if rows > 0 and above else None
 
 
+def _load_pinned() -> dict[tuple[str, int, int, int], Cute | dict]:
+    """Tactics pinned per ``(seam, rows, n, k)`` by the JSON file that
+    ``SUPERINFER_DENSE_FP8_PINNED_TACTICS`` names (written by
+    ``benchmarks/kernels/benchmark_dense_fp8_tactics.py``); they take
+    precedence over ``DISPATCH``. Unset, nothing is pinned."""
+    path = os.environ.get("SUPERINFER_DENSE_FP8_PINNED_TACTICS", "")
+    if not path:
+        return {}
+    with open(path) as f:
+        entries = json.load(f)["entries"]
+    pinned = {
+        (e["seam"], e["rows"], e["n"], e["k"]): (
+            Cute(*e["cute"]) if "cute" in e else e["humming"]
+        )
+        for e in entries
+    }
+    logger.info("Dense FP8: %d tactics pinned by %s", len(pinned), path)
+    return pinned
+
+
+PINNED = _load_pinned()
+
+
 def _staged_rows(k: int, sk: int) -> int:
     return ((k // 16 + sk - 1) // sk + 3) // 2 * 2
 
@@ -241,6 +269,8 @@ def cute_fits(c: Cute, rows: int, n: int, k: int) -> bool:
         return False
     if c.sk * c.cn > 8:
         return False
+    if c.rm and (c.sk == 1 or (c.rm == 1 and c.cn != 1)):
+        return False
     if c.wm * nt * 4 > 96 or (k // 16) // c.sk < 2:
         return False
     mpad = 8 * nt
@@ -248,7 +278,7 @@ def cute_fits(c: Cute, rows: int, n: int, k: int) -> bool:
         c.NS * c.S * c.tw * 1088
         + mpad * (_staged_rows(k, c.sk) * 32 + 16)
         + c.kg * mpad * (64 * c.tw + 4) * 4
-        + max(c.sk - 1, 0) * mpad * 16 * c.tw * 16
+        + (c.rm != 1) * max(c.sk - 1, 0) * mpad * 16 * c.tw * 16
         + 4096
     )
     return smem <= 227 * 1024 - 2048
@@ -281,6 +311,7 @@ def _compiled(nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0)
         c.cn,
         int(fold),
         eps,
+        c.rm,
     )
     tensors = [
         fake(cutlass.BFloat16),
@@ -329,6 +360,7 @@ class DenseFp8Linear:
         self._s = weight_scale.view(torch.uint8).reshape(-1)
         self._np = weight.shape[-1] // 4
         self.humming = humming
+        self._rm_bufs: dict = {}
 
     @classmethod
     def of(cls, seam: str, linear: nn.Module) -> "DenseFp8Linear | None":
@@ -352,7 +384,8 @@ class DenseFp8Linear:
         return cls(seam, linear.weight, linear.weight_scale, n, k, kernel)
 
     def _choice(self, rows: int) -> Cute | dict | None:
-        c = choice(self.seam, rows)
+        key = (self.seam, rows, self.n, self.k)
+        c = PINNED[key] if key in PINNED else choice(self.seam, rows)
         if isinstance(c, Cute):
             return c if cute_fits(c, rows, self.n, self.k) else None
         return c if self.humming is not None else None
@@ -388,6 +421,8 @@ class DenseFp8Linear:
         c = self._choice(rows)
         if isinstance(c, Cute):
             _compiled((rows + 7) // 8, c, _staged_rows(self.k, c.sk), publish)
+            if c.rm == 1:
+                self._workspace(c, rows)
         elif c is not None:
             x = torch.zeros(
                 rows, self.k, dtype=torch.bfloat16, device=self.weight.device
@@ -431,7 +466,9 @@ class DenseFp8Linear:
         fn = _compiled(
             (rows + 7) // 8, c, _staged_rows(self.k, c.sk), all_reduce is not None
         )
-        mc = sst = rank_cap = tp_cap = 0
+        mc = sst = rank_cap = tp_cap = ws = cnt = 0
+        if c.rm == 1:
+            ws, cnt = self._workspace(c, rows)
         if all_reduce is not None:
             assert all_reduce.hidden_size == self.n and rows <= all_reduce.capacity
             mc, sst = all_reduce.publish_target()
@@ -455,11 +492,27 @@ class DenseFp8Linear:
             sst,
             rank_cap,
             tp_cap,
-            0,
-            0,
+            ws,
+            cnt,
             0,
             current_cu_stream(),
         )
+
+    def _workspace(self, c: Cute, rows: int) -> tuple[int, int]:
+        """``rm`` 1's FP32 partials and zeroed per-tile counters, kept per
+        geometry and row tile (allocated on the first, eager call)."""
+        key = (c, (rows + 7) // 8)
+        bufs = self._rm_bufs
+        if key not in bufs:
+            tiles = self.n // (64 * c.tw)
+            words = tiles * c.sk * 8 * key[1] * 64 * c.tw
+            dev = self.weight.device
+            bufs[key] = (
+                torch.empty(words, dtype=torch.float32, device=dev),
+                torch.zeros(tiles, dtype=torch.int32, device=dev),
+            )
+        ws, cnt = bufs[key]
+        return ws.data_ptr(), cnt.data_ptr()
 
     def folds(self, rows: int) -> bool:
         """Whether ``fold_q`` takes ``rows`` rows (``wq_b`` on an unsplit CuTe
