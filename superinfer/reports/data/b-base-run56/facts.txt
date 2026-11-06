@@ -1,0 +1,69 @@
+Thu Nov  5 17:53:54 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.196.07             Driver Version: 580.196.07     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA H200                    On  |   00000000:0A:00.0 Off |                    0 |
+| N/A   33C    P0             98W /  700W |       0MiB / 143771MiB |      0%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   1  NVIDIA H200                    On  |   00000000:18:00.0 Off |                    0 |
+| N/A   31C    P0             96W /  700W |       0MiB / 143771MiB |      0%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   2  NVIDIA H200                    On  |   00000000:3B:00.0 Off |                    0 |
+| N/A   31C    P0             90W /  700W |       0MiB / 143771MiB |      0%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+|   3  NVIDIA H200                    On  |   00000000:44:00.0 Off |                    0 |
+| N/A   33C    P0             94W /  700W |       0MiB / 143771MiB |      0%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+	[4mGPU0	GPU1	GPU2	GPU3	NIC0	NIC1	NIC2	NIC3	NIC4	NIC5	NIC6	NIC7	NIC8	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	PIX	PXB	NODE	NODE	NODE	SYS	SYS	SYS	SYS	0-23,96-119	0		N/A
+GPU1	NV18	 X 	NV18	NV18	PXB	PIX	NODE	NODE	NODE	SYS	SYS	SYS	SYS	0-23,96-119	0		N/A
+GPU2	NV18	NV18	 X 	NV18	NODE	NODE	PIX	PXB	NODE	SYS	SYS	SYS	SYS	0-23,96-119	0		N/A
+GPU3	NV18	NV18	NV18	 X 	NODE	NODE	PXB	PIX	NODE	SYS	SYS	SYS	SYS	0-23,96-119	0		N/A
+NIC0	PIX	PXB	NODE	NODE	 X 	PXB	NODE	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC1	PXB	PIX	NODE	NODE	PXB	 X 	NODE	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC2	NODE	NODE	PIX	PXB	NODE	NODE	 X 	PXB	NODE	SYS	SYS	SYS	SYS				
+NIC3	NODE	NODE	PXB	PIX	NODE	NODE	PXB	 X 	NODE	SYS	SYS	SYS	SYS				
+NIC4	NODE	NODE	NODE	NODE	NODE	NODE	NODE	NODE	 X 	SYS	SYS	SYS	SYS				
+NIC5	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	 X 	PXB	NODE	NODE				
+NIC6	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	PXB	 X 	NODE	NODE				
+NIC7	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	NODE	 X 	PXB				
+NIC8	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	NODE	NODE	PXB	 X 				
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+
+NIC Legend:
+
+  NIC0: mlx5_0
+  NIC1: mlx5_1
+  NIC2: mlx5_2
+  NIC3: mlx5_3
+  NIC4: mlx5_4
+  NIC5: mlx5_5
+  NIC6: mlx5_6
+  NIC7: mlx5_7
+  NIC8: mlx5_8
+

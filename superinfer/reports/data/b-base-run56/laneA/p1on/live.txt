@@ -1,0 +1,16 @@
+executor 1
+standdown 3
+no_superinfer 0
+fold 1
+arx 0
+tg 1
+moeoff 0
+gpu_procs 4
+path_env 4/4
+rowl_env 4/4 want 1 seen 1:4
+regrid_env 4/4 want 1 seen 1:4
+er_env 4/4 want 0 seen 0:4
+rank_pid 82532: rowl=1 regrid=1 er=0
+rank_pid 82533: rowl=1 regrid=1 er=0
+rank_pid 82534: rowl=1 regrid=1 er=0
+rank_pid 82535: rowl=1 regrid=1 er=0

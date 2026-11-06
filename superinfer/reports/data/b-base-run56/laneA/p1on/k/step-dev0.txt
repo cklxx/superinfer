@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/workspace/gemm-tools/superinfer/reports/data/h200-baseline-2026-10-29/prof_step.py", line 17, in <module>
+    k = db.execute(
+        ^^^^^^^^^^^
+sqlite3.OperationalError: no such table: CUPTI_ACTIVITY_KIND_KERNEL

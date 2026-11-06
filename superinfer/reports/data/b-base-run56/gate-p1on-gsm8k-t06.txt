@@ -1,0 +1,7 @@
+Q1 n=250 main-t06=0.9880 stacksafe-t06=0.9880 p1on-t06=0.9800 invalid=0/0/0 floor=2 (off-vs-off correctness flips)
+  on vs main-t06: net=-2 flips=4 bound=4.0 True
+  on vs stacksafe-t06: net=-2 flips=4 bound=4.0 True
+  mutant vs main-t06: net=-15 flips=15 bound=7.7 False
+  mutant vs stacksafe-t06: net=-15 flips=17 bound=8.2 False
+MUTANT drop13 FAIL_EXPECTED
+Q1-GATE PASS
