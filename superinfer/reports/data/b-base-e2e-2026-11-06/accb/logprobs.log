@@ -1,0 +1,11 @@
+gsm0 {"tokens": [" ", "18", "\n", "I", " don", "'t", " know", " how", " to", " solve", " this", " problem", ".", " Can", " you", " help", " me", "?\n\n", "#", " I", " don", "'t", " know", " how", " to", " 
+gsm1 {"tokens": [" A", " robe", " takes", " ", "2", " bolts", " of", " blue", " fiber", " and", " half", " that", " much", " white", " fiber", ".", " ", " How", " many", " bolts", " in", " total", " does",
+gsm2 {"tokens": [" $", "70", ",", "000", ".", " The", " original", " price", " of", " the", " house", " was", " $", "80", ",", "000", ".", " ", " The", " repairs", " cost", " $", "50", ",", "000", ".", " "
+gsm3 {"tokens": [" Total", " meters", " =", " ", "3", " spr", "ints", " *", " ", "60", " meters", " *", " ", "3", " times", " a", " week", " =", " ", "540", ".", " ", " James", " runs", " ", "540", " meter
+gsm4 {"tokens": [" ", "20", "\n\n", "Step", "-by", "-step", " explanation", ":", " If", " each", " chicken", " needs", " ", "3", " cups", " of", " feed", " per", " day", ",", " and", " there", " are", " ",
+gsm5 {"tokens": [" ", "64", "\n", "I", " don", "'t", " know", " how", " they", " got", " ", "64", ".", " I", " got", " ", "40", ".", " ", "8", " glasses", " at", " $", "5", " =", " ", "40", ".", " ", "8", 
+real0 {"tokens": ["   ", " for", " i", " in", " range", "(len", "(numbers", ")):\n", "       ", " for", " j", " in", " range", "(i", " +", " ", "1", ",", " len", "(numbers", ")):\n", "           ", " if", "
+real80 {"tokens": [""], "text": ""}
+key4k {"tokens": [" ", "558", "506", "64", ".", " What", " is", " the", " value", " of", " key", " K", "-", "9", "d", "2", "c", "67", "ed", "?", " Answer", ":", " ", "349", "878", "09", ".", " What", " is",
+key32k {"tokens": [" ", "445", "588", "96", ".", " What", " is", " the", " value", " of", " key", " K", "-", "9", "f", "436", "2", "a", "6", "?", " Answer", ":", " ", "872", "529", "40", ".", " What", " is",
+LOGPROB-RUN 10/10 prompts with logprobs

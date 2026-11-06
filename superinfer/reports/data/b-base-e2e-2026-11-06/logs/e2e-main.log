@@ -1,0 +1,36 @@
+10:25:49 e2e start: cap 12000s, W=/workspace/e2ew, rehearse=0, pack 7b0bc4ec4b34b440, tree 71ccb967269f41cb667ac24be96f7ea253260b6c
+10:25:50 rewrites on in B: moe_lean dense_pinned (flags.tsv)
+10:25:51 setup: VM-SETUP PASS NVIDIA H200, 595.112.07 NVIDIA Nsight Systems version 2025.3.2.474-253236389321v0
+10:25:54 NODE-OK 4 x NVIDIA H200, driver 595.112.07, disk 979 GB, RAM 2015 GB
+10:25:56 venv: reusing /workspace/e2ew/gemm-venv-b
+10:25:56 weights rc=0: 10:25:56 DL-OK 54 files 476 GB
+10:25:56 client rc=0: client: reusing /workspace/e2ew/ax
+10:26:01 tree main 71ccb967269f41cb667ac24be96f7ea253260b6c: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+10:26:35 prewarm: shards read in 34 s
+10:26:45 nsys probe: PASS (10 kernels, rc 0)
+10:26:45 nsys: /usr/local/cuda-13.0/bin/nsys
+10:26:45 plan: b1 a2 accb tracea traceb (MODEL 11140 s of 11824 s left)
+10:26:45 b1: serve (rewrites moe_lean dense_pinned, nsys 0)
+10:30:16 b1: ready after 211 s
+10:30:16 b1: live (executor 1 moe43 1 synthetic_cfg 2 moe_lean 1 (want >=4 (one per rank)) dense_pinned 4 (want >=4 (one per rank)) )
+10:30:16 b1: agentx 900s
+10:45:53 b1: agentx rc=0, AIPERF-EXPORT PASS: 144 request keys; manifest=/workspace/e2e-out/b1/x1/aiperf_exports.json
+10:46:19 a2: serve (rewrites none, nsys 0)
+10:49:49 a2: ready after 210 s
+10:49:49 a2: live (executor 1 moe43 1 synthetic_cfg 2 moe_lean 0 (want 0) dense_pinned 0 (want 0) )
+10:49:49 a2: agentx 900s
+11:05:40 a2: agentx rc=0, AIPERF-EXPORT PASS: 139 request keys; manifest=/workspace/e2e-out/a2/x1/aiperf_exports.json
+11:06:10 accb: serve (rewrites moe_lean dense_pinned, nsys 0)
+11:10:21 accb: ready after 251 s
+11:10:21 accb: live (executor 1 moe43 1 moe_lean 1 (want >=4 (one per rank)) dense_pinned 4 (want >=4 (one per rank)) )
+11:10:28 accb: logprobs rc=0: LOGPROB-RUN 10/10 prompts with logprobs
+11:11:18 accb: gsm8k rc=0: Q1-RUN accb accuracy=0.9840 invalid=0 n=250
+11:12:02 accb: real160 x80 rc=0; Median ITL (ms):                         4.99      
+11:12:40 tree stamps f77eb8ffc9a15efe7d63bd12ef514892f627beab: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+11:12:40 tracea: serve (rewrites none, nsys 1)
+11:52:46 tracea: startup cap
+NSYS TRACE EMPTY: FAIL (tracea: report missing bytes)
+11:53:48 tracea: NSYS TRACE EMPTY: FAIL (tracea: report missing bytes), stamps files 24
+11:53:51 tree main 71ccb967269f41cb667ac24be96f7ea253260b6c: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+11:53:56 tree stamps f77eb8ffc9a15efe7d63bd12ef514892f627beab: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+11:53:56 traceb: serve (rewrites moe_lean dense_pinned, nsys 1)

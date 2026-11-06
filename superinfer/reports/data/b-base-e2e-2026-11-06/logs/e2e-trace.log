@@ -1,0 +1,43 @@
+12:02:20 e2e start: cap 4500s, W=/workspace/e2ew, rehearse=0, pack 7b0bc4ec4b34b440, tree 71ccb967269f41cb667ac24be96f7ea253260b6c
+12:02:21 rewrites on in B: moe_lean dense_pinned (flags.tsv)
+12:02:25 NODE-OK 4 x NVIDIA H200, driver 595.112.07, disk 978 GB, RAM 2015 GB
+12:02:27 venv: reusing /workspace/e2ew/gemm-venv-b
+12:02:27 weights rc=0: 12:02:27 DL-OK 54 files 476 GB
+12:02:27 client rc=0: client: reusing /workspace/e2ew/ax
+12:02:32 tree main 71ccb967269f41cb667ac24be96f7ea253260b6c: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+12:02:56 prewarm: shards read in 24 s
+12:03:03 nsys probe: PASS (10 kernels, rc 0)
+12:03:03 nsys: /usr/local/cuda-13.0/bin/nsys
+12:03:03 plan: tracea traceb (MODEL 4200 s of 4337 s left)
+12:03:08 tree stamps f77eb8ffc9a15efe7d63bd12ef514892f627beab: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+12:03:08 tracea: serve (rewrites none, nsys 1)
+12:07:39 tracea: ready after 271 s
+12:07:39 tracea: live (executor 1 moe43 1 moe_lean 0 (want 0) dense_pinned 0 (want 0) )
+12:07:39 tracea: WARN no SUPERINFER_STAMPS_DIR line (stamps not live)
+12:07:57 tracea: real160 x1 rc=0; Median ITL (ms):                         5.31      
+12:08:07 tracea: trace window closed ( start http 200  stop http 200 )
+NSYS TRACE tracea kernels 248440
+12:08:40 tracea: NSYS TRACE tracea kernels 248440, stamps files 0
+12:08:44 tree main 71ccb967269f41cb667ac24be96f7ea253260b6c: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+12:08:47 tree stamps f77eb8ffc9a15efe7d63bd12ef514892f627beab: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+12:08:47 traceb: serve (rewrites moe_lean dense_pinned, nsys 1)
+12:14:38 traceb: ready after 351 s
+12:14:38 traceb: live (executor 1 moe43 1 moe_lean 1 (want >=4 (one per rank)) dense_pinned 4 (want >=4 (one per rank)) )
+12:14:38 traceb: WARN no SUPERINFER_STAMPS_DIR line (stamps not live)
+12:15:56 traceb: real160 x1 rc=0; Median ITL (ms):                         5.56      
+12:15:56 traceb: trace window closed ( start http 200  stop http 200 )
+NSYS TRACE traceb kernels 1135004
+12:16:38 traceb: NSYS TRACE traceb kernels 1135004, stamps files 0
+12:16:43 tree main 71ccb967269f41cb667ac24be96f7ea253260b6c: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+E2E-ABBA NO DATA (no valid A/B pair)
+E2E-GSM8K NO DATA (no accb gsm8k)
+E2E-AL NO DATA (no accb real160)
+E2E-LOGPROB main reference: STORED run 56 main (abba-a1, pre-#78)
+E2E-LOGPROB noise vs stock: prompts 10, max |dlogprob| 0.6186, earliest divergence 0; gsm0:0/0.000 gsm1:27/0.178 gsm2:1/0.224 gsm3:1/0.034 gsm4:5/0.309 gsm5:10/0.285 key32k:4/0.013 key4k:32/0.619 real0:32/0.217 real80:1/0.217
+E2E-LOGPROB main [STORED run 56 main (abba-a1, pre-#78)] vs stock: prompts 10, max |dlogprob| 0.2904, earliest divergence 0; gsm0:0/0.000 gsm1:0/0.000 gsm2:1/0.201 gsm3:1/0.041 gsm4:2/0.014 gsm5:3/0.067 key32k:32/0.190 key4k:32/0.290 real0:32/0.074 real80:1/0.049
+E2E-LOGPROB accb vs stock: prompts 0, max |dlogprob| nan, earliest divergence -; 
+E2E-LOGPROB GATE logprob: NO DATA (main or stack missing)
+E2E-TRACE tracea NSYS TRACE tracea kernels 248440; window start http 200 stop http 200; stamps files 0 (A: current best, tree-stamps)
+E2E-TRACE traceb NSYS TRACE traceb kernels 1135004; window start http 200 stop http 200; stamps files 0 (B: rewrites on, tree-stamps)
+E2E-DONE
+12:16:43 done in 863 s

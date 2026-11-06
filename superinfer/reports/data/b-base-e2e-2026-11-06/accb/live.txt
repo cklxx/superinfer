@@ -1,0 +1,4 @@
+executor 1
+moe43 1
+moe_lean 1 (want >=4 (one per rank))
+dense_pinned 4 (want >=4 (one per rank))

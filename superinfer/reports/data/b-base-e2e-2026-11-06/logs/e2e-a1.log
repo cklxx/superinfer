@@ -1,0 +1,21 @@
+09:50:25 e2e start: cap 13200s, W=/workspace/e2ew, rehearse=0, pack b751162ac904c6a7, tree 71ccb967269f41cb667ac24be96f7ea253260b6c
+09:50:26 rewrites on in B: moe_lean dense_pinned (flags.tsv)
+09:50:27 setup: VM-SETUP PASS NVIDIA H200, 595.112.07 NVIDIA Nsight Systems version 2025.3.2.474-253236389321v0
+09:50:30 NODE-OK 4 x NVIDIA H200, driver 595.112.07, disk 987 GB, RAM 2015 GB
+09:50:32 venv: reusing /workspace/e2ew/gemm-venv-b
+09:50:32 weights rc=0: 09:50:32 DL-OK 54 files 476 GB
+09:50:32 client rc=0: client: reusing /workspace/e2ew/ax
+09:50:36 tree main 71ccb967269f41cb667ac24be96f7ea253260b6c: V4-OVERLAY PASS: 36 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+09:50:57 prewarm: shards read in 21 s
+09:51:07 nsys probe: PASS (10 kernels, rc 0)
+09:51:07 nsys: /usr/local/cuda-13.0/bin/nsys
+09:51:07 plan: a1 b1 accb tracea traceb (MODEL 12200 s of 13038 s left)
+09:51:07 a1: serve (rewrites none, nsys 0)
+09:57:58 a1: ready after 411 s
+09:57:58 a1: live (executor 1 moe43 1 synthetic_cfg 2 moe_lean 0 (want 0) dense_pinned 0 (want 0) )
+09:57:58 a1: agentx 900s
+10:18:17 a1: agentx rc=0, AIPERF-EXPORT PASS: 140 request keys; manifest=/workspace/e2e-out/a1/x1/aiperf_exports.json
+10:18:41 b1: serve (rewrites moe_lean dense_pinned, nsys 0)
+10:22:52 b1: ready after 251 s
+10:22:52 b1: NOT LIVE (executor 1 moe43 1 synthetic_cfg 2 moe_lean 1 (want >=4 (one per rank)) dense_pinned 4 (want >=4 (one per rank)) )
+10:23:16 accb: serve (rewrites moe_lean dense_pinned, nsys 0)

@@ -1,0 +1,3 @@
+a1 09:57:58-10:18:17 samples 4880 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 682 throttle samples (beyond idle/app-clock) 0
+b1 10:30:16-10:45:53 samples 3748 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 681 throttle samples (beyond idle/app-clock) 0
+a2 10:49:49-11:05:40 samples 3808 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 681 throttle samples (beyond idle/app-clock) 0

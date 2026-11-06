@@ -1,0 +1,2 @@
+arm=traceb tree=stamps rewrites=moe_lean dense_pinned spec={"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false} nsys=1 cache=6287b73a4750 extra_env=SUPERINFER_STAMPS_DIR=/workspace/e2e-out/traceb/stamps SUPERINFER_STAMPS_POINTS=off
+ready_s 351

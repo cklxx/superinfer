@@ -1,0 +1,5 @@
+executor 1
+moe43 1
+synthetic_cfg 2
+moe_lean 0 (want 0)
+dense_pinned 0 (want 0)
