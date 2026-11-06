@@ -22,7 +22,12 @@ Arms, on identical inputs (the chain's outputs are compared bitwise):
   ovl  side kernels on the mHC side stream, as served
   late the same, forked after wq_b instead of at layer start
   ser  the same side kernels on the forward stream, before the layer
-  occ  instead of them, 22 CTAs that only spin for --occ-us (SM occupancy alone)
+  occ  instead of them, 22 CTAs that only spin for --occ-us (no smem: chain
+       CTAs can share their SMs)
+  occx 16 CTAs that spin for --occx-us holding the SM's whole opt-in smem, as
+       tf32_hc_prenorm_gemm does (exclusive SMs)
+  fork the side-stream fork and join around an empty kernel (graph structure)
+  hc   the side GEMM (tf32_hc_prenorm_gemm) alone, without its epilogue
   bw   instead of them, 22 CTAs that stream the side GEMM's 2 MB fp32 weight
        (memory traffic alone); both forked at layer start like ovl
 
@@ -40,6 +45,8 @@ Output lines (one per arm, then the verdict):
              side_alone_us_per_layer <ser - off> late_gain_us_per_layer <z>
              occ_inflation_us_per_layer <o> bw_inflation_us_per_layer <w>
              bitwise <b> PASS|FAIL
+``--arms a,b,..`` runs only those arms (off first); every arm prints
+  CONTENTION vs_off <arm> <(arm - off) / layer> us/layer
 ``--side-splits N`` adds arms ovlN / lateN: the side GEMM on N K splits (CTAs,
 ``SUPERINFER_MHC_SIDE_SPLITS``), forked at layer start / after wq_b; prints
   CONTENTION side_splits N gain_ovl_us_per_layer <ovl - ovlN>
@@ -67,7 +74,7 @@ from types import SimpleNamespace
 ROWS_DEFAULT = 6
 HEADS, LOCAL_HEADS, HEAD_DIM, WINDOW, TOP_K, PAGE = 64, 16, 512, 128, 512, 64
 HIDDEN, HC, Q_LORA, KV, O_GROUPS, O_RANK = 5120, 4, 1280, 512, 2, 1024
-ARMS = ("off", "ovl", "late", "ser", "occ", "bw")
+ARMS = ("off", "ovl", "late", "ser", "occ", "bw", "occx", "fork", "hc")
 SYNTH_CTAS = 22
 DENSE = {"wqa_wkv": (1792, 5120), "wq_b": (8192, 1280), "wo_b": (5120, 2048)}
 
@@ -110,6 +117,87 @@ if triton is not None:
         tl.store(out_ptr + pid, tl.sum(acc))
 
 
+_RAW_SRC = r"""
+extern "C" __global__ void nop() {}
+extern "C" __global__ void spin_smem(unsigned long long ns, unsigned long long* out) {
+  extern __shared__ char s[];
+  unsigned long long t0, t;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+  do { asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); } while (t - t0 < ns);
+  if (threadIdx.x == 0) { s[0] = 1; out[blockIdx.x] = t - t0 + s[0]; }
+}
+"""
+
+
+def _ok(r):
+    err, *rest = r
+    assert int(err) == 0, err
+    return rest[0] if len(rest) == 1 else rest
+
+
+class RawKernels:
+    """NVRTC ``nop`` and ``spin_smem`` (whole opt-in smem, max carveout)."""
+
+    def __init__(self) -> None:
+        import torch
+        from cuda.bindings import driver, nvrtc
+
+        self.driver = driver
+        torch.zeros(1, device="cuda")  # the primary context, current
+        dev = _ok(driver.cuCtxGetDevice())
+        a = driver.CUdevice_attribute
+
+        def attr(key):
+            return _ok(driver.cuDeviceGetAttribute(key, dev))
+
+        major = attr(a.CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR)
+        minor = attr(a.CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR)
+        arch = f"--gpu-architecture=sm_{major}{minor}".encode()
+        prog = _ok(nvrtc.nvrtcCreateProgram(_RAW_SRC.encode(), b"side.cu", 0, [], []))
+        if int(nvrtc.nvrtcCompileProgram(prog, 1, [arch])[0]) != 0:
+            log = b" " * _ok(nvrtc.nvrtcGetProgramLogSize(prog))
+            nvrtc.nvrtcGetProgramLog(prog, log)
+            raise RuntimeError(log.decode())
+        cubin = b" " * _ok(nvrtc.nvrtcGetCUBINSize(prog))
+        assert int(nvrtc.nvrtcGetCUBIN(prog, cubin)[0]) == 0
+        module = _ok(driver.cuModuleLoadData(cubin))
+        self.nop = _ok(driver.cuModuleGetFunction(module, b"nop"))
+        self.spin = _ok(driver.cuModuleGetFunction(module, b"spin_smem"))
+        # The per-block opt-in maximum (227 KB on H200).
+        self.smem = attr(
+            getattr(
+                a, "CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_" + "OPT" + "IN"
+            )
+        )
+        attr = driver.CUfunction_attribute
+        for key, value in (
+            (attr.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, self.smem),
+            (attr.CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100),
+        ):
+            assert int(driver.cuFuncSetAttribute(self.spin, key, value)[0]) == 0
+
+    def launch_nop(self) -> None:
+        import torch
+
+        stream = torch.cuda.current_stream().cuda_stream
+        r = self.driver.cuLaunchKernel(self.nop, 1, 1, 1, 32, 1, 1, 0, stream, 0, 0)
+        assert int(r[0]) == 0, r
+
+    def launch_spin(self, ctas: int, ns: int, out) -> None:
+        import ctypes
+
+        import torch
+
+        stream = torch.cuda.current_stream().cuda_stream
+        a_ns, a_out = ctypes.c_ulonglong(ns), ctypes.c_void_p(out.data_ptr())
+        args = (ctypes.c_void_p * 2)(ctypes.addressof(a_ns), ctypes.addressof(a_out))
+        r = self.driver.cuLaunchKernel(
+            self.spin, ctas, 1, 1, 128, 1, 1, self.smem, stream,
+            ctypes.addressof(args), 0,
+        )  # fmt: skip
+        assert int(r[0]) == 0, r
+
+
 def parse() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--ctx", type=int, default=136_000)
@@ -125,6 +213,8 @@ def parse() -> argparse.Namespace:
     ap.add_argument("--arm")
     ap.add_argument("--occ-us", type=float, default=14.0)
     ap.add_argument("--side-splits", type=int, default=0)
+    ap.add_argument("--occx-us", type=float, default=12.0)
+    ap.add_argument("--arms", help="comma-separated arms (default: all)")
     ap.add_argument("--compile-only", action="store_true")
     ap.add_argument(
         "--stub", action="store_true", help="torch stand-ins for the SM90 kernels"
@@ -247,6 +337,9 @@ class Bench:
         self.mhc = self._mhc_inputs()
         self.synth_out = torch.zeros(SYNTH_CTAS, device=dev)
         self.synth_ns = torch.zeros(SYNTH_CTAS, dtype=torch.int64, device=dev)
+        self.raw: RawKernels | None = None
+        self.hc_mix = torch.empty(16, a.rows, HC * (HC + 2), device=dev)
+        self.hc_sqr = torch.empty(16, a.rows, device=dev)
         self.outputs: list = []
 
     # ------------------------------------------------------------- inputs
@@ -328,8 +421,22 @@ class Bench:
 
         stream = self.mhc_stream
         stream.wait_stream(torch.cuda.current_stream())
+        if kind in ("occx", "fork") and self.raw is None:
+            self.raw = RawKernels()
         with torch.cuda.stream(stream):
-            if kind == "occ":
+            if kind == "occx":
+                assert self.raw is not None
+                self.raw.launch_spin(16, int(self.a.occx_us * 1e3), self.synth_ns)
+            elif kind == "fork":
+                assert self.raw is not None
+                self.raw.launch_nop()
+            elif kind == "hc":
+                from vllm.utils.deep_gemm import tf32_hc_prenorm_gemm
+
+                m = self.mhc
+                x = m["residual"].view(self.a.rows, -1)
+                tf32_hc_prenorm_gemm(x, m["fn"], self.hc_mix, self.hc_sqr, 16)
+            elif kind == "occ":
                 _spin_kernel[(SYNTH_CTAS,)](
                     self.synth_ns, int(self.a.occ_us * 1e3), num_warps=1
                 )
@@ -363,7 +470,7 @@ class Bench:
                     self._side(self.mhc_stream, forks if late else None)
                 elif arm == "ser":
                     self._side(main)
-                elif arm in ("occ", "bw"):
+                elif arm in ("occ", "bw", "occx", "fork", "hc"):
                     self._synthetic(arm)
                 if i in self.sources:
                     self.topk.copy_(self.sources[i])
@@ -405,8 +512,8 @@ class Bench:
     def graph(self, arm: str):
         from vllm.models.deepseek_v41.nvidia.ops import mhc
 
-        digits = arm.lstrip("abcdefghijklmnopqrstuvwxyz")
-        mhc._SIDE_SPLITS = int(digits) if digits else 0
+        digits = arm.removeprefix("ovl").removeprefix("late")
+        mhc._SIDE_SPLITS = int(digits) if digits != arm and digits.isdigit() else 0
         t = self.torch
         s = t.cuda.Stream()
         s.wait_stream(t.cuda.current_stream())
@@ -496,7 +603,7 @@ def main() -> int:
         bench.compile_only()
         print("CONTENTION-COMPILE PASS", flush=True)
         return 0
-    arms = [a.arm] if a.arm else list(ARMS)
+    arms = [a.arm] if a.arm else a.arms.split(",") if a.arms else list(ARMS)
     if a.side_splits and not a.arm:
         arms += [f"ovl{a.side_splits}", f"late{a.side_splits}"]
     graphs = {arm: bench.graph(arm) for arm in arms}
@@ -537,7 +644,18 @@ def main() -> int:
         "deterministic": deterministic,
         "device": torch.cuda.get_device_name(),
     }
-    if not a.arm:
+    print(
+        f"CONTENTION bitwise {equal} deterministic {deterministic} "
+        f"{'PASS' if equal else 'FAIL'}",
+        flush=True,
+    )
+    if "off" in med:
+        for arm in arms:
+            if arm != "off":
+                vs_off = (med[arm] - med["off"]) / n
+                print(f"CONTENTION vs_off {arm} {vs_off:+.2f} us/layer", flush=True)
+                result[f"vs_off_{arm}"] = vs_off
+    if not a.arm and not a.arms:
         infl = (med["ovl"] - med["off"]) / n
         gain = (med["ser"] - med["ovl"]) / n
         alone = (med["ser"] - med["off"]) / n
