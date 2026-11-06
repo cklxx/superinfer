@@ -93,16 +93,16 @@ def structures(n, k, rows, base, sk1):
 
 
 def refinements(n, k, rows, c):
-    """Stage 2: every fitting (S, NS, prec) of ``c``'s structure, and ``c``
-    in the other reduce modes."""
+    """``c`` itself and in the other reduce modes, then every fitting (S, NS,
+    prec) of its structure."""
     return [
+        r
+        for rm in (c.rm, *RM_MODES)
+        if dense.cute_fits(r := c._replace(rm=rm), rows, n, k)
+    ] + [
         r
         for s, ns, prec in itertools.product((8, 16, 32), range(2, 9), (0, 1))
         if dense.cute_fits(r := c._replace(S=s, NS=ns, prec=prec), rows, n, k)
-    ] + [
-        r
-        for rm in RM_MODES
-        if rm != c.rm and dense.cute_fits(r := c._replace(rm=rm), rows, n, k)
     ]
 
 
