@@ -38,6 +38,8 @@ Serve with ``SUPERINFER_DENSE_FP8_PINNED_TACTICS=pinned.json``.
 """
 
 import argparse
+import collections
+import gc
 import itertools
 import json
 import os
@@ -477,32 +479,83 @@ def check(path, names):
 
 
 CHAIN_SEAMS = ("wqa_wkv", "wq_b", "wo_a", "wo_b")
+SIDE_SEAM = "wq_b"  # the attention overlaps its fold epilogue
+CHAIN_LAYERS = 96  # per graph: the weights cycle (>= 240 MB per seam)
+_SIDE = []
 
 
 def _side_kernel():
-    from vllm.triton_utils import tl, triton
+    """A stand-in for the attention kernel that overlaps ``SIDE_SEAM`` on its own
+    stream: each program streams ``CHUNK`` floats. Built once: a Triton kernel
+    object collected during a capture unloads its module and invalidates it."""
+    if not _SIDE:
+        from vllm.triton_utils import tl, triton
 
-    @triton.jit
-    def side(buf_ptr, out_ptr, CHUNK: tl.constexpr):
-        """A stand-in for the attention kernel that overlaps ``wq_b`` on its
-        own stream: each program streams ``CHUNK`` floats."""
-        base = tl.program_id(0) * CHUNK
-        acc = tl.zeros([1024], dtype=tl.float32)
-        for i in range(0, CHUNK, 1024):
-            acc += tl.load(buf_ptr + base + i + tl.arange(0, 1024))
-        tl.store(out_ptr + tl.program_id(0), tl.sum(acc))
+        @triton.jit
+        def side(buf_ptr, out_ptr, CHUNK: tl.constexpr):
+            base = tl.program_id(0) * CHUNK
+            acc = tl.zeros([1024], dtype=tl.float32)
+            for i in range(0, CHUNK, 1024):
+                acc += tl.load(buf_ptr + base + i + tl.arange(0, 1024))
+            tl.store(out_ptr + tl.program_id(0), tl.sum(acc))
 
-    return side
+        _SIDE.append(side)
+    return _SIDE[0]
 
 
-def chain_check(path, rows, side_ctas):
+def capture(run):
+    """``run`` warmed up, then captured with the garbage collector off (a
+    collected kernel object unloads its module mid-capture)."""
+    run()
+    torch.accelerator.synchronize()
+    gc.collect()
+    gc.disable()
+    try:
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            run()
+    finally:
+        gc.enable()
+    g.replay()
+    torch.accelerator.synchronize()
+    return g
+
+
+def paired(graphs, base, rounds, replays):
+    """Per round (graph order flipped every round, the first round dropped),
+    us per replay of each graph and its difference to ``base`` in that round.
+    Returns {name: (median us, median delta, delta IQR)}."""
+    names = list(graphs)
+    per = {k: [] for k in names}
+    for r in range(rounds + 1):
+        for name in names if r % 2 == 0 else names[::-1]:
+            a = torch.cuda.Event(enable_timing=True)
+            b = torch.cuda.Event(enable_timing=True)
+            a.record()
+            for _ in range(replays):
+                graphs[name].replay()
+            b.record()
+            b.synchronize()
+            per[name].append(a.elapsed_time(b) * 1e3 / replays)
+    out = {}
+    for k in names:
+        d = [x - y for x, y in zip(per[k][1:], per[base][1:])]
+        q = statistics.quantiles(d, n=4) if len(d) > 1 else [0.0, 0.0, 0.0]
+        out[k] = (statistics.median(per[k][1:]), statistics.median(d), q[2] - q[0])
+    return out
+
+
+def chain_check(path, rows, side_ctas, rounds=20, replays=50):
     """Each pinned seam of the table at ``path`` (verify rows ``rows``) inside a
     stand-in decode layer: ``wqa_wkv``, ``wq_b`` (its fold epilogue), ``wo_a``,
-    ``wo_b`` back to back with their pinned choices, weights cycling through
-    >= 240 MB per seam, and a side-stream kernel of ``side_ctas`` programs
-    overlapping ``wq_b`` as the attention does. Per seam: the layer with every
-    pin against the layer with that seam on ``DISPATCH``; the delta per call
-    next to the seam's isolated delta (carry = chain / isolated)."""
+    ``wo_b`` back to back with their pinned choices, ``CHAIN_LAYERS`` layers
+    per graph with the weights cycling through >= 240 MB per seam, and a
+    side-stream kernel of ``side_ctas`` programs overlapping ``SIDE_SEAM`` as the
+    attention does. Per seam, paired per round: the layer with every pin
+    against the layer with that seam on ``DISPATCH`` (chain delta per call),
+    the seam alone pinned against ``DISPATCH`` (isolated delta per call), and
+    carry = chain / isolated; measured twice (rep 1, 2), the self-check
+    passing when the two carries agree within 10 points."""
     with open(path) as f:
         pins = {
             e["seam"]: dense.Cute(*e["cute"]) if "cute" in e else e["humming"]
@@ -512,7 +565,6 @@ def chain_check(path, rows, side_ctas):
     tag = "verify" if rows == 6 else f"verify{rows}"
     seams = [x for x in CHAIN_SEAMS if f"{tag}.{x}" in SHAPES]
     shapes = {x: Shape(f"{tag}.{x}") for x in seams}
-    layers = min(len(sh.linears) for sh in shapes.values())
     side = _side_kernel()
     chunk = 64 * 1024
     buf = torch.randn(max(side_ctas, 1) * chunk, device=DEV)
@@ -520,15 +572,14 @@ def chain_check(path, rows, side_ctas):
     stream = torch.cuda.Stream()
 
     def layer_graph(choice):
-        calls = {}
-        for x, sh in shapes.items():
-            calls[x] = sh.calls(choice[x], sh.mode == "fold")
-        events = [(torch.cuda.Event(), torch.cuda.Event()) for _ in range(layers)]
+        calls = {x: sh.calls(choice[x], sh.mode == "fold") for x, sh in shapes.items()}
+        events = [(torch.cuda.Event(), torch.cuda.Event()) for _ in range(CHAIN_LAYERS)]
 
         def run():
-            for i in range(layers):
+            for i in range(CHAIN_LAYERS):
                 for x in seams:
-                    if x == "wq_b" and side_ctas:
+                    side_here = x == SIDE_SEAM and side_ctas
+                    if side_here:
                         fork, join = events[i]
                         fork.record()
                         with torch.cuda.stream(stream):
@@ -536,50 +587,60 @@ def chain_check(path, rows, side_ctas):
                             side[(side_ctas,)](buf, sink, CHUNK=chunk)
                             join.record()
                     calls[x][i % len(calls[x])]()
-                    if x == "wq_b" and side_ctas:
+                    if side_here:
                         events[i][1].wait()
 
-        run()
-        torch.accelerator.synchronize()
-        g = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(g):
-            run()
-        g.replay()
-        torch.accelerator.synchronize()
-        return g
+        return capture(run)
+
+    def seam_graph(sh, c):
+        fold = sh.mode == "fold"
+        calls = sh.calls(c, fold)
+        return capture(lambda: [calls[i % len(calls)]() for i in range(100)])
 
     unpinned = {x: dense.choice(x, rows) or dense.HEURISTIC for x in seams}
     pinned = {x: pins.get(x, unpinned[x]) for x in seams}
-    graphs = {"all-pinned": layer_graph(pinned), "unpinned": layer_graph(unpinned)}
     moved = [x for x in seams if pinned[x] != unpinned[x]]
+    graphs = {"all-pinned": layer_graph(pinned), "unpinned": layer_graph(unpinned)}
     for x in moved:
         graphs[f"no-{x}"] = layer_graph(dict(pinned, **{x: unpinned[x]}))
-    t = alternate(graphs, 1, 100, 7)  # us per layer (the graph holds `layers`)
-    t = {k: v / layers for k, v in t.items()}
-    print(
-        f"DT-CHAIN rows {rows} side {side_ctas}: {layers} layers; per layer "
-        f"all-pinned {t['all-pinned']:.3f} us, unpinned {t['unpinned']:.3f} us "
-        f"({t['all-pinned'] - t['unpinned']:+.3f})",
-        flush=True,
-    )
-    for x in moved:
-        sh = shapes[x]
-        fold = sh.mode == "fold"
-        iso = alternate(
-            {
-                "pin": graph(sh.calls(pinned[x], fold), 20),
-                "dispatch": graph(sh.calls(unpinned[x], fold), 20),
-            },
-            20,
-            50,
-            5,
-        )
-        d_iso = iso["pin"] - iso["dispatch"]
-        d_chain = t["all-pinned"] - t[f"no-{x}"]
-        carry = d_chain / d_iso if d_iso < 0 else float("nan")
+    iso = {
+        x: {
+            "pin": seam_graph(shapes[x], pinned[x]),
+            "dispatch": seam_graph(shapes[x], unpinned[x]),
+        }
+        for x in moved
+    }
+    carries = collections.defaultdict(list)
+    for rep in (1, 2):
+        t = paired(graphs, "all-pinned", rounds, replays)
+        whole = -t["unpinned"][1] / CHAIN_LAYERS
         print(
-            f"DT-CHAIN rows {rows} {x}: {label(pinned[x])}: chain {d_chain:+.3f} "
-            f"us/call, isolated {d_iso:+.3f} us/call, carry {100 * carry:.0f}%",
+            f"DT-CHAIN rows {rows} side {side_ctas} rep {rep}: per layer all-pinned "
+            f"{t['all-pinned'][0] / CHAIN_LAYERS:.3f} us, pins {whole:+.3f} us "
+            f"(IQR {t['unpinned'][2] / CHAIN_LAYERS:.3f})",
+            flush=True,
+        )
+        for x in moved:
+            ti = paired(iso[x], "dispatch", rounds, replays)
+            d_iso, iqr_iso = ti["pin"][1] / 100, ti["pin"][2] / 100
+            d_chain, iqr_chain = (
+                -t[f"no-{x}"][1] / CHAIN_LAYERS,
+                t[f"no-{x}"][2] / CHAIN_LAYERS,
+            )
+            carry = 100 * d_chain / d_iso if abs(d_iso) > 0.05 else float("nan")
+            carries[x].append(carry)
+            print(
+                f"DT-CHAIN rows {rows} side {side_ctas} rep {rep} {x}: "
+                f"{label(pinned[x])}: "
+                f"chain {d_chain:+.3f} us/call (IQR {iqr_chain:.3f}), isolated "
+                f"{d_iso:+.3f} (IQR {iqr_iso:.3f}), carry {carry:.0f}%",
+                flush=True,
+            )
+    for x, (c1, c2) in carries.items():
+        ok = abs(c1 - c2) <= 10
+        print(
+            f"DT-CHAIN-SELF rows {rows} side {side_ctas} {x}: carry {c1:.0f}% / "
+            f"{c2:.0f}% {'PASS' if ok else 'FAIL'}",
             flush=True,
         )
 
