@@ -30,16 +30,19 @@ from cutlass.cute.nvgpu import warpgroup
 from cutlass.utils import LayoutEnum
 from quack import layout_utils, sm90_utils
 
+from .attn_cute import combine_unit
 from .mla_ptx import (
     bf16x2_to_f16x2,
     bf16x2_unpack,
     bulk_g2s,
     bulk_s2g,
+    bulk_wait0,
     bulk_wait_read0,
     cvt_bf16x2,
     cvt_f16x2,
     dq_e4m3x4_f16,
     dq_e4m3x4_f16_2,
+    globaltimer,
     ld_cg_b32,
     ld_cg_v2,
     ld_cg_v4,
@@ -52,6 +55,7 @@ from .mla_ptx import (
     st_global_b32,
     st_global_f32,
     st_global_u8,
+    st_global_u64,
     st_global_v2,
     st_global_v4,
     st_i32,
@@ -60,6 +64,12 @@ from .mla_ptx import (
     st_shared_v4,
     st_u8,
     u32_as_f32,
+)
+from .moe_ptx import (
+    atom_add_acqrel_gpu,
+    fence_gpu,
+    fence_proxy_async_global,
+    ld_acquire_i32,
 )
 
 BM = 64
@@ -246,10 +256,72 @@ class _Common(SparseMlaDecodeSm90):
 
 
 class SmallDecode(_Common):
-    def __init__(self, H: int = 16, has_cu: bool = True):
+    """``fused``: the CTAs then merge the partials themselves, as
+    ``attn_cute.CombineInvRope`` (bitwise), writing the wo_a input to ``rot``:
+    after its partial each CTA arrives on the step counter ``sync`` [count,
+    generation] and waits for the whole grid, which must be co-resident (one
+    CTA per SM; the host checks the SM budget). Its dependents launch only
+    after that barrier, so none can take an SM first.
+
+    ``stamp`` (fused only): thread 0 of each CTA stores ``%globaltimer`` at
+    entry, at the grid release, after its partial, at the barrier release and
+    after its combine units, to ``stamps[(g * S + split) * 5 + i]``."""
+
+    def __init__(
+        self,
+        H: int = 16,
+        has_cu: bool = True,
+        fused: bool = False,
+        stamp: bool = False,
+    ):
         super().__init__(H, 1, 1)
         self.S = NSWB + (NBC if has_cu else 0)
         self.has_cu = has_cu
+        self.fused = fused
+        self.stamp = fused and stamp
+
+    def _storage(self, sQ_layout, sK_layout, sP_layout):
+        """The shared storage; the fused variant adds the combine's split
+        weights."""
+
+        @cute.struct
+        class SharedStorage:
+            mbar_full: cute.struct.MemRange[cutlass.Int64, 1]
+            mbar_empty: cute.struct.MemRange[cutlass.Int64, 1]
+            mbar_q: cute.struct.MemRange[cutlass.Int64, 1]
+            sScale: cute.struct.MemRange[Float32, BM]
+            sOScale: cute.struct.MemRange[Float32, BM]
+            sMask: cute.struct.Align[cute.struct.MemRange[cutlass.Uint8, 8 * 8], 16]
+            sQ: cute.struct.Align[
+                cute.struct.MemRange[self.dtype, cute.cosize(sQ_layout)], 1024
+            ]
+            sK: cute.struct.Align[
+                cute.struct.MemRange[self.dtype, cute.cosize(sK_layout)], 1024
+            ]
+            sP: cute.struct.Align[
+                cute.struct.MemRange[self.dtype, cute.cosize(sP_layout)], 1024
+            ]
+
+        @cute.struct
+        class FusedStorage:
+            mbar_full: cute.struct.MemRange[cutlass.Int64, 1]
+            mbar_empty: cute.struct.MemRange[cutlass.Int64, 1]
+            mbar_q: cute.struct.MemRange[cutlass.Int64, 1]
+            sScale: cute.struct.MemRange[Float32, BM]
+            sOScale: cute.struct.MemRange[Float32, BM]
+            sMask: cute.struct.Align[cute.struct.MemRange[cutlass.Uint8, 8 * 8], 16]
+            sQ: cute.struct.Align[
+                cute.struct.MemRange[self.dtype, cute.cosize(sQ_layout)], 1024
+            ]
+            sK: cute.struct.Align[
+                cute.struct.MemRange[self.dtype, cute.cosize(sK_layout)], 1024
+            ]
+            sP: cute.struct.Align[
+                cute.struct.MemRange[self.dtype, cute.cosize(sP_layout)], 1024
+            ]
+            sW: cute.struct.MemRange[Float32, 12 * 64]
+
+        return FusedStorage if self.fused else SharedStorage
 
     @cute.jit
     def __call__(
@@ -277,6 +349,13 @@ class SmallDecode(_Common):
         R: Int32,
         ngr: Int32,
         G: Int32,
+        rot: Int64,
+        rot_t: Int32,
+        rot_g: Int32,
+        pos: Int64,
+        cs: Int64,
+        sync: Int64,
+        stamps: Int64,
         stream: cuda.CUstream,
     ):
         sQ_layout = self._smem_layout(BM, D)
@@ -311,23 +390,7 @@ class SmallDecode(_Common):
             tiler_mn=(BM, DV // 2),
         )
 
-        @cute.struct
-        class SharedStorage:
-            mbar_full: cute.struct.MemRange[cutlass.Int64, 1]
-            mbar_empty: cute.struct.MemRange[cutlass.Int64, 1]
-            mbar_q: cute.struct.MemRange[cutlass.Int64, 1]
-            sScale: cute.struct.MemRange[Float32, BM]
-            sOScale: cute.struct.MemRange[Float32, BM]
-            sMask: cute.struct.Align[cute.struct.MemRange[cutlass.Uint8, 8 * 8], 16]
-            sQ: cute.struct.Align[
-                cute.struct.MemRange[self.dtype, cute.cosize(sQ_layout)], 1024
-            ]
-            sK: cute.struct.Align[
-                cute.struct.MemRange[self.dtype, cute.cosize(sK_layout)], 1024
-            ]
-            sP: cute.struct.Align[
-                cute.struct.MemRange[self.dtype, cute.cosize(sP_layout)], 1024
-            ]
+        SharedStorage = self._storage(sQ_layout, sK_layout, sP_layout)
 
         self.kernel(
             q_ptr,
@@ -352,6 +415,13 @@ class SmallDecode(_Common):
             work_ml,
             R,
             ngr,
+            rot,
+            rot_t,
+            rot_g,
+            pos,
+            cs,
+            sync,
+            stamps,
             sQ_layout,
             sK_layout,
             sP_layout,
@@ -392,6 +462,13 @@ class SmallDecode(_Common):
         work_ml: Int64,
         R: Int32,
         ngr: Int32,
+        rot: Int64,
+        rot_t: Int32,
+        rot_g: Int32,
+        pos: Int64,
+        cs: Int64,
+        sync: Int64,
+        stamps: Int64,
         sQ_layout: cute.ComposedLayout,
         sK_layout: cute.ComposedLayout,
         sP_layout: cute.ComposedLayout,
@@ -409,7 +486,12 @@ class SmallDecode(_Common):
         warp = cute.arch.make_warp_uniform(cute.arch.warp_idx())
         lane = cute.arch.lane_idx()
         tw = tidx % 128
-        cute.arch.griddepcontrol_launch_dependents()
+        if const_expr(not self.fused):
+            cute.arch.griddepcontrol_launch_dependents()
+        stamp_at = stamps + Int64(split + g * SPL) * 40
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tidx == 0:
+                st_global_u64(stamp_at, globaltimer())
 
         smem = cutlass.utils.SmemAllocator()
         st = smem.allocate(SharedStorage)
@@ -434,6 +516,9 @@ class SmallDecode(_Common):
             cute.arch.mbarrier_init_fence()
         cute.arch.sync_threads()
         cute.arch.griddepcontrol_wait()
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tidx == 0:
+                st_global_u64(stamp_at + 8, globaltimer())
 
         b = g // ngr
         kg = g - b * ngr
@@ -630,6 +715,9 @@ class SmallDecode(_Common):
                         nrows * H * (DV * 2),
                     )
                     bulk_wait_read0()
+                    if const_expr(self.fused):
+                        bulk_wait0()
+                        fence_proxy_async_global()
         else:
             cute.arch.setmaxregister_decrease(160)
             if const_expr(self.has_cu):  # noqa: SIM102
@@ -680,6 +768,81 @@ class SmallDecode(_Common):
                 self._stage_p(acc_O, osc, thr_pv, DV // 2, sQ_addr)
                 cute.arch.fence_view_async_shared()
                 cute.arch.barrier_arrive(barrier_id=BAR_P_FREE, number_of_threads=256)
+        if const_expr(self.fused):
+            sw = st.sW.get_tensor(cute.make_layout(12 * 64))
+            self._combine(
+                sw, tidx, warp, lane, wg, split, g, R, ngr, sink_ptr, work_o,
+                work_ml, rot, rot_t, rot_g, pos, cs, sync, stamp_at,
+            )  # fmt: skip
+
+    @cute.jit
+    def _combine(
+        self,
+        sw: cute.Tensor,
+        tidx: Int32,
+        warp: Int32,
+        lane: Int32,
+        wg: Int32,
+        split: Int32,
+        g: Int32,
+        R: Int32,
+        ngr: Int32,
+        sink_ptr: Int64,
+        work_o: Int64,
+        work_ml: Int64,
+        rot: Int64,
+        rot_t: Int32,
+        rot_g: Int32,
+        pos: Int64,
+        cs: Int64,
+        sync: Int64,
+        stamp_at: Int64,
+    ):
+        """The fused combine: a grid barrier on ``sync``, then each warp merges
+        ``CombineInvRope``'s (row, head, column quarter) units, as its regrid
+        assigns them, from the partials now in global memory."""
+        H, SPL, rpg = self.H, self.S, self.rpg
+        # An even register split again (168 x 384 fits the SM) for the code
+        # all warps share.
+        if wg == 0:
+            cute.arch.setmaxregister_decrease(168)
+        else:
+            cute.arch.setmaxregister_increase(168)
+        _, ng, _ = cute.arch.grid_dim()
+        cute.arch.sync_threads()
+        if tidx == 0:
+            if const_expr(self.stamp):
+                st_global_u64(stamp_at + 16, globaltimer())
+            fence_gpu()
+            gen = ld_acquire_i32(sync + 4)
+            old = atom_add_acqrel_gpu(sync, 1)
+            if old == SPL * ng - 1:
+                st_i32(sync, Int32(0))
+                atom_add_acqrel_gpu(sync + 4, 1)
+            else:
+                cur = ld_acquire_i32(sync + 4)
+                while cur == gen:
+                    cur = ld_acquire_i32(sync + 4)
+        cute.arch.sync_threads()
+        cute.arch.griddepcontrol_launch_dependents()
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tidx == 0:
+                st_global_u64(stamp_at + 24, globaltimer())
+        units = ng // ngr * R * H * 4
+        for unit in cutlass.range((g * SPL + split) * 12 + warp, units, SPL * ng * 12):
+            bx = unit // 4
+            tt = bx // H
+            b = tt // R
+            kg = (tt - b * R) // rpg
+            combine_unit(
+                work_o, work_ml, sink_ptr, rot, rot_t, rot_g, pos, cs, R, sw,
+                warp * 64, lane, b * ngr + kg, (tt - b * R - kg * rpg) * H + bx % H,
+                b, kg, unit % 4, H, SPL, rpg, False,
+            )  # fmt: skip
+        if const_expr(self.stamp):
+            cute.arch.sync_threads()
+            if tidx == 0:
+                st_global_u64(stamp_at + 32, globaltimer())
 
     @cute.jit
     def _stage_p(

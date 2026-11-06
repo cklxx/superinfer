@@ -1,0 +1,536 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""How much the mHC side-stream kernels inflate the attention chain (1 x H200).
+
+Run 56's nsys shows the next boundary's mHC coefficients (``tf32_hc_prenorm_gemm``
++ the TileLang stats epilogue, ``mhc_pre_delayed_overlap``) on the mHC side
+stream beside most attention layers. This replays the attention sublayer of a
+Hopper executor verify step (TP4 rank-0 shapes, 6 rows, one request at
+``--ctx``) from one CUDA graph, on the executor's own kernels and the fold
+schedule of ``hopper/steps.py``:
+
+  forward: fused_wqa_wkv -> wq_b (query norm + RoPE folded) -> [join KV] ->
+           CuPrep3 (first layer of an index source) -> SmallDecode ->
+           CombineInvRope -> wo_a -> wo_b
+  KV side stream: QkvNorm (KV norm, RoPE, FP8 insert), forked after wqa_wkv
+  mHC side stream: the next boundary's coefficients, forked at layer start and
+                   joined after wo_b (``Boundaries.join``)
+
+Arms, on identical inputs (the chain's outputs are compared bitwise):
+  off  no mHC side kernels
+  ovl  side kernels on the mHC side stream, as served
+  ser  the same side kernels on the forward stream, before the layer
+
+Per arm: one graph of the whole step, replayed ``--reps`` times per timing,
+arms alternated ``--runs`` times (the first round dropped), median per step.
+  inflation = ovl - off (the side work runs beside the chain; any excess is
+              the chain slowed by it, plus the join if the side work is longer)
+  overlap gain = ser - ovl
+Output lines (one per arm, then the verdict):
+  CONTENTION arm <a> step_us <median> layer_us <median / layers> runs [...]
+  CONTENTION inflation_us_per_layer <x> overlap_gain_us_per_layer <y>
+             side_alone_us_per_layer <ser - off> bitwise <b> PASS|FAIL
+PASS = the chain replays bitwise reproducibly and equal across arms.
+
+``--ab fused``: arms unfused / fused (``SUPERINFER_ATTN_FUSED_COMBINE``'s
+SmallDecode merging its own partials, chosen at capture), both with the side
+kernels on their stream; prints
+  FUSED-AB unfused_step_us .. fused_step_us .. gain_us_per_layer .. bitwise ..
+  FUSED-STAMPS release_spread_us .. partial_skew_us .. barrier_wait_us ..
+               combine_us .. (one stamped replay, the last layer's CTAs)
+Gate (design note): gain >= 1.25 us per layer, bitwise.
+
+``--arm A`` runs only arm A's graph ``--reps`` x ``--runs`` times (under nsys).
+``--compile-only`` compiles every CuTe kernel for sm_90a (any GPU, no launch).
+``--stub`` swaps the kernels for torch ops: a plumbing check off SM90 only.
+Synthetic weights and caches: kernel times do not depend on the values, but
+the compressed union does: each row keeps ``--share`` of a common top-k (rows of
+one request read mostly the same compressed entries).
+
+Not covered: the MoE sublayer (its own mHC side pair overlaps LowBatchMoE) and
+the Lamport all-reduce; the layer mix is ``--layout``, not the model's.
+"""
+
+import argparse
+import json
+import os
+import statistics
+import sys
+from types import SimpleNamespace
+
+ROWS_DEFAULT = 6
+HEADS, LOCAL_HEADS, HEAD_DIM, WINDOW, TOP_K, PAGE = 64, 16, 512, 128, 512, 64
+HIDDEN, HC, Q_LORA, KV, O_GROUPS, O_RANK = 5120, 4, 1280, 512, 2, 1024
+DENSE = {"wqa_wkv": (1792, 5120), "wq_b": (8192, 1280), "wo_b": (5120, 2048)}
+SIDE_STREAM_ARMS = ("ovl", "unfused", "fused")
+
+
+def parse() -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--ctx", type=int, default=136_000)
+    ap.add_argument("--rows", type=int, default=ROWS_DEFAULT)
+    ap.add_argument(
+        "--layout",
+        default="4x5,128x5",
+        help="index sources in order, RATIOxLAYERS each (consecutive layers)",
+    )
+    ap.add_argument("--share", type=float, default=0.9)
+    ap.add_argument("--runs", type=int, default=6)
+    ap.add_argument("--reps", type=int, default=50)
+    ap.add_argument(
+        "--ab",
+        choices=("contention", "fused"),
+        default="contention",
+        help="fused: SmallDecode + CombineInvRope fused vs not, side kernels on",
+    )
+    ap.add_argument("--arm", choices=("off", "ovl", "ser", "unfused", "fused"))
+    ap.add_argument("--compile-only", action="store_true")
+    ap.add_argument(
+        "--stub", action="store_true", help="torch stand-ins for the SM90 kernels"
+    )
+    ap.add_argument("--json")
+    return ap.parse_args()
+
+
+def layout(spec: str) -> list[tuple[int, int]]:
+    """(compress ratio, index source layer) per layer."""
+    out: list[tuple[int, int]] = []
+    for part in spec.split(","):
+        ratio, n = (int(v) for v in part.split("x"))
+        out += [(ratio, len(out))] * n
+    return out
+
+
+class Bench:
+    def __init__(self, a: argparse.Namespace) -> None:
+        import torch
+
+        from vllm.models.deepseek_v41.nvidia.flashmla import (
+            DeepseekV4FlashMLAAttention,
+        )
+        from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+            dense,
+            sparse_mla,
+        )
+
+        self.torch, self.a = torch, a
+        dev = self.dev = torch.device("cuda")
+        g = self.g = torch.Generator(device=dev).manual_seed(0)
+        rows, ctx = a.rows, a.ctx
+        self.layers_spec = layout(a.layout)
+        self.positions = torch.arange(ctx - rows, ctx, device=dev)
+        self.cos_sin = self._rope(ctx + 8)
+        swa_lens = (self.positions + 1).clamp(max=WINDOW).to(torch.int32)
+        self.by_layer: dict = {}
+        self.groups = []
+        for _ in range(2):
+            cache = self._v4_cache(16)
+            slots = torch.stack(
+                [torch.randperm(16 * PAGE, generator=g, device=dev)[:WINDOW]] * rows
+            ).to(torch.int32)
+            slots[torch.arange(WINDOW, device=dev) >= swa_lens[:, None]] = -1
+            self.groups.append(
+                SimpleNamespace(
+                    num_decodes=1,
+                    num_prefills=0,
+                    num_decode_tokens=rows,
+                    max_decode_query_len=rows,
+                    is_valid_token=torch.ones(rows, dtype=torch.bool, device=dev),
+                    token_to_req_indices=torch.zeros(
+                        rows, dtype=torch.int32, device=dev
+                    ),
+                    decode_swa_indices=slots.unsqueeze(1),
+                    decode_swa_lens=swa_lens,
+                    kv_cache=cache,
+                    slot_mapping=slots[0, WINDOW - rows :].long(),
+                    block_size=PAGE,
+                )
+            )
+        self.topk = torch.zeros(rows, TOP_K, dtype=torch.int32, device=dev)
+        self.sources: dict[int, torch.Tensor] = {}
+        compressed: dict[int, tuple] = {}
+        self.layers = []
+        for i, (ratio, source) in enumerate(self.layers_spec):
+            if source == i:
+                valid = ctx // ratio
+                pages = -(-valid // PAGE) + 1
+                cache = self._v4_cache(pages)
+                md = SimpleNamespace(
+                    block_size=PAGE * ratio,
+                    block_table=torch.randperm(pages, generator=g, device=dev)
+                    .view(1, pages)
+                    .to(torch.int32),
+                )
+                compressed[i] = (cache, md)
+                self.by_layer[f"layers.{i}"] = md
+                self.sources[i] = self._topk(valid, a.share)
+            group = self.groups[i % 2]
+            layer = object.__new__(DeepseekV4FlashMLAAttention)
+            layer.compress_ratio = ratio
+            layer.n_local_heads, layer.padded_heads = LOCAL_HEADS, HEADS
+            layer.n_local_groups = O_GROUPS
+            layer.index_source_layer_id = source
+            layer.compressed_cache_prefix = f"layers.{source}"
+            layer.topk_indices_buffer = self.topk
+            layer.scale = HEAD_DIM**-0.5
+            layer.attn_sink = torch.randn(HEADS, generator=g, device=dev)
+            layer.eps = 1e-6
+            layer.q_norm = SimpleNamespace(weight=self._weight(Q_LORA))
+            layer.kv_norm = SimpleNamespace(weight=self._weight(KV))
+            layer.rotary_emb = SimpleNamespace(cos_sin_cache=self.cos_sin)
+            prefix = f"layers.{i}.swa_cache"
+            layer.swa_cache_layer = SimpleNamespace(
+                prefix=prefix, kv_cache=group.kv_cache
+            )
+            cache = compressed[source][0]
+            layer._compressed_kv_cache = lambda cache=cache: cache
+            self.by_layer[prefix] = group
+            self.layers.append(layer)
+        self.decode = sparse_mla.FlashMlaDecode(sparse_mla.FlashMlaTables(self.layers))
+        assert (
+            self.decode.tables.small is not None and self.decode.tables.small.supported
+        )
+        self.dense = {s: self._dense(dense, s, *nk) for s, nk in DENSE.items()}
+        w, s = self._mxfp8(O_GROUPS * O_RANK, LOCAL_HEADS // O_GROUPS * HEAD_DIM)
+        bf16 = (
+            w.float().unflatten(-1, (-1, 32)) * torch.exp2(s.float() - 127)[..., None]
+        )
+        self.dense["wo_a"] = dense.fp8_wo_a(
+            SimpleNamespace(weight=bf16.flatten(-2).bfloat16()), O_GROUPS
+        )
+        assert self.dense["wo_a"] is not None
+        self.x = torch.randn(rows, HIDDEN, generator=g, device=dev).bfloat16()
+        self.kv_stream = torch.cuda.Stream()
+        self.kv_events = [torch.cuda.Event() for _ in range(2)]
+        self.mhc_stream = torch.cuda.Stream()
+        self.mhc = self._mhc_inputs()
+        self.outputs: list = []
+
+    # ------------------------------------------------------------- inputs
+    def _rope(self, n: int):
+        t = self.torch
+        ang = t.rand(n, 32, generator=self.g, device=self.dev) * 6.28
+        return t.cat([ang.cos(), ang.sin()], -1).contiguous()
+
+    def _weight(self, n: int):
+        t = self.torch
+        return (1 + 0.1 * t.randn(n, generator=self.g, device=self.dev)).bfloat16()
+
+    def _v4_cache(self, blocks: int):
+        t, g, dev = self.torch, self.g, self.dev
+        nope = t.randn(blocks, PAGE, 448, generator=g, device=dev).clamp(-6, 6)
+        rope = t.randn(blocks, PAGE, 64, generator=g, device=dev).bfloat16()
+        scales = t.randint(125, 130, (blocks, PAGE, 8), generator=g, device=dev)
+        scales[..., 7] = 0
+        data = t.cat(
+            [nope.to(t.float8_e4m3fn).view(t.uint8), rope.view(t.uint8)], dim=-1
+        )
+        block = t.cat([data.flatten(1), scales.to(t.uint8).flatten(1)], dim=-1)
+        return block.view(blocks, PAGE, 584)
+
+    def _topk(self, valid: int, share: float):
+        """Each row: ``share`` of a common top-k plus its own distinct picks."""
+        t, g, dev, rows = self.torch, self.g, self.dev, self.a.rows
+        count = min(TOP_K, valid)
+        keep = int(count * share)
+        perm = t.randperm(valid, generator=g, device=dev)
+        common, rest = perm[:keep], perm[keep:]
+        out = t.full((rows, TOP_K), -1, dtype=t.int32, device=dev)
+        for r in range(rows):
+            own = rest[t.randperm(len(rest), generator=g, device=dev)[: count - keep]]
+            out[r, :count] = t.cat([common, own]).to(t.int32)
+        return out
+
+    def _mxfp8(self, n: int, k: int):
+        t, g, dev = self.torch, self.g, self.dev
+        w = t.randn(n, k, generator=g, device=dev).mul(100).clamp(-448, 448)
+        s = t.randint(110, 122, (-(-n // 32), k // 32), generator=g, device=dev)
+        s = s.to(t.uint8).repeat_interleave(32, 0)[:n].contiguous()
+        return w.to(t.float8_e4m3fn), s
+
+    def _dense(self, dense, seam: str, n: int, k: int):
+        w, s = self._mxfp8(n, k)
+        weight, scale = dense._humming_layout(w, s, n, k)
+        linear = dense.DenseFp8Linear(seam, weight, scale, n, k)
+        assert linear.serves(self.a.rows), seam
+        return linear
+
+    def _mhc_inputs(self) -> dict:
+        t, g, dev, rows = self.torch, self.g, self.dev, self.a.rows
+        mix = HC * (HC + 2)
+        return dict(
+            residual=t.randn(rows, HC, HIDDEN, generator=g, device=dev).bfloat16(),
+            fn=t.randn(mix, HC * HIDDEN, generator=g, device=dev) * 0.02,
+            scale=t.tensor([0.5, 0.25, 1.0], device=dev),
+            base=t.randn(mix, generator=g, device=dev),
+            weight=self._weight(HIDDEN),
+            pre=t.rand(rows, HC, generator=g, device=dev),
+            layer_input=t.empty(rows, HIDDEN, dtype=t.bfloat16, device=dev),
+        )
+
+    # -------------------------------------------------------------- step
+    def _side(self, stream) -> None:
+        from vllm.models.deepseek_v41.nvidia.ops.mhc import mhc_pre_delayed_overlap
+
+        m = self.mhc
+        mhc_pre_delayed_overlap(
+            m["residual"], m["fn"], m["scale"], m["base"], 1e-6, 1e-6, 1e-6, 2.0, 20,
+            pre_mix=m["pre"], norm_weight=m["weight"], norm_eps=1e-6,
+            stream=stream, layer_input=m["layer_input"],
+        )  # fmt: skip
+
+    def step(self, arm: str) -> list:
+        """One step's attention sublayers on the current stream."""
+        from vllm.config import CUDAGraphMode
+        from vllm.forward_context import ForwardContext, override_forward_context
+        from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+            attn_chain,
+        )
+
+        t = self.torch
+        main = t.cuda.current_stream()
+        outs = []
+        context = ForwardContext(
+            {}, self.by_layer, {}, cudagraph_runtime_mode=CUDAGraphMode.FULL
+        )
+        with override_forward_context(context):
+            self.decode.tables.reset()
+            for i, layer in enumerate(self.layers):
+                if arm in SIDE_STREAM_ARMS:
+                    self._side(self.mhc_stream)
+                elif arm == "ser":
+                    self._side(main)
+                if i in self.sources:
+                    self.topk.copy_(self.sources[i])
+                qr_kv = self.dense["wqa_wkv"](self.x)
+                forked, inserted = self.kv_events
+                forked.record()
+                with t.cuda.stream(self.kv_stream):
+                    forked.wait()
+                    md = self.by_layer[layer.swa_cache_layer.prefix]
+                    attn_chain.norm_kv_insert(layer, qr_kv, self.positions, md)
+                    inserted.record()
+                q = self.dense["wq_b"].fold_q(
+                    qr_kv, layer.q_norm.weight, layer.eps, self.cos_sin, self.positions
+                )
+                inserted.wait()
+                rotated = self.decode.run_rotated(layer, q, self.positions)
+                out = self.dense["wo_b"](self.dense["wo_a"](rotated))
+                outs.append(out)
+                if arm in SIDE_STREAM_ARMS:
+                    main.wait_stream(self.mhc_stream)
+            main.wait_stream(self.kv_stream)
+        return outs
+
+    def compile_only(self) -> None:
+        from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+            attn_chain,
+            mla_small,
+        )
+
+        assert self.decode.tables.small is not None
+        self.decode.tables.small.warm_up()
+        for compressed in (False, True):
+            for stamp in (False, True):
+                mla_small._compiled("decode", compressed, True, stamp)
+        attn_chain.warm_up(1e-6)
+        attn_chain.compiled("combine", 40)
+        for seam, linear in self.dense.items():
+            linear.warm_up(self.a.rows)
+        self.dense["wq_b"].warm_up_fold(self.a.rows, 1e-6)
+
+    def fused_budget(self) -> int:
+        from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+            mla_small,
+        )
+
+        props = self.torch.cuda.get_device_properties(self.dev)
+        return props.multi_processor_count - mla_small._SIDE_SMS
+
+    def graph(self, arm: str):
+        """Capture ``arm``'s step; the fused decode is chosen at capture."""
+        t = self.torch
+        small = self.decode.tables.small
+        assert small is not None
+        small.fused_ctas = self.fused_budget() if arm == "fused" else 0
+        s = t.cuda.Stream()
+        s.wait_stream(t.cuda.current_stream())
+        with t.cuda.stream(s):
+            self.step(arm)
+        t.cuda.current_stream().wait_stream(s)
+        t.accelerator.synchronize()
+        g = t.cuda.CUDAGraph()
+        with t.cuda.graph(g):
+            outs = self.step(arm)
+        return g, outs
+
+    def time(self, g, reps: int) -> float:
+        t = self.torch
+        for _ in range(3):
+            g.replay()
+        e0, e1 = t.cuda.Event(enable_timing=True), t.cuda.Event(enable_timing=True)
+        e0.record()
+        for _ in range(reps):
+            g.replay()
+        e1.record()
+        e1.synchronize()
+        return e0.elapsed_time(e1) * 1e3 / reps
+
+
+def stub(bench: Bench) -> None:
+    """Torch stand-ins with the kernels' shapes and streams."""
+    import torch
+
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        attn_chain,
+    )
+
+    g, dev, rows = bench.g, bench.dev, bench.a.rows
+
+    def linear(k, n):
+        w = torch.randn(n, k, generator=g, device=dev).bfloat16() * 0.01
+        return lambda x: x.reshape(rows, -1)[:, :k] @ w.t()
+
+    for seam, (n, k) in {**DENSE, "wo_a": (O_GROUPS * O_RANK, 4096)}.items():
+        bench.dense[seam] = linear(k, n)  # type: ignore[assignment]
+    wq_b = linear(Q_LORA, LOCAL_HEADS * HEAD_DIM)
+    bench.dense["wq_b"] = SimpleNamespace(  # type: ignore[assignment]
+        fold_q=lambda qr_kv, *a: torch.nn.functional.pad(
+            wq_b(qr_kv).view(rows, LOCAL_HEADS, HEAD_DIM),
+            (0, 0, 0, HEADS - LOCAL_HEADS),
+        )
+    )
+
+    def run_rotated(layer, q, positions):
+        bench.decode.tables.join()
+        return q[:, :LOCAL_HEADS].reshape(rows, O_GROUPS, -1) * 2
+
+    bench.decode.run_rotated = run_rotated  # type: ignore[method-assign]
+    attn_chain.norm_kv_insert = (
+        lambda attn, qr_kv, *a: (  # type: ignore[assignment]
+            attn.swa_cache_layer.kv_cache[0, 0, :64].add_(1)
+        )
+    )
+    m = bench.mhc
+
+    def side(stream):
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            x = m["residual"].view(rows, -1).float()
+            m["pre"].copy_((x @ m["fn"].t())[:, :HC])
+
+    bench._side = side  # type: ignore[method-assign]
+
+
+def fused_stamps(bench: Bench) -> dict:
+    """One stamped replay of the fused step: per-CTA phases of its last layer
+    (``mla_cute.SmallDecode`` stamps: entry, release, partial, barrier,
+    combined)."""
+    import torch
+
+    small = bench.decode.tables.small
+    assert small is not None
+    small.stamps = torch.zeros(12 * 40 * 5, dtype=torch.int64, device=bench.dev)
+    g, _ = bench.graph("fused")
+    g.replay()
+    torch.accelerator.synchronize()
+    ctas = 40 * small.groups if bench.layers[-1].compress_ratio else 8 * small.groups
+    t = small.stamps[: ctas * 5].view(ctas, 5).double().cpu() / 1e3
+    small.stamps = None
+    med = lambda x: float(x.median())  # noqa: E731
+    out = {
+        "release_spread_us": float(t[:, 1].max() - t[:, 1].min()),
+        "partial_skew_us": float(t[:, 2].max() - t[:, 2].min()),
+        "partial_after_release_us": med(t[:, 2] - t[:, 1]),
+        "barrier_wait_us": med(t[:, 3] - t[:, 2]),
+        "combine_us": med(t[:, 4] - t[:, 3]),
+        "release_to_combined_us": float(t[:, 4].max() - t[:, 1].min()),
+    }
+    print(
+        "FUSED-STAMPS " + " ".join(f"{k} {v:.2f}" for k, v in out.items()), flush=True
+    )
+    return out
+
+
+def main() -> int:
+    a = parse()
+    if a.compile_only:
+        os.environ.setdefault("CUTE_DSL_ARCH", "sm_90a")
+    import torch
+
+    bench = Bench(a)
+    if a.stub:
+        stub(bench)
+    if a.compile_only:
+        bench.compile_only()
+        print("CONTENTION-COMPILE PASS", flush=True)
+        return 0
+    default_arms = ["unfused", "fused"] if a.ab == "fused" else ["off", "ovl", "ser"]
+    arms = [a.arm] if a.arm else default_arms
+    graphs = {arm: bench.graph(arm) for arm in arms}
+
+    def outputs(arm):
+        g, outs = graphs[arm]
+        g.replay()
+        torch.accelerator.synchronize()
+        return [o.clone() for o in outs]
+
+    def same(x, y):
+        return all(
+            torch.equal(p.view(torch.uint8), q.view(torch.uint8)) for p, q in zip(x, y)
+        )
+
+    ref = outputs(arms[0])
+    # A chain that is not bitwise reproducible by itself cannot gate the arms.
+    deterministic = same(ref, outputs(arms[0]))
+    equal = deterministic and all(same(ref, outputs(arm)) for arm in arms[1:])
+    runs: dict[str, list[float]] = {arm: [] for arm in arms}
+    for r in range(a.runs):
+        for arm in arms if r % 2 == 0 else arms[::-1]:
+            runs[arm].append(bench.time(graphs[arm][0], a.reps))
+    n = len(bench.layers)
+    med = {arm: statistics.median(v[1:] or v) for arm, v in runs.items()}
+    for arm in arms:
+        print(
+            f"CONTENTION arm {arm} step_us {med[arm]:.2f} "
+            f"layer_us {med[arm] / n:.2f} runs {[round(x, 2) for x in runs[arm]]}",
+            flush=True,
+        )
+    result = {
+        "args": vars(a),
+        "layers": n,
+        "median_step_us": med,
+        "runs": runs,
+        "bitwise": equal,
+        "deterministic": deterministic,
+        "device": torch.cuda.get_device_name(),
+    }
+    if not a.arm and a.ab == "fused":
+        gain = (med["unfused"] - med["fused"]) / n
+        print(
+            f"FUSED-AB unfused_step_us {med['unfused']:.2f} fused_step_us "
+            f"{med['fused']:.2f} gain_us_per_layer {gain:+.2f} bitwise {equal} "
+            f"deterministic {deterministic} {'PASS' if equal else 'FAIL'}",
+            flush=True,
+        )
+        result.update(gain=gain, stamps=fused_stamps(bench))
+    elif not a.arm:
+        infl = (med["ovl"] - med["off"]) / n
+        gain = (med["ser"] - med["ovl"]) / n
+        alone = (med["ser"] - med["off"]) / n
+        print(
+            f"CONTENTION inflation_us_per_layer {infl:+.2f} "
+            f"overlap_gain_us_per_layer {gain:+.2f} "
+            f"side_alone_us_per_layer {alone:+.2f} bitwise {equal} "
+            f"deterministic {deterministic} {'PASS' if equal else 'FAIL'}",
+            flush=True,
+        )
+        result.update(inflation=infl, overlap_gain=gain, side_alone=alone)
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(result, f, indent=1)
+    return 0 if equal else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

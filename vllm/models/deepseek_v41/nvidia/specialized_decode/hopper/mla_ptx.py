@@ -374,6 +374,17 @@ def bulk_wait_read0(*, loc=None, ip=None):
 
 
 @dsl_user_op
+def globaltimer(*, loc=None, ip=None) -> Int64:
+    return Int64(_asm(T.i64(), [], "mov.u64 $0, %globaltimer;", "=l", side=True))
+
+
+@dsl_user_op
+def bulk_wait0(*, loc=None, ip=None):
+    """Wait until this thread's bulk stores have completed in global memory."""
+    _asm(None, [], "cp.async.bulk.wait_group 0;", "", side=True)
+
+
+@dsl_user_op
 def ld_cg_v2(addr: Int64, *, loc=None, ip=None):
     v = _asm(
         llvm.StructType.get_literal([T.i32()] * 2),

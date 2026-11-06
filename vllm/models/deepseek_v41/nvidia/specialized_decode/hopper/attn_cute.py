@@ -406,6 +406,126 @@ class QRope:
 
 
 # ------------------------------------------------------- CombineInvRope (K3)
+@cute.jit
+def combine_unit(
+    work_o: Int64,
+    work_ml: Int64,
+    sink_ptr: Int64,
+    rot: Int64,
+    rot_t: Int32,
+    rot_g: Int32,
+    pos: Int64,
+    cs: Int64,
+    R: Int32,
+    sw: cute.Tensor,
+    wbase: Int32,
+    lane: Int32,
+    g: Int32,
+    m: Int32,
+    b: Int32,
+    kg: Int32,
+    q4: Int32,
+    H: cutlass.Constexpr,
+    SPL: cutlass.Constexpr,
+    rpg: cutlass.Constexpr,
+    wait: cutlass.Constexpr,
+):
+    """One warp's share of ``CombineInvRope``: 128 columns (quarter ``q4``) of
+    tile row ``m`` of row group ``g``, merged over the ``SPL`` split partials
+    with the sink, rounded to bf16, inverse-rotated and stored as the wo_a
+    input; ``sw[wbase : wbase + 64]`` holds the warp's split weights. With
+    ``wait``, the grid wait comes after the static loads."""
+    nrows = cutlass.min(rpg, R - kg * rpg)
+    rr = m // H
+    hh = m % H
+    sk = ldf_nc(sink_ptr + Int64(hh) * 4) * LOG2E
+    col = q4 * 128 + lane * 4
+    rope = col >= NOPE
+    cv = cute.make_rmem_tensor(4, Float32)
+    if const_expr(wait):
+        cute.arch.griddepcontrol_wait()
+    if rr < nrows:
+        t = b * R + kg * rpg + rr
+        if rope:
+            p = ldi64_cg(pos + Int64(t) * 8)
+            cb = cs + (p * Int64(64) + Int64((col - NOPE) // 2)) * 4
+            cv[0] = ldf_nc(cb)
+            cv[1] = ldf_nc(cb + 4)
+            cv[2] = ldf_nc(cb + 128)
+            cv[3] = ldf_nc(cb + 132)
+        ms = cute.make_rmem_tensor(2, Float32)
+        ls = cute.make_rmem_tensor(2, Float32)
+        for k in cutlass.range_constexpr(2):
+            s = lane + 32 * k
+            mv = Float32(-1e30)
+            lv = Float32(0.0)
+            if s < SPL:
+                x0, x1 = ldg2_cg(work_ml + (Int64((g * SPL + s) * BM + m) * 2) * 4)
+                mv = bitsf(x0)
+                lv = bitsf(x1)
+            ms[k] = mv
+            ls[k] = lv
+        mx = Float32(-1e30)
+        for k in cutlass.range_constexpr(2):
+            if ls[k] > 0.0:
+                mx = cutlass.max(mx, ms[k])
+        for o in cutlass.range_constexpr(5):
+            mx = cutlass.max(mx, cute.arch.shuffle_sync_bfly(mx, offset=1 << o))
+        den = Float32(0.0)
+        for k in cutlass.range_constexpr(2):
+            w = Float32(0.0)
+            if ls[k] > 0.0:
+                w = cute.arch.exp2(ms[k] - mx) * ls[k]
+            ms[k] = w
+            den += w
+        for o in cutlass.range_constexpr(5):
+            den = den + cute.arch.shuffle_sync_bfly(den, offset=1 << o)
+        inv = Float32(0.0)
+        if den > 0.0:
+            inv = 1.0 / (den + cute.arch.exp2(sk - mx))
+        for k in cutlass.range_constexpr(2):
+            sw[wbase + lane + 32 * k] = ms[k] * inv
+        cute.arch.sync_warp()
+        off = (m * DV + (((col // 8) ^ (m % 8)) * 8) + col % 8) * 2
+        xs = cute.make_rmem_tensor(SPL * 2, Int32)
+        for s in cutlass.range_constexpr(SPL):
+            a0 = Int32(0)
+            a1 = Int32(0)
+            if sw[wbase + s] > 0.0:
+                a0, a1 = ldg2_cg(
+                    work_o + Int64(g * SPL + s) * Int64(BM * DV * 2) + Int64(off)
+                )
+            xs[2 * s] = a0
+            xs[2 * s + 1] = a1
+        acc = cute.make_rmem_tensor(4, Float32)
+        acc.fill(0.0)
+        for s in cutlass.range_constexpr(SPL):
+            w = sw[wbase + s]
+            for j in cutlass.range_constexpr(2):
+                lo, hi = bf2(xs[2 * s + j])
+                acc[2 * j] = acc[2 * j] + w * lo
+                acc[2 * j + 1] = acc[2 * j + 1] + w * hi
+        for j in cutlass.range_constexpr(4):
+            acc[j] = rnd(acc[j])
+        if rope:
+            for j in cutlass.range_constexpr(2):
+                xe = acc[2 * j]
+                xo = acc[2 * j + 1]
+                c = cv[j]
+                s_ = cv[2 + j]
+                acc[2 * j] = xe * c + xo * s_
+                acc[2 * j + 1] = xo * c - xe * s_
+        orow = (
+            rot
+            + (
+                Int64(t) * Int64(rot_t)
+                + Int64((hh // 8) * rot_g + (hh % 8) * 512 + col)
+            )
+            * 2
+        )
+        stg2(orow, pk(acc[0], acc[1]), pk(acc[2], acc[3]))
+
+
 class CombineInvRope:
     """``mla_cute.Combine`` (4 warps per real (row, head), 128 columns each) whose
     output is rounded to bf16 (= the stock `out`), inverse-GPT-J-rotated on dims
@@ -489,91 +609,7 @@ class CombineInvRope:
             m = gr % BM
             b = g // ngr
             kg = g - b * ngr
-        nrows = cutlass.min(rpg, R - kg * rpg)
-        rr = m // H
-        hh = m % H
-        sk = ldf_nc(sink_ptr + Int64(hh) * 4) * LOG2E
-        col = q4 * 128 + lane * 4
-        rope = col >= NOPE
-        cv = cute.make_rmem_tensor(4, Float32)
-        cute.arch.griddepcontrol_wait()
-        if rr < nrows:
-            t = b * R + kg * rpg + rr
-            if rope:
-                p = ldi64_cg(pos + Int64(t) * 8)
-                cb = cs + (p * Int64(64) + Int64((col - NOPE) // 2)) * 4
-                cv[0] = ldf_nc(cb)
-                cv[1] = ldf_nc(cb + 4)
-                cv[2] = ldf_nc(cb + 128)
-                cv[3] = ldf_nc(cb + 132)
-            ms = cute.make_rmem_tensor(2, Float32)
-            ls = cute.make_rmem_tensor(2, Float32)
-            for k in cutlass.range_constexpr(2):
-                s = lane + 32 * k
-                mv = Float32(-1e30)
-                lv = Float32(0.0)
-                if s < SPL:
-                    x0, x1 = ldg2_cg(work_ml + (Int64((g * SPL + s) * BM + m) * 2) * 4)
-                    mv = bitsf(x0)
-                    lv = bitsf(x1)
-                ms[k] = mv
-                ls[k] = lv
-            mx = Float32(-1e30)
-            for k in cutlass.range_constexpr(2):
-                if ls[k] > 0.0:
-                    mx = cutlass.max(mx, ms[k])
-            for o in cutlass.range_constexpr(5):
-                mx = cutlass.max(mx, cute.arch.shuffle_sync_bfly(mx, offset=1 << o))
-            den = Float32(0.0)
-            for k in cutlass.range_constexpr(2):
-                w = Float32(0.0)
-                if ls[k] > 0.0:
-                    w = cute.arch.exp2(ms[k] - mx) * ls[k]
-                ms[k] = w
-                den += w
-            for o in cutlass.range_constexpr(5):
-                den = den + cute.arch.shuffle_sync_bfly(den, offset=1 << o)
-            inv = Float32(0.0)
-            if den > 0.0:
-                inv = 1.0 / (den + cute.arch.exp2(sk - mx))
-            for k in cutlass.range_constexpr(2):
-                sw[warp * 64 + lane + 32 * k] = ms[k] * inv
-            cute.arch.sync_warp()
-            off = (m * DV + (((col // 8) ^ (m % 8)) * 8) + col % 8) * 2
-            xs = cute.make_rmem_tensor(SPL * 2, Int32)
-            for s in cutlass.range_constexpr(SPL):
-                a0 = Int32(0)
-                a1 = Int32(0)
-                if sw[warp * 64 + s] > 0.0:
-                    a0, a1 = ldg2_cg(
-                        work_o + Int64(g * SPL + s) * Int64(BM * DV * 2) + Int64(off)
-                    )
-                xs[2 * s] = a0
-                xs[2 * s + 1] = a1
-            acc = cute.make_rmem_tensor(4, Float32)
-            acc.fill(0.0)
-            for s in cutlass.range_constexpr(SPL):
-                w = sw[warp * 64 + s]
-                for j in cutlass.range_constexpr(2):
-                    lo, hi = bf2(xs[2 * s + j])
-                    acc[2 * j] = acc[2 * j] + w * lo
-                    acc[2 * j + 1] = acc[2 * j + 1] + w * hi
-            for j in cutlass.range_constexpr(4):
-                acc[j] = rnd(acc[j])
-            if rope:
-                for j in cutlass.range_constexpr(2):
-                    xe = acc[2 * j]
-                    xo = acc[2 * j + 1]
-                    c = cv[j]
-                    s_ = cv[2 + j]
-                    acc[2 * j] = xe * c + xo * s_
-                    acc[2 * j + 1] = xo * c - xe * s_
-            orow = (
-                rot
-                + (
-                    Int64(t) * Int64(rot_t)
-                    + Int64((hh // 8) * rot_g + (hh % 8) * 512 + col)
-                )
-                * 2
-            )
-            stg2(orow, pk(acc[0], acc[1]), pk(acc[2], acc[3]))
+        combine_unit(
+            work_o, work_ml, sink_ptr, rot, rot_t, rot_g, pos, cs, R, sw, warp * 64,
+            lane, g, m, b, kg, q4, H, SPL, rpg, True,
+        )  # fmt: skip
