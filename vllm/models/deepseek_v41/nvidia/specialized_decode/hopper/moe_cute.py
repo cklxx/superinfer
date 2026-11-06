@@ -51,7 +51,10 @@ from .moe_ptx import (
     bf16x2_to_f16x2,
     bf16x2_to_f32x2,
     bulk_g2s,
+    cluster_arrive_relaxed,
+    cluster_arrive_release,
     cluster_sync_all,
+    cluster_wait,
     cvt_bf16x2,
     cvt_e4m3_word,
     cvt_e4m3x4,
@@ -556,6 +559,7 @@ class LowBatchMoEKernel:
         early_down_proj: bool = False,
         compact_stages: bool = False,
         lean_consumer: bool = False,
+        lean_barriers: bool = False,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -567,6 +571,10 @@ class LowBatchMoEKernel:
         # consumers compiled for one 8-row group (N = 8) only, wgmma pipelined
         assert not lean_consumer or dense
         self.lean = lean_consumer
+        # relaxed start cluster arrive, exit counter on the producer warp, cluster
+        # arrive right after the last DSMEM use (cluster calls)
+        assert not lean_barriers or (cluster and dense)
+        self.lb = lean_barriers
         self.nchs_d = nchs
         assert not self.cluster or nchs % 2 == 0  # chunk parity == cluster rank
         self.shared = shared
@@ -2184,7 +2192,13 @@ class LowBatchMoEKernel:
                         prefetch_l2_bulk(base + Int64(start), n)
         cute.arch.sync_threads()
         if cutlass.const_expr(self.cluster):
-            cluster_sync_all()  # the peer's barriers are initialized
+            if cutlass.const_expr(self.lb):
+                # tid 0's fence.mbarrier_init.release.cluster already orders
+                # the init: no release (MEMBAR.GPU) on every thread
+                cluster_arrive_relaxed()
+                cluster_wait()
+            else:
+                cluster_sync_all()  # the peer's barriers are initialized
         pre = Int32(0)
         if cutlass.const_expr(self.shared and self.dense):  # noqa: SIM102
             # chunks 0 .. 9 * NCHS - 1 are the shared expert's (rc 0), statically
@@ -2437,6 +2451,32 @@ class LowBatchMoEKernel:
                     nblk,
                     bid,
                 )
+            if cutlass.const_expr(self.lb):
+                # this CTA's last counter use: _produce2 (here) and the signal
+                # warp's last adds (s_done + 68); the consumers' adds reach the
+                # signal warp through s_done
+                if lane == 0:
+                    while lds_acquire(s_done + 68) == Uint32(0):
+                        nanosleep(20)
+                    old = atom_add_acqrel_gpu(cnt + C_EXIT * 4, 1)
+                    last = Uint32(0)
+                    if old == nblk - 1:
+                        last = Uint32(1)
+                        gen = ldg_cg_i32(cnt + C_GEN * 4)
+                        for s in cutlass.range_constexpr(N_RESET):
+                            stg_i32(cnt + s * 4, 0)
+                        stg_i32(cnt + C_GEN * 4, gen + 1)
+                    sts32(s_done + 72, last)
+                cute.arch.sync_warp()
+                if lds32(s_done + 72) == Uint32(1):
+                    for i in cutlass.range(lane, n_rc, 32, unroll=1):
+                        stg_i32(sync + _i64(S_READY + i) * 4, 0)
+                    if cutlass.const_expr(self.edp):
+                        for i in cutlass.range(lane, 3 * n_rc, 32, unroll=1):
+                            stg_i32(sync + _i64(S_GRP + i) * 4, 0)
+                    if lane == 0:
+                        stg_i32(sync + _i64(S_ALL) * 4, 0)
+                cluster_arrive_relaxed()
         if warp == SIG:
             btgt = M
             if cutlass.const_expr(not self.dense and not self.ids_mode):
@@ -2463,6 +2503,10 @@ class LowBatchMoEKernel:
                 self._signal(
                     sync, stamp, NCH, tsh, s_done, s_fin, s_fdone, clist, flist
                 )
+                if cutlass.const_expr(self.lb):
+                    sts_release(s_done + 68, Uint32(1))
+            if cutlass.const_expr(self.lb):
+                cluster_arrive_relaxed()
         if warp < NCW:
             blk = warp // 4
             R = warp % 4
@@ -2720,6 +2764,8 @@ class LowBatchMoEKernel:
             cute.arch.sync_warp()
             if lane == 0:
                 smem_add_release(s_done + warp * 4, 1)
+            if cutlass.const_expr(self.lb):
+                cluster_arrive_release()  # this CTA's last DSMEM access is done
             # ---------------- SwiGLU of the tiles this CTA completed
             if tid == 0:
                 while (lds_acquire(s_fin) & FIN_FLAG) == 0:
@@ -2960,25 +3006,28 @@ class LowBatchMoEKernel:
                             )
                             self._store_rows(32, acc, y, off, ncol, mask, n0, lane)
             griddep_launch()
-        cute.arch.sync_threads()
-        if tid == 0:
-            old = atom_add_acqrel_gpu(cnt + C_EXIT * 4, 1)
-            last = Uint32(0)
-            if old == nblk - 1:
-                last = Uint32(1)
-                gen = ldg_cg_i32(cnt + C_GEN * 4)
-                for s in cutlass.range_constexpr(N_RESET):
-                    stg_i32(cnt + s * 4, 0)
-                stg_i32(cnt + C_GEN * 4, gen + 1)
-            sts32(s_fin, last)
-        cute.arch.sync_threads()
-        if lds32(s_fin) == Uint32(1):
-            for i in cutlass.range(tid, n_rc, NTHR, unroll=1):
-                stg_i32(sync + _i64(S_READY + i) * 4, 0)
-            if cutlass.const_expr(self.edp):
-                for i in cutlass.range(tid, 3 * n_rc, NTHR, unroll=1):
-                    stg_i32(sync + _i64(S_GRP + i) * 4, 0)
+        if cutlass.const_expr(self.lb):
+            cluster_wait()
+        else:
+            cute.arch.sync_threads()
             if tid == 0:
-                stg_i32(sync + _i64(S_ALL) * 4, 0)
-        if cutlass.const_expr(self.cluster):
-            cluster_sync_all()
+                old = atom_add_acqrel_gpu(cnt + C_EXIT * 4, 1)
+                last = Uint32(0)
+                if old == nblk - 1:
+                    last = Uint32(1)
+                    gen = ldg_cg_i32(cnt + C_GEN * 4)
+                    for s in cutlass.range_constexpr(N_RESET):
+                        stg_i32(cnt + s * 4, 0)
+                    stg_i32(cnt + C_GEN * 4, gen + 1)
+                sts32(s_fin, last)
+            cute.arch.sync_threads()
+            if lds32(s_fin) == Uint32(1):
+                for i in cutlass.range(tid, n_rc, NTHR, unroll=1):
+                    stg_i32(sync + _i64(S_READY + i) * 4, 0)
+                if cutlass.const_expr(self.edp):
+                    for i in cutlass.range(tid, 3 * n_rc, NTHR, unroll=1):
+                        stg_i32(sync + _i64(S_GRP + i) * 4, 0)
+                if tid == 0:
+                    stg_i32(sync + _i64(S_ALL) * 4, 0)
+            if cutlass.const_expr(self.cluster):
+                cluster_sync_all()

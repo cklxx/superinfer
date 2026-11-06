@@ -58,6 +58,11 @@ DEEP_RING_MAX_ROWS = 8
 # instead of serializing every one (C7511 on the all-widths kernel).
 LEAN_CONSUMER = os.environ.get("SUPERINFER_MOE_LEAN_CONSUMER") == "1"
 LEAN_CONSUMER_MAX_ROWS = 8
+# Experiment switch (off unless SUPERINFER_MOE_LEAN_BARRIERS=1), cluster calls of
+# at most LEAN_CONSUMER_MAX_ROWS rows (the 9..16-row variant spills):
+# relaxed start cluster arrive, the exit counter on the producer warp (off the
+# consumers' tail) and the exit cluster arrive right after the last DSMEM use.
+LEAN_BARRIERS = os.environ.get("SUPERINFER_MOE_LEAN_BARRIERS") == "1"
 # The fused shared expert beats or ties the stock one on its side stream up to
 # here.
 SHARED_MAX_ROWS = 144
@@ -220,6 +225,8 @@ class LaunchConfig(NamedTuple):
     compact_stages: bool = False
     # LEAN_CONSUMER (dense calls of <= 8 rows).
     lean_consumer: bool = False
+    # LEAN_BARRIERS (cluster calls).
+    lean_barriers: bool = False
 
 
 def launch_config(
@@ -244,6 +251,7 @@ def launch_config(
         gemm1_stages=4 if deep else 3,
         compact_stages=deep,
         lean_consumer=LEAN_CONSUMER and dense and rows <= LEAN_CONSUMER_MAX_ROWS,
+        lean_barriers=LEAN_BARRIERS and cluster and rows <= LEAN_CONSUMER_MAX_ROWS,
     )
 
 
@@ -269,6 +277,7 @@ def _compiled(config: LaunchConfig):
         early_down_proj=config.early_down_proj,
         compact_stages=config.compact_stages,
         lean_consumer=config.lean_consumer,
+        lean_barriers=config.lean_barriers,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())
