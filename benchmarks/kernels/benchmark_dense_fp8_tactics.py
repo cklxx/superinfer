@@ -63,7 +63,7 @@ SHAPES = {
     "verify.shared_down": ("shared_down", 6, 5120, 576, "plain", 40),
     "verify.engram_wkv": ("engram_wkv", 6, 6400, 6144, "plain", 2),
     "draft.wqa_wkv": ("wqa_wkv", 5, 1792, 5120, "plain", 3),
-    "draft.wq_b": ("wq_b", 5, 8192, 1280, "plain", 3),
+    "draft.wq_b": ("wq_b", 5, 8192, 1280, "fold", 3),
     "draft.wo_a": ("wo_a", 5, 2048, 4096, "group", 3),
     "draft.wo_b": ("wo_b", 5, 5120, 2048, "plain", 3),
 }
