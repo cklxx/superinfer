@@ -25,6 +25,23 @@ Runs are rented nodes: run 10 = 2026-10-29, run 24 = 2026-11-01.
 
 ## Current state (MEASURED)
 
+Since 11-03 the base is vllm#64893's Hopper decode path plus our ported paths (amd #76, "B"). The old v0.32.0
+stack (A) is frozen; its rows follow the B table for reference.
+
+| Load (B base, 4×H200 SXM) | Result | Source |
+| --- | --- | --- |
+| Synthetic gate (agentx c1, synthetic AL 3.51), main | 623.1 tok/s p50 (avg 588.2, chunk gap 5.672 ms) | run 52 |
+| Synthetic gate, main + safe stack (fold, rowl, regrid, tg) | 625.0 tok/s p50; paired −0.15% p50, per-request ratio 1.0042 | run 52 (v4 tree) |
+| Real sampler, real160, c1, median ITL, main / safe stack | 5.325 / 5.12 ms (−3.8%), per-request decode ×1.033 | run 56 ABBA |
+
+Accuracy, safe stack (run 56): gsm8k 0.984, long context 0.9974, gsm8k T0.6 0.980, logprob vs stock PASS (max 0.622,
+bound 0.948); main in run 54: 0.984 / 0.9974 / 0.988. Step (run 56 nsys, safe stack, ~136K): median 5211 µs; verify
+graph 4287 µs (82%), draft and post-forward graphs 15.6%, idle 240 µs. Verify critical path: LowBatchMoE 1525 µs
+(34.8%), DenseFp8Gemm 649, SmallDecode 444, Lamport AR 350, IdxLogits 185, CombineInvRope 174, router 146.
+[Report](../reports/b-base-run56-2026-11-05.md).
+
+Old stack (A, frozen 11-03):
+
 | Load | tok/s per user, p50 | Source |
 | --- | --- | --- |
 | Synthetic gate (cc-traces, agentx conc1, synthetic AL 3.51), stock vLLM | 315.2 | run 10 baseline |
@@ -136,6 +153,15 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-02 | Index logits at 6 verify rows, next_n = 6 on 2-CTA clusters, 1×H200 harness (run 38; grades the row above) | #64 (default-off) | MEASURED GO: logits bitwise equal to the flattened path at all 16 points, top-512 equal, mutant caught. Step saving +114.8 µs/step at run 26 lengths (5 × 18.66 at 338K + 3 × 7.17 at 169K), MODEL band [+117, +154] missed low (DRAM 2.94 TB/s vs [3.0, 4.04]); real-trace p50 +30.0 µs/step; 4 + 2 calls +40.1. n6 slope 0.0531 vs flat 0.1088 µs per 1K keys. `reports/data/index-logits-next-n-2026-11-02/run38/` | not run e2e; defaults 464.2 real trace (run 29) | open (4×H200 e2e pairing next) |
 | 11-03 | Index logits next_n = 6, e2e on 4×H200 NVL (run 40; grades the row above) | #64 (default-off) | MEASURED synthetic gate p50 370.7 vs 368.9 defaults (1.0048, sequential); paired per request 1.0053, CI95 [1.0035, 1.0075] (111 pairs); ISL ≥ 100K 1.0073 [1.0037, 1.0110], < 100K 1.0006 [0.9959, 1.0054]. gsm8k 248/250 and long context 383/384, 0 flips. Live on all 4 ranks. Node without the fused mHC all-reduce. `reports/data/index-logits-next-n-2026-11-02/run40/` | synthetic 370.7 (run 40, NVL); defaults 368.9 same node | opt-in (default-on proposed) |
 | 11-03 | Index logits next_n = 6 default-on (`SUPERINFER_INDEX_LOGITS_NEXT_N6`, supersedes the opt-in row above) | #64 (a97f2ce3b) | On by default on SM90 when `superinfer` imports; `=0` turns it off. Header-pin mismatch, failed build and every ineligible shape keep the flattened call with a warning. The extension builds once per rank at builder init into `$VLLM_CACHE_ROOT/superinfer/` (MEASURED in the image: 44.5 s first build, 0.1 s cached). Evidence: run 38 bitwise exact, +114.8 µs/step at run 26 lengths; run 40 paired per request 1.0053 [1.0035, 1.0075], ISL ≥ 100K 1.0073, 0 accuracy flips. Confirmation: interleaved synthetic + real-trace pair on the next 4×H200 rental; a loss flips it back | synthetic 370.7 (run 40, NVL); defaults 368.9 same node | default |
+| 11-03 | Base switch: vllm#64893 Hopper decode path (B) with our serve flags | amd #75, #76 (2fd35d312) | MEASURED run 43: 598.8 tok/s p50 synthetic, chunk gap 5.80 ms, vs our stack 437.8 (run 41, unpaired, ×1.37). Run 44 accuracy PASS: gsm8k 0.992, long context 0.9948 (307K 0.990); IdxSelect2 boundary-bin overflow hazard confirmed (C3/C1 fail at 100K–1M), fixed in amd #76. Our overlapping hooks (n6, candidate top-k, MOE_GEMM dock, SHARE_MLA_PLAN) stand down inside B's ≤192-row decode steps. Rollback tag pre-b-base-2026-11-03 | synthetic 598.8 (run 43, PR head) | default (base) |
+| 11-04 | IdxSelect2 per-row loops (rowl) | amd #78 | MEASURED ncu, 1×H200 NVL, exact: 266.4 → 50.8 µs at 136K, 317.6 → 126.9 at 372K, 470.1 → 333.8 at 1M (1M limited by latency, 6 of 132 SMs). e2e: see the safe-stack row | see safe stack | default |
+| 11-04 | CombineInvRope regrid | amd #78 | MEASURED ncu NVL: 9.46 → 9.30 µs (MODEL ≤ −14 µs/step) | see safe stack | default |
+| 11-04 | LowBatchMoE without clusters (A0) | — | MEASURED ncu NVL: 60.6 vs 49.3 µs with clusters; spills and +18% instructions. MoE reads 90.5 MB at 36–40% of DRAM peak; stalls barrier 26%, long scoreboard 18% | not run e2e; main 623.1 (run 52) | closed |
+| 11-05 | Safe stack: wq_b fold, rowl, regrid, DSpark temperature graph | amd #78 (3aef587a4) | MEASURED run 52 synthetic 625.0 vs 623.1 (−0.15% p50, ≈ 0); run 54 TTFT20 chunk gap 5.163 vs 5.703 ms (−9.5%); run 56 ABBA real sampler ITL 5.12 vs 5.325 ms (−3.8%), all accuracy gates PASS. On by default on SM90 via `flag()` | synthetic 625.0 (run 52); real sampler ITL −3.8% (run 56) | default |
+| 11-05 | AR early release (arx, `SUPERINFER_B_AR_EARLY_RELEASE`) | amd #78 | MEASURED run 54: hangs in every arm that had it (first token, then a 300 s stall with all GPUs spinning); model: SM-residency deadlock from parked PDL dependents, unproven | not run e2e safely | opt-in (unsafe) |
+| 11-05 | MoE early route (every CTA routes all rows locally) | — | MEASURED 1×H200 NVL, real layer 10, real routes: 44.98 vs 43.99 µs (+2.24%, slower 5/5), bitwise | not run e2e; main 623.1 (run 52) | closed |
+| 11-06 | Router GEMM (LLBf16SplitK, 146 µs on the verify chain) | — | MODEL −80 to −120 µs/step from the run 56 critical path; harness for 1×H200 in progress | not run e2e; main 623.1 (run 52) | open |
+| 11-06 | DenseFp8Gemm (649 µs on the verify chain) | — | needs ncu at serving shapes; Johannesburg containers deny it (run 56), so 1×H200 VM next | not run e2e; main 623.1 (run 52) | open |
 
 ## Drafting (draft graph and its preparation)
 
@@ -151,6 +177,8 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-01 | TP-sharded Markov head with fused Gumbel-argmax | — | Markov loop 239.3 µs (73.9 idle, 5 memsets + 5 memcpys); MODEL bound ~200 µs per step, undemonstrated | not run e2e; defaults 430.0 (run 24) | open (local stage) |
 | 11-01 | TP-sharded Markov head, bitwise arm (cuBLAS shard GEMV) | — | Run 25 1×H200 slice: stock 173.8 vs sharded 55.7 µs per loop; saving +98.6 µs net of 19.5 µs exchange (MODEL), CI [98.4, 98.8]; meets record 2 [85, 233] but < 170; ≤ 164 µs even if all serving idle went. `superinfer/kernels/draft_markov/CLAIMS.md` | not run e2e; defaults 430.0 (run 24) | closed |
 | 11-01 | Whole step as one CUDA graph | — | outside both graphs only 22.3 µs per step (MEASURED, run 24 node trace), at most 0.3% | not run e2e; defaults 430.0 (run 24) | sized |
+| 11-06 | Outside-verify attribution, B base (run 56 nsys, steady decode) | — | MEASURED ~910 µs tail: post-forward graph 182, drafter graph 581, metadata graph 48, eager 35–40, rest launch gaps; host leads the GPU by 3–7 ms. Two LM heads per decode step (verify, draft), ~85 µs each; the third runs only in prefill/mixed steps. 240 µs idle: 62 between tail launches, 69 in the drafter graph (41 = an 8.3 µs cuBLAS memset hole before each of the 5 Markov bias GEMMs), 74.5 in the verify graph | main 623.1 (run 52) | reference |
+| 11-06 | Markov bias fused into the sampling kernel (`SUPERINFER_DSPARK_MARKOV_FUSED_BIAS`) | si-spec/markov-fused-bias 182f09d34 | MODEL −40 to −58 µs/step (break-even 2.2 TB/s); CPU interpreter bitwise PASS; GPU test not run. Gate: drafter graph 581 → 525–540 µs, else drop | not run e2e; main 623.1 (run 52) | open |
 
 ## Acceptance (AL)
 
@@ -164,6 +192,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-01 | Draft-prep graph's effect on AL | — | standard rejection with the graph off: AL 3.9042 vs 3.8621 / 3.8676 with it on (+0.042, about 1.1%; one run each, run 24). The arm disabled the whole post-forward graph, so this isn't isolated to prep; code audit found no stale-input mechanism; gates at defaults pass | real trace 457.7 / 454.2 (run 24 arms) | closed (below 0.078, unattributed) |
 | 11-01 | Real-load acceptance profile | — | conditional p = .858 / .822 / .785 / .780 / .769, AL 3.881, run 23 | real trace 458.7 (run 23) | reference |
 | 11-01 | Block verification (`rejection_sample_method=block`) | — | run 24, 862 paired: exact counter AL 3.9169 vs 3.9042 for standard with the same graph state (+0.0127, < 0.078 threshold; shipped repeat spread 0.0056); it turns off the draft-prep graph (+2.7% time per draft), net ratio 0.987 vs default | block arm tok/s not extracted; real trace defaults 457.7 / 454.2 (run 24) | closed |
+| 11-05 | Real-sampler acceptance by draft position, B base | — | MEASURED run 56 (real160, c1): main .731/.519/.350/.234/.163 and .708/.470/.314/.217/.152; safe stack .736/.511/.338/.250/.184 and .718/.504/.373/.281/.227; AL 2.86–3.10. Same-config legs drift 6–16% in tok/s with acceptance, so real-sampler tok/s is not a clean speed number | real sampler 381.7 main / 428.0 stack (run 56, drift) | reference |
 
 ## Measurement and process
 
@@ -175,3 +204,6 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-31 | Real agent-trace replay kit | amd #13 | the AL 3.88 load | defaults 431.0 (run 23) |
 | 10-31 | Optimization rules | amd #20 | three-part framework, verdicts, six CUDA principles | defaults 431.0 (run 23) |
 | 11-01 | Run 25 measurement limits | — | Vast containers cannot read GPU counters (ERR_NVGPUCTRPERM: RmProfilingAdminOnly=1, no CAP_SYS_ADMIN); a request with temperature ≠ 0 or 1 sets needs_logits_processing, so the DSpark post-forward graph falls back (warm probes at temperature 1.0); the MoE route probe targets the old model runner, not the one serving uses | not run e2e; defaults 430.0 (run 24) |
+| 11-04 | /proc environ is not the server's env | — | setproctitle overwrites /proc/PID/environ in vLLM workers; liveness checks read logs instead (`SPT_NOENV=1`). Run 51's NOT LIVE was a false negative | main 595.8 (run 51) |
+| 11-05 | Profiling protocol | amd #79 | machine check → unprofiled ABBA with clocks and per-position acceptance → light nsys → rank skew → ncu at serving shapes (`--clock-control none`) → gsm8k, real acceptance, logprob vs stock before merge | main 623.1 (run 52) |
+| 11-05 | Run 56 limits | amd #81 | ncu denied in runcrate Johannesburg containers (RmProfilingAdminOnly=1, even with SYS_ADMIN); runcrate 1× VMs (H200 NVL) allow it. P1's nsys capture opened after its request ended (empty trace); fixed in P1 r2. Rank skew taken from nsys (start −4.3, end −0.1 µs), not a stamped build | main 623.1 (run 52) |
