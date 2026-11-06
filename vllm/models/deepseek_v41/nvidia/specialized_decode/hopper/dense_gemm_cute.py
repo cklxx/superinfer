@@ -181,7 +181,7 @@ class DenseFp8Gemm:
             )
         else:
             self.kernel(*args).launch(
-                grid=[T, 1, 1],
+                grid=[T * self.sk if self.rm == 1 else T, 1, 1],
                 block=[self.nthreads, 1, 1],
                 stream=stream,
                 use_pdl=True,
