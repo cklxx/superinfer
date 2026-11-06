@@ -31,6 +31,7 @@ from typing import NamedTuple
 import torch
 from torch import nn
 
+from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.moe_output import UnfinalizedMoEOutput
 
 # Rows of the largest call: at 144 rows the kernel with its fused shared
@@ -63,6 +64,8 @@ LEAN_CONSUMER_MAX_ROWS = 8
 # relaxed start cluster arrive, the exit counter on the producer warp (off the
 # consumers' tail) and the exit cluster arrive right after the last DSMEM use.
 LEAN_BARRIERS = os.environ.get("SUPERINFER_MOE_LEAN_BARRIERS") == "1"
+
+logger = init_logger(__name__)
 # The fused shared expert beats or ties the stock one on its side stream up to
 # here.
 SHARED_MAX_ROWS = 144
@@ -316,6 +319,17 @@ class HopperLowBatchMoE:
         self._grid = (
             2 * torch.cuda.get_device_properties(self.device).multi_processor_count
         )
+        switches = {
+            "SUPERINFER_MOE_EARLY_DOWN_PROJ": EARLY_DOWN_PROJ,
+            "SUPERINFER_MOE_DEEP_RING": DEEP_RING,
+            "SUPERINFER_MOE_LEAN_CONSUMER": LEAN_CONSUMER,
+            "SUPERINFER_MOE_LEAN_BARRIERS": LEAN_BARRIERS,
+        }
+        if any(switches.values()):
+            logger.info_once(
+                "Low-batch MoE switches on: %s",
+                " ".join(k for k, v in switches.items() if v),
+            )
 
     @classmethod
     def of(cls, ffn: nn.Module) -> "HopperLowBatchMoE | None":
