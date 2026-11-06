@@ -476,6 +476,114 @@ def check(path, names):
     return bad
 
 
+CHAIN_SEAMS = ("wqa_wkv", "wq_b", "wo_a", "wo_b")
+
+
+def _side_kernel():
+    from vllm.triton_utils import tl, triton
+
+    @triton.jit
+    def side(buf_ptr, out_ptr, CHUNK: tl.constexpr):
+        """A stand-in for the attention kernel that overlaps ``wq_b`` on its
+        own stream: each program streams ``CHUNK`` floats."""
+        base = tl.program_id(0) * CHUNK
+        acc = tl.zeros([1024], dtype=tl.float32)
+        for i in range(0, CHUNK, 1024):
+            acc += tl.load(buf_ptr + base + i + tl.arange(0, 1024))
+        tl.store(out_ptr + tl.program_id(0), tl.sum(acc))
+
+    return side
+
+
+def chain_check(path, rows, side_ctas):
+    """Each pinned seam of the table at ``path`` (verify rows ``rows``) inside a
+    stand-in decode layer: ``wqa_wkv``, ``wq_b`` (its fold epilogue), ``wo_a``,
+    ``wo_b`` back to back with their pinned choices, weights cycling through
+    >= 240 MB per seam, and a side-stream kernel of ``side_ctas`` programs
+    overlapping ``wq_b`` as the attention does. Per seam: the layer with every
+    pin against the layer with that seam on ``DISPATCH``; the delta per call
+    next to the seam's isolated delta (carry = chain / isolated)."""
+    with open(path) as f:
+        pins = {
+            e["seam"]: dense.Cute(*e["cute"]) if "cute" in e else e["humming"]
+            for e in json.load(f)["entries"]
+            if e["rows"] == rows
+        }
+    tag = "verify" if rows == 6 else f"verify{rows}"
+    seams = [x for x in CHAIN_SEAMS if f"{tag}.{x}" in SHAPES]
+    shapes = {x: Shape(f"{tag}.{x}") for x in seams}
+    layers = min(len(sh.linears) for sh in shapes.values())
+    side = _side_kernel()
+    chunk = 64 * 1024
+    buf = torch.randn(max(side_ctas, 1) * chunk, device=DEV)
+    sink = torch.empty(max(side_ctas, 1), device=DEV)
+    stream = torch.cuda.Stream()
+
+    def layer_graph(choice):
+        calls = {}
+        for x, sh in shapes.items():
+            calls[x] = sh.calls(choice[x], sh.mode == "fold")
+        events = [(torch.cuda.Event(), torch.cuda.Event()) for _ in range(layers)]
+
+        def run():
+            for i in range(layers):
+                for x in seams:
+                    if x == "wq_b" and side_ctas:
+                        fork, join = events[i]
+                        fork.record()
+                        with torch.cuda.stream(stream):
+                            fork.wait()
+                            side[(side_ctas,)](buf, sink, CHUNK=chunk)
+                            join.record()
+                    calls[x][i % len(calls[x])]()
+                    if x == "wq_b" and side_ctas:
+                        events[i][1].wait()
+
+        run()
+        torch.accelerator.synchronize()
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            run()
+        g.replay()
+        torch.accelerator.synchronize()
+        return g
+
+    unpinned = {x: dense.choice(x, rows) or dense.HEURISTIC for x in seams}
+    pinned = {x: pins.get(x, unpinned[x]) for x in seams}
+    graphs = {"all-pinned": layer_graph(pinned), "unpinned": layer_graph(unpinned)}
+    moved = [x for x in seams if pinned[x] != unpinned[x]]
+    for x in moved:
+        graphs[f"no-{x}"] = layer_graph(dict(pinned, **{x: unpinned[x]}))
+    t = alternate(graphs, 1, 100, 7)  # us per layer (the graph holds `layers`)
+    t = {k: v / layers for k, v in t.items()}
+    print(
+        f"DT-CHAIN rows {rows} side {side_ctas}: {layers} layers; per layer "
+        f"all-pinned {t['all-pinned']:.3f} us, unpinned {t['unpinned']:.3f} us "
+        f"({t['all-pinned'] - t['unpinned']:+.3f})",
+        flush=True,
+    )
+    for x in moved:
+        sh = shapes[x]
+        fold = sh.mode == "fold"
+        iso = alternate(
+            {
+                "pin": graph(sh.calls(pinned[x], fold), 20),
+                "dispatch": graph(sh.calls(unpinned[x], fold), 20),
+            },
+            20,
+            50,
+            5,
+        )
+        d_iso = iso["pin"] - iso["dispatch"]
+        d_chain = t["all-pinned"] - t[f"no-{x}"]
+        carry = d_chain / d_iso if d_iso < 0 else float("nan")
+        print(
+            f"DT-CHAIN rows {rows} {x}: {label(pinned[x])}: chain {d_chain:+.3f} "
+            f"us/call, isolated {d_iso:+.3f} us/call, carry {100 * carry:.0f}%",
+            flush=True,
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="dense_fp8_pinned_tactics.json")
@@ -488,7 +596,15 @@ def main():
     ap.add_argument("--preflight", type=int, help="check this reduce mode, exit")
     ap.add_argument("--seeds", help="an earlier sweep log: refine its finalists first")
     ap.add_argument("--check", help="check this table's entries for --shapes, exit")
+    ap.add_argument("--chain-check", help="this table's pins in a stand-in layer, exit")
+    ap.add_argument("--chain-rows", type=int, nargs="+", default=[6])
+    ap.add_argument("--side-ctas", type=int, nargs="+", default=[0, 64])
     a = ap.parse_args()
+    if a.chain_check:
+        for rows in a.chain_rows:
+            for side in a.side_ctas:
+                chain_check(a.chain_check, rows, side)
+        raise SystemExit(0)
     if a.check:
         bad = check(a.check, a.shapes.split(","))
         with open(a.out, "w") as f:
