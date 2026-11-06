@@ -23,6 +23,7 @@ CUDA graphs (FULL, mirroring DFlash) cover the whole draft step: the parallel
 backbone forward AND the sequential Markov sampling.
 """
 
+import os
 from typing import Any
 
 import torch
@@ -38,6 +39,10 @@ from vllm.v1.worker.gpu.spec_decode.dflash.speculator import DFlashSpeculator
 from vllm.v1.worker.gpu.spec_decode.dspark.fused_sample import (
     DSparkFusedMarkovSampler,
 )
+from vllm.v1.worker.gpu.spec_decode.dspark.markov_bias_gemv import (
+    MAX_ROWS as GEMV_MAX_ROWS,
+)
+from vllm.v1.worker.gpu.spec_decode.dspark.markov_bias_gemv import markov_bias_gemv
 from vllm.v1.worker.gpu.spec_decode.dspark.sharded_markov import (
     DSparkShardedMarkovSampler,
     make_sharded_sampler,
@@ -93,6 +98,9 @@ class DSparkSpeculator(DFlashSpeculator):
         # Set in load_draft_model when the fused loop draws what the eager one
         # does.
         self._fused_sampler: DSparkFusedMarkovSampler | None = None
+        # SUPERINFER_DSPARK_MARKOV_GEMV: the Markov head the fused loop's bias
+        # GEMV multiplies by (no cuBLAS GEMM and memset node per position).
+        self._gemv_head: torch.Tensor | None = None
         # Set in load_draft_model when the model shares its Markov head for the
         # vocabulary-sharded chain.
         self._sharded_sampler: DSparkShardedMarkovSampler | None = None
@@ -172,6 +180,19 @@ class DSparkSpeculator(DFlashSpeculator):
                 self.draft_logits.dtype,
                 tp_group.cpu_group if tp_group.world_size > 1 else None,
                 self.max_num_reqs,
+            )
+        if (
+            self._fused_sampler is not None
+            and self._sharded_sampler is None
+            and get_head_weight is not None
+            and os.environ.get("SUPERINFER_DSPARK_MARKOV_GEMV") == "1"
+            and (head_weight := get_head_weight()) is not None
+            and head_weight.shape == (draft_vocab_size, self._fused_sampler.rank)
+            and head_weight.is_contiguous()
+        ):
+            self._gemv_head = head_weight
+            logger.info(
+                "SUPERINFER_DSPARK_MARKOV_GEMV: the Markov bias runs as a GEMV."
             )
         get_shard = getattr(model, "draft_logits_shard", None)
         if self._sharded_sampler is not None and get_shard is not None:
@@ -322,10 +343,13 @@ class DSparkSpeculator(DFlashSpeculator):
         markov_embed = sampler.embed_anchor(
             self.input_buffers.input_ids, self.num_query_per_req, num_reqs
         )
+        gemv = self._gemv_head is not None and num_reqs <= GEMV_MAX_ROWS
         for i in range(n_spec):
             sampler.sample_step(
                 base_logits,
-                self.model.markov_bias(markov_embed),
+                markov_bias_gemv(markov_embed, self._gemv_head)
+                if gemv
+                else self.model.markov_bias(markov_embed),
                 i,
                 idx_mapping,
                 sample_pos,

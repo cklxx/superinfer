@@ -1156,3 +1156,25 @@ def test_combine_regrid_is_bitwise_equal(slots, requests, rows):
         torch.accelerator.synchronize()
         outs.append(rot.view(torch.int16))
     assert torch.equal(outs[0], outs[1])
+
+
+@pytest.mark.parametrize("rows", [1, 5, 16])
+def test_markov_bias_gemv_matches_the_cublas_bias(rows):
+    """``SUPERINFER_DSPARK_MARKOV_GEMV``: the DSpark Markov bias GEMV against
+    the cuBLAS ``F.linear`` it replaces at V4.1's ``[129280, 256]`` head: as
+    close to the FP32 product, differing from cuBLAS in at most the last BF16
+    bits of a few elements (FP32 sums in another order)."""
+    from vllm.v1.worker.gpu.spec_decode.dspark.markov_bias_gemv import (
+        markov_bias_gemv,
+    )
+
+    g = torch.Generator(device=DEVICE).manual_seed(rows)
+    head = (torch.randn(129280, 256, generator=g, device=DEVICE) * 0.05).bfloat16()
+    embed = torch.randn(rows, 256, generator=g, device=DEVICE).bfloat16()
+    got = markov_bias_gemv(embed, head)
+    ref = torch.nn.functional.linear(embed, head)
+    exact = embed.float() @ head.float().t()
+    ulp = (got.view(torch.int16).int() - ref.view(torch.int16).int()).abs()
+    assert ulp.max().item() <= 2 and (ulp > 0).float().mean().item() < 1e-3
+    err = (got.float() - exact).abs().max().item()
+    assert err <= (ref.float() - exact).abs().max().item() * 1.01 + 1e-6
