@@ -8,12 +8,14 @@ FP32 (not TF32). Its CTAs use a small smem tile, so they share SMs with the
 attention chain instead of holding whole SMs.
 """
 
+from collections.abc import Callable
+
 import torch
 
 from vllm.triton_utils import tl, triton
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["M", "K", "k_per_split"])
 def _hc_prenorm_gemv_kernel(
     x_ptr,
     fn_ptr,
@@ -86,3 +88,17 @@ def hc_prenorm_gemv(
         num_warps=4,
         num_stages=2,
     )
+
+
+def warm_up_hc_prenorm_gemv(
+    fn: torch.Tensor, rows: list[int], splits: Callable[[int, int], int]
+) -> None:
+    """Compile and load the GEMV for ``fn`` at every row count outside a CUDA
+    graph capture."""
+    k = fn.shape[1]
+    for m in rows:
+        num_split = splits(k, m)
+        x = torch.zeros(m, k, dtype=torch.bfloat16, device=fn.device)
+        out = torch.empty(num_split, m, fn.shape[0], device=fn.device)
+        sqrsum = torch.empty(num_split, m, device=fn.device)
+        hc_prenorm_gemv(x, fn, out, sqrsum, num_split)

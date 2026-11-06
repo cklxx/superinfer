@@ -292,6 +292,23 @@ class HopperSpecializedDecode(SpecializedDecode):
                     "on %d layers.",
                     folded,
                 )
+            from ...ops import mhc
+
+            if mhc._SIDE_GEMV:
+                from vllm.model_executor.kernels.mhc.warmup import (
+                    compute_mhc_pre_num_splits,
+                )
+
+                from ...ops.mhc_gemv import warm_up_hc_prenorm_gemv
+
+                def side_splits(k: int, m: int) -> int:
+                    return mhc._SIDE_SPLITS or compute_mhc_pre_num_splits(k, m)
+
+                gemv_rows = sorted({m for _, at in executors for m in at})
+                first = self.plans[0].layer
+                for fn in (first.hc_attn_fn, first.hc_attn_fn_broadcast):
+                    if fn is not None:
+                        warm_up_hc_prenorm_gemv(fn, gemv_rows, side_splits)
             for linear, shape_rows in by_shape.values():
                 for m in sorted(shape_rows):
                     linear.warm_up(m)
