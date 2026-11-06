@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from vllm.forward_context import get_forward_context
+from vllm.logger import init_logger
 from vllm.superinfer_flags import flag
 
 from ...flashmla import DeepseekV4FlashMLAAttention
@@ -39,6 +40,8 @@ MAX_ROWS = 12
 _HEADS = 16
 _ROWS_PER_GROUP = 64 // _HEADS
 _SWA_WIDTH, _TOP_K = 128, 512
+logger = init_logger(__name__)
+
 # Opt-in: SmallDecode merges its own partials into the wo_a input (no
 # CombineInvRope launch) where its grid fits beside the side streams' CTAs.
 _FUSED_COMBINE = flag("SUPERINFER_ATTN_FUSED_COMBINE", default_on=False)
@@ -264,6 +267,20 @@ class SmallMlaDecode:
         shape = (self.query_len, per_request, self.groups)
         splits = mla_splits(compressed)
         fused = out is None and splits * self.groups <= self.fused_ctas
+        if out is None and self.fused_ctas:
+            if fused:
+                logger.info_once(
+                    "SUPERINFER_ATTN_FUSED_COMBINE live: SmallDecode merges its "
+                    "own partials (grids up to %d CTAs).",
+                    self.fused_ctas,
+                )
+            else:
+                logger.info_once(
+                    "SUPERINFER_ATTN_FUSED_COMBINE: a %d-CTA SmallDecode grid is "
+                    "above the %d-CTA budget; CombineInvRope runs.",
+                    splits * self.groups,
+                    self.fused_ctas,
+                )
         rotated = None
         z = ("i64", 0)
         rot: tuple = (z, 0, 0, z, z, z, z)
