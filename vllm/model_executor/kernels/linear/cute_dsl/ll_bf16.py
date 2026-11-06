@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -75,6 +76,51 @@ _SM90_TUNED_SPLITK_CONFIGS: dict[tuple[int, int], dict[int, tuple[int, int]]] = 
 }
 
 
+_ROUTER_LL_MAX_M = 16
+
+
+def _parse_router_ll_override(
+    spec: str,
+) -> dict[tuple[int, int] | None, tuple[str, int, int]]:
+    """Parse SUPERINFER_ROUTER_LL (SM90 only, M <= 16, default off).
+
+    Comma-separated entries ``[KxN=]dotprod[:bs]`` or ``[KxN=]splitk:sk:ns``;
+    an entry without ``KxN=`` applies to every shape.
+    """
+    overrides: dict[tuple[int, int] | None, tuple[str, int, int]] = {}
+    for entry in filter(None, (e.strip() for e in spec.split(","))):
+        shape, _, cfg = entry.rpartition("=")
+        key = tuple(int(d) for d in shape.split("x")) if shape else None
+        backend, *args = cfg.split(":")
+        if backend == "dotprod" and len(args) <= 1:
+            value = (backend, int(args[0]) if args else _DEFAULT_DOTPROD_BS, 0)
+        elif backend == "splitk" and len(args) == 2:
+            value = (backend, int(args[0]), int(args[1]))
+        else:
+            raise ValueError(f"bad SUPERINFER_ROUTER_LL entry: {entry!r}")
+        if key is not None and len(key) != 2:
+            raise ValueError(f"bad SUPERINFER_ROUTER_LL shape: {entry!r}")
+        overrides[key] = value
+    return overrides
+
+
+_ROUTER_LL_OVERRIDES = _parse_router_ll_override(
+    os.environ.get("SUPERINFER_ROUTER_LL", "")
+)
+if _ROUTER_LL_OVERRIDES:
+    logger.info("SUPERINFER_ROUTER_LL active: %s", _ROUTER_LL_OVERRIDES)
+
+
+def _router_ll_override(M: int, K: int, N: int) -> tuple[str, int, int] | None:
+    if not _ROUTER_LL_OVERRIDES or M > _ROUTER_LL_MAX_M:
+        return None
+    from vllm.platforms import current_platform
+
+    if not current_platform.is_device_capability(90):
+        return None
+    return _ROUTER_LL_OVERRIDES.get((K, N), _ROUTER_LL_OVERRIDES.get(None))
+
+
 def _arch_tuned_configs() -> tuple[
     dict[tuple[int, int], dict[int, int]],
     dict[tuple[int, int], dict[int, tuple[int, int]]],
@@ -115,6 +161,19 @@ class LLBf16Gemm:
     def dispatch(
         self, *, M: int, K: int, N: int, output_dtype: torch.dtype = torch.float32
     ) -> CompileKey:
+        override = _router_ll_override(M, K, N)
+        if override is not None:
+            backend, a, b = override
+            if backend == "dotprod":
+                return self.CompileKey(
+                    backend="dotprod", M=M, K=K, bs=a, output_dtype=output_dtype
+                )
+            return self.CompileKey(
+                backend="splitk",
+                split_k=a,
+                num_stages=b,
+                output_dtype=output_dtype,
+            )
         tuned_bs, tuned_splitk = _arch_tuned_configs()
         if M <= _DEFAULT_DOTPROD_MAX_M or K < 2048:
             bs = tuned_bs.get((K, N), {}).get(M, _DEFAULT_DOTPROD_BS)
