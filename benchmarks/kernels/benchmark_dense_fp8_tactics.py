@@ -250,7 +250,8 @@ def sweep(name, budget_s, top):
     base = sh.base()
     fold = sh.mode == "fold"
     base_out, base_rel, base_max = sh.error(base)
-    base_fold = sh.calls(base, True)[0]().float() if fold else None
+    heads = sh.n // dense.FOLD_HEAD  # fold_q leaves the heads past n / 512 unwritten
+    base_fold = sh.calls(base, True)[0]()[:, :heads].float() if fold else None
     base_g = graph(sh.calls(base, fold), 20)
     ok_cache = {}
 
@@ -265,7 +266,7 @@ def sweep(name, budget_s, top):
             same = torch.equal(out, base_out)
             ok = same or (rel <= base_rel * 1.05 + 1e-7 and mx <= base_max * 1.5)
             if ok and fold:  # the fold epilogue too: bitwise, or within two
-                f = sh.calls(c, True)[0]().float()  # outputs' error of each other
+                f = sh.calls(c, True)[0]()[:, :heads].float()  # outputs' error
                 fd = ((f - base_fold).norm() / base_fold.norm()).item()
                 same = same and torch.equal(f, base_fold)
                 ok = same or fd <= 2.1 * base_rel + 1e-7
