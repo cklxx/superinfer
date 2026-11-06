@@ -23,7 +23,6 @@ CUDA graphs (FULL, mirroring DFlash) cover the whole draft step: the parallel
 backbone forward AND the sequential Markov sampling.
 """
 
-import os
 from typing import Any
 
 import torch
@@ -33,6 +32,7 @@ from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed import get_tp_group
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag
 from vllm.v1.worker.gpu.sample.greedy_argmax import greedy_argmax
 from vllm.v1.worker.gpu.sample.gumbel import gumbel_sample
 from vllm.v1.worker.gpu.spec_decode.dflash.speculator import DFlashSpeculator
@@ -181,23 +181,37 @@ class DSparkSpeculator(DFlashSpeculator):
                 tp_group.cpu_group if tp_group.world_size > 1 else None,
                 self.max_num_reqs,
             )
-        if (
-            self._fused_sampler is not None
-            and self._sharded_sampler is None
-            and get_head_weight is not None
-            and os.environ.get("SUPERINFER_DSPARK_MARKOV_GEMV") == "1"
-            and (head_weight := get_head_weight()) is not None
-            and head_weight.shape == (draft_vocab_size, self._fused_sampler.rank)
-            and head_weight.is_contiguous()
-        ):
-            self._gemv_head = head_weight
-            logger.info(
-                "SUPERINFER_DSPARK_MARKOV_GEMV: the Markov bias runs as a GEMV."
-            )
+        if flag("SUPERINFER_DSPARK_MARKOV_GEMV", default_on=False):
+            self._gemv_head = self._markov_gemv_head(get_head_weight, draft_vocab_size)
         get_shard = getattr(model, "draft_logits_shard", None)
         if self._sharded_sampler is not None and get_shard is not None:
             self._draft_local_logits = self._sharded_sampler.accepts_shard(get_shard())
         return model
+
+    def _markov_gemv_head(self, get_head_weight, vocab: int) -> torch.Tensor | None:
+        """The ``[vocab, rank]`` Markov head the bias GEMV multiplies by, or
+        None, with a warning that says why. The head is replicated
+        (``disable_tp``), so every rank multiplies the whole of it, as
+        ``markov_bias`` does without a gather."""
+        head = get_head_weight() if get_head_weight is not None else None
+        fused = self._fused_sampler
+        if fused is None:
+            why = "the fused Markov loop is off"
+        elif self._sharded_sampler is not None:
+            why = "the vocabulary-sharded Markov chain is on"
+        elif head is None:
+            why = "the model's Markov bias is not a plain BF16 product"
+        elif head.shape[0] < vocab or head.shape[1] != fused.rank:
+            why = f"the Markov head is {tuple(head.shape)}, not [{vocab}, {fused.rank}]"
+        elif not head.is_contiguous():
+            why = "the Markov head is not contiguous"
+        else:
+            logger.info(
+                "SUPERINFER_DSPARK_MARKOV_GEMV: the Markov bias runs as a GEMV."
+            )
+            return head[:vocab]
+        logger.warning("SUPERINFER_DSPARK_MARKOV_GEMV is set but off: %s.", why)
+        return None
 
     def _sample_logits(
         self,
