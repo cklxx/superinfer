@@ -58,7 +58,11 @@ from ..attention.indexer import OVERLAP_MAX_ROWS, CandidateOverlap
 from ..attention.sparse_mla import SparseIndexTables, SparseMlaDecode
 from ..attention.step import AttentionStep, StepMla, StepTables
 from ..boundary.boundary import Boundaries, BoundaryState
-from ..engram.prefetch import ENGRAM_JOIN_BEFORE_MOE, EngramPrefetch
+from ..engram.prefetch import (
+    ENGRAM_JOIN_BEFORE_MOE,
+    ENGRAM_JOIN_BEFORE_MOE0,
+    EngramPrefetch,
+)
 from ..moe.routed_expert_gemm import build_routed_expert_gemms
 from ..moe.step import MoEStep
 from .metadata_graphs import RECORDABLE_BUILDERS
@@ -378,7 +382,9 @@ class SpecializedDecode:
                 state.pending = plan.attention.run(layer_input, quant, positions, step)
                 bound.join(step)
                 state, ffn_input, _, _ = bound.sublayer(layer, True, state, step)
-                if index == 1 and ENGRAM_JOIN_BEFORE_MOE:
+                if index == 0 and ENGRAM_JOIN_BEFORE_MOE0:
+                    self.engram.wait(chain=0)
+                elif index == 1 and ENGRAM_JOIN_BEFORE_MOE:
                     self.engram.wait()
                 state.pending = plan.moe.run(ffn_input, input_ids, step)
                 bound.join(step)

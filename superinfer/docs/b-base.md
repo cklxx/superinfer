@@ -93,6 +93,7 @@ These act inside the PR's specialized decode. On SM90, four are on unless the sw
 | `SUPERINFER_IDXSELECT_ROW_LOOPS` | IdxSelect2 loops over each row's own blocks, not `max_len` (`hopper/fused_indexer.py`) |
 | `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
 | `SUPERINFER_ENGRAM_JOIN_BEFORE_MOE` | opt-in: layer 1's MoE waits for the Engram prefetch chains (`engram/prefetch.py`, `runtime/decode.py`), so a rank's late Engram all-gather cannot hold SMs that LowBatchMoE needs resident on its peers |
+| `SUPERINFER_ENGRAM_JOIN_BEFORE_MOE0` | opt-in: layer 0's MoE waits for the first Engram prefetch chain (its all-gather races layer 0's MoE the same way) |
 | `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
 
 Run 56 (4xH200 SXM, unprofiled, real sampler, 60 real160 prompts at T 0.7 and c1, legs B A A B, A = main, B = the four default-on switches), MEASURED:

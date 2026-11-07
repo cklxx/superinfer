@@ -644,7 +644,7 @@ def test_fp32_index_key_store(ratio):
 # --------------------------------------------------------------- Engram
 
 
-@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("wait", ["none", "stream", "chain"])
 @pytest.mark.parametrize("masked", [False, True])
 def test_engram_wkv_prefetch_matches_inline(masked, wait):
     """The Engram WKV started on a side stream right after its (slow) host
@@ -689,8 +689,8 @@ def test_engram_wkv_prefetch_matches_inline(masked, wait):
         def run(hashes=hashes, hidden=hidden, mask=mask, num_tokens=num_tokens):
             engram.prepare_embeddings(hashes)
             prefetch.start(num_tokens)
-            if wait:
-                prefetch.wait()
+            if wait != "none":
+                prefetch.wait(chain=0 if wait == "chain" else None)
                 assert engram in prefetch._pending
             out = prefetch.forward(engram, hidden, hashes, mask)
             prefetch.join()

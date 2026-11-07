@@ -34,6 +34,8 @@ logger = init_logger(__name__)
 # Layer 1's MoE waits for the chains: LowBatchMoE needs all its CTAs resident,
 # and a rank whose all-gather CTAs get no SMs would stall it on every peer.
 ENGRAM_JOIN_BEFORE_MOE = flag("SUPERINFER_ENGRAM_JOIN_BEFORE_MOE", default_on=False)
+# Layer 0's MoE waits for the first chain, for the same reason.
+ENGRAM_JOIN_BEFORE_MOE0 = flag("SUPERINFER_ENGRAM_JOIN_BEFORE_MOE0", default_on=False)
 
 
 # WKV kernels that keep no workspace shared with GEMMs on other streams
@@ -100,6 +102,11 @@ class EngramPrefetch:
                     "SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits "
                     "for the Engram WKV chains."
                 )
+            if ENGRAM_JOIN_BEFORE_MOE0:
+                logger.info_once(
+                    "SUPERINFER_ENGRAM_JOIN_BEFORE_MOE0 live: layer 0's MoE waits "
+                    "for the first Engram WKV chain."
+                )
 
     def start(self, num_tokens: int) -> None:
         """Start every layer's WKV chain once its lookup is done."""
@@ -120,11 +127,17 @@ class EngramPrefetch:
             done.record(stream)
             self._pending.add(engram)
 
-    def wait(self) -> None:
-        """Make the current stream wait for the started chains, which stay
-        pending for their layers' ``forward``."""
-        if self._pending:
-            torch.cuda.current_stream().wait_stream(self.stream)
+    def wait(self, chain: int | None = None) -> None:
+        """Make the current stream wait for the started chains, or only for
+        chain ``chain`` (in layer order); they stay pending for their layers'
+        ``forward``."""
+        if chain is None:
+            if self._pending:
+                torch.cuda.current_stream().wait_stream(self.stream)
+            return
+        engrams = list(self._buffers)
+        if chain < len(engrams) and engrams[chain] in self._pending:
+            torch.cuda.current_stream().wait_event(self._buffers[engrams[chain]][1])
 
     def join(self) -> None:
         """Make the current stream wait for every chain no layer waited for."""
