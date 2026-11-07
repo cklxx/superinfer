@@ -1,0 +1,5 @@
+executor 1
+moe43 1
+moe_lean 1 (want >=1) of: Low-batch MoE switches on: SUPERINFER_MOE_LEAN_CONSUMER SUPERINFER_MOE_LEAN_BARRIERS
+dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+d1 0 (want 0) of: SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits for the Engram WKV chains.

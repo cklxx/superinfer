@@ -1,0 +1,8 @@
+vllm:spec_decode_num_drafts_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0"} 6302
+vllm:spec_decode_num_draft_tokens_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0"} 31510
+vllm:spec_decode_num_accepted_tokens_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0"} 13016
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0",position="0"} 4490
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0",position="2"} 2274
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0",position="4"} 1360
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0",position="1"} 3169
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="deepseek-ai/DeepSeek-V4.1-Flash",engine="0",position="3"} 1723

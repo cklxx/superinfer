@@ -1,0 +1,62 @@
+01:20:58 e2e start: cap 8000s, W=/workspace/e2ew, rehearse=0, pack d6124d7ba9d84dfd, tree d996175eee8960451e4d190b1c8ec32303bab044
+01:20:59 dense pins: /workspace/ks1-r5/pins/dense-pinned-v4.json (15 entries, sha256 c92c0f19ce8980a6)
+01:20:59 rewrites on in B: moe_lean dense_pinned (flags.tsv)
+01:21:43 setup: VM-SETUP PASS NVIDIA H200, 595.91.07 NVIDIA Nsight Systems version 2026.5.2.323-265239015215v0
+01:21:46 NODE-OK 4 x NVIDIA H200, driver 595.91.07, disk 1499 GB, RAM 2015 GB
+01:34:51 weights rc=0: 01:34:51 DL-OK 54 files 476 GB
+01:34:51 venv rc=0: B-OVERLAY PASS: 49 copied, 0 deleted, 3674 PR-tree files byte-equal in /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+01:34:51 client rc=0: CLIENT-OK agentx-harness 1.0.12
+01:34:55 tree main d996175eee8960451e4d190b1c8ec32303bab044: V4-OVERLAY PASS: 37 files into /workspace/e2ew/gemm-venv-b/lib/python3.12/site-packages
+01:35:16 prewarm: shards read in 21 s
+01:35:23 nsys probe: PASS (10 kernels, rc 0)
+01:35:23 nsys: /opt/nvidia/nsight-systems/2026.5.2/bin/nsys
+01:35:23 plan: drop tracesd (plan: 7015 s left)
+01:35:23 plan: rk6 rk5 sd sb rk7 (MODEL 6820 s of 7015 s left)
+01:35:23 rk6: serve (rewrites moe_lean dense_pinned, nsys 0)
+01:45:04 rk6: ready after 581 s
+01:45:04 rk6: live (executor 1 moe43 1 moe_lean 1 (want >=1) of: Low-batch MoE switches on: SUPERINFER_MOE_LEAN_CONSUMER SUPERINFER_MOE_LEAN_BARRIERS dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json d1 0 (want 0) of: SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits for the Engram WKV chains. )
+01:45:51 rk6: real160 x80 rc=0; Median ITL (ms):                         5.14      
+01:46:17 rk5: serve (rewrites moe_lean dense_pinned, nsys 0)
+01:51:17 rk5: ready after 300 s
+01:51:17 rk5: live (executor 1 moe43 1 moe_lean 1 (want >=1) of: Low-batch MoE switches on: SUPERINFER_MOE_LEAN_CONSUMER SUPERINFER_MOE_LEAN_BARRIERS dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json d1 0 (want 0) of: SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits for the Engram WKV chains. )
+01:52:11 rk5: real160 x80 rc=0; Median ITL (ms):                         4.96      
+01:52:37 sd: serve (rewrites moe_lean dense_pinned d1, nsys 0)
+01:57:38 sd: ready after 301 s
+01:57:38 sd: live (executor 1 moe43 1 synthetic_cfg 2 moe_lean 1 (want >=1) of: Low-batch MoE switches on: SUPERINFER_MOE_LEAN_CONSUMER SUPERINFER_MOE_LEAN_BARRIERS dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json d1 1 (want >=1) of: SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits for the Engram WKV chains. )
+01:57:38 sd: agentx 900s
+02:17:43 sd: agentx rc=0, AIPERF-EXPORT PASS: 140 request keys; manifest=/workspace/ks1-out/sd/x1/aiperf_exports.json
+02:18:05 sb: serve (rewrites moe_lean dense_pinned, nsys 0)
+02:22:46 sb: ready after 281 s
+02:22:46 sb: live (executor 1 moe43 1 synthetic_cfg 2 moe_lean 1 (want >=1) of: Low-batch MoE switches on: SUPERINFER_MOE_LEAN_CONSUMER SUPERINFER_MOE_LEAN_BARRIERS dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json d1 0 (want 0) of: SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits for the Engram WKV chains. )
+02:22:46 sb: agentx 900s
+02:38:22 sb: agentx rc=0, AIPERF-EXPORT PASS: 142 request keys; manifest=/workspace/ks1-out/sb/x1/aiperf_exports.json
+02:38:45 rk7: serve (rewrites moe_lean dense_pinned, nsys 0)
+02:43:26 rk7: ready after 281 s
+02:43:26 rk7: live (executor 1 moe43 1 moe_lean 1 (want >=1) of: Low-batch MoE switches on: SUPERINFER_MOE_LEAN_CONSUMER SUPERINFER_MOE_LEAN_BARRIERS dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json d1 0 (want 0) of: SUPERINFER_ENGRAM_JOIN_BEFORE_MOE live: layer 1's MoE waits for the Engram WKV chains. )
+02:44:15 rk7: real160 x80 rc=0; Median ITL (ms):                         5.32      
+E2E-ARM sb p50 642.6 avg 610.6 n 141 chunk-gap p50 5.380 ms AL 3.512 VALID
+E2E-TAIL sb chunk gaps n 41007 median 5.380 ms; +1.0..+2.5 ms over median 4828 (11.77%); > +2.5 ms 446 (1.09%) (first 2 gaps per request dropped)
+E2E-ARM sd p50 646.6 avg 610.7 n 139 chunk-gap p50 5.392 ms AL 3.511 VALID
+E2E-TAIL sd chunk gaps n 40513 median 5.392 ms; +1.0..+2.5 ms over median 4225 (10.43%); > +2.5 ms 456 (1.13%) (first 2 gaps per request dropped)
+E2E-RK rk5 K 5 AL 3.065 output tok/s 453.7 ITL p50 4.961 ms TPOT p50 1.904 ms TTFT p50 30.2 ms n 80 live yes (MEASURED, real sampler, standard rejection, real160 c1 T 0.7)
+E2E-RK-POS rk5 accept by position 1..5: 0.712 0.503 0.361 0.273 0.216 | given the previous: 0.712 0.706 0.718 0.758 0.789
+E2E-RK-PINS rk5 dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+E2E-RK rk6 K 6 AL 2.869 output tok/s 377.0 ITL p50 5.139 ms TPOT p50 1.914 ms TTFT p50 39.9 ms n 80 live yes (MEASURED, real sampler, standard rejection, real160 c1 T 0.7)
+E2E-RK-POS rk6 accept by position 1..6: 0.692 0.457 0.299 0.197 0.135 0.089 | given the previous: 0.692 0.661 0.655 0.658 0.686 0.656
+E2E-RK-PINS rk6 dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+E2E-RK rk7 K 7 AL 3.177 output tok/s 433.0 ITL p50 5.317 ms TPOT p50 2.062 ms TTFT p50 27.9 ms n 80 live yes (MEASURED, real sampler, standard rejection, real160 c1 T 0.7)
+E2E-RK-POS rk7 accept by position 1..7: 0.704 0.486 0.348 0.247 0.192 0.130 0.070 | given the previous: 0.704 0.690 0.716 0.708 0.780 0.676 0.540
+E2E-RK-PINS rk7 dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+E2E-ABBA NO DATA (no valid A/B pair)
+E2E-GSM8K NO DATA (no accb gsm8k)
+E2E-AL NO DATA (no accb real160)
+E2E-LOGPROB main reference: STORED run 56 main (abba-a1, pre-#78)
+E2E-LOGPROB noise vs stock: prompts 10, max |dlogprob| 0.6186, earliest divergence 0; gsm0:0/0.000 gsm1:27/0.178 gsm2:1/0.224 gsm3:1/0.034 gsm4:5/0.309 gsm5:10/0.285 key32k:4/0.013 key4k:32/0.619 real0:32/0.217 real80:1/0.217
+E2E-LOGPROB main [STORED run 56 main (abba-a1, pre-#78)] vs stock: prompts 10, max |dlogprob| 0.2904, earliest divergence 0; gsm0:0/0.000 gsm1:0/0.000 gsm2:1/0.201 gsm3:1/0.041 gsm4:2/0.014 gsm5:3/0.067 key32k:32/0.190 key4k:32/0.290 real0:32/0.074 real80:1/0.049
+E2E-LOGPROB accb vs stock: prompts 0, max |dlogprob| nan, earliest divergence -; 
+E2E-LOGPROB GATE logprob: NO DATA (main or stack missing)
+E2E-TRACE tracea NO DATA (not run)
+E2E-TRACE traceb NO DATA (not run)
+E2E-SKIPPED ARM tracesd SKIPPED (plan: 7015 s left)
+E2E-DONE
+02:44:38 done in 5020 s
