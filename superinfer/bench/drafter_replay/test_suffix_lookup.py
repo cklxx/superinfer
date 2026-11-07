@@ -27,10 +27,13 @@ def test_a_repeating_history_is_drafted_and_accepted():
     result = sl.replay(trace, k=3)
     assert result["steps"] == 2
     assert result["drafts"] == 2
-    assert result["accepted_tokens"] == 2  # both recorded tokens were drafted and matched
-    assert result["acceptance_length"] == 1.0
-    assert result["proposed_tokens"] == result["accepted_tokens"]
-    assert result["accept_rate"] == 1.0
+    # Step 0 drafts [7, 7, 7] and both recorded tokens match; step 1 drafts again and the one
+    # remaining token matches, so three tokens in total are accepted over two steps.
+    assert result["accepted_tokens"] == 3
+    assert result["acceptance_length"] == 1.5
+    assert result["proposed_tokens"] == 6
+    assert result["accept_rate"] == 0.5
+    assert result["per_position"] == [2, 1, 0]
 
 
 def test_a_wrong_proposer_scores_lower_than_the_lookup():
@@ -39,8 +42,8 @@ def test_a_wrong_proposer_scores_lower_than_the_lookup():
     assert good["accepted_tokens"] > 0
 
     class Reversed(sl.SuffixIndex):
-        def propose(self, k, max_suffix=16):  # noqa: D102
-            draft = super().propose(k, max_suffix)
+        def propose(self, k, *args, **kwargs):  # noqa: D102
+            draft = super().propose(k, *args, **kwargs)
             return list(reversed(draft))
 
     original = sl.SuffixIndex

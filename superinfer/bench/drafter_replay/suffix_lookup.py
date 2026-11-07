@@ -6,28 +6,29 @@ context (no training, no weights), what acceptance length would it earn on our r
 traces? It is the "no-training drafter" arm of the plan, and it is deliberately the simplest
 proposer that can be written down:
 
-* build an index from the token history that is visible at the step (prompt + everything
-  generated so far),
+* index the token history that is visible at the step (prompt + everything generated so far),
 * propose `k` tokens by the longest suffix match, backing off to shorter suffixes,
 * accept the longest prefix of the proposal that equals the model's own continuation.
 
 The replay is exact: the continuation is the recorded output, so acceptance is not a model of
 acceptance, it is the count of tokens that would have matched.
 
-Numbers this prints are MEASURED on the trace file it is given, and nothing else.
+The index is incremental (one dictionary per suffix length, updated on append), because the
+naive version rescans the whole history at every step and turns a 1k-token trace into a minute
+of Python.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# A suffix lookup proposes from history, so the shortest suffix it may match is 1 token; longer
-# suffixes are more reliable. The table below caps how much of the tail is searched, which is the
-# only knob that changes cost and acceptance.
 MIN_SUFFIX = 1
+DEFAULT_MAX_SUFFIX = 16
+KEEP_CONTINUATIONS = 4  # the most recent few; the drafter only ever takes the first
 
 
 @dataclass
@@ -35,61 +36,49 @@ class SuffixIndex:
     """Maps every suffix that ends at the last token to the tokens that followed it."""
 
     history: list[int] = field(default_factory=list)
+    max_suffix: int = DEFAULT_MAX_SUFFIX
+    _index: dict[tuple[int, ...], list[int]] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        seed = list(self.history)
+        self.history = []
+        self._index = defaultdict(list)
+        for token in seed:
+            self.append(token)
 
     def append(self, token: int) -> None:
+        for length in range(1, min(self.max_suffix, len(self.history)) + 1):
+            key = tuple(self.history[-length:])
+            following = self._index[key]
+            following.insert(0, token)  # most recent occurrence first
+            del following[KEEP_CONTINUATIONS:]
         self.history.append(token)
 
-    def propose(self, k: int, max_suffix: int = 16) -> list[int]:
+    def propose(self, k: int) -> list[int]:
         """Draft `k` tokens by longest-suffix match with backoff.
 
-        The lookup walks suffixes of the history tail from long to short and takes the first one
-        that has a recorded continuation, then extends greedily while the continuation agrees with
-        itself. Nothing here consults the future, so the proposal is legal at serving time.
+        Nothing here consults the future, so the proposal is legal at serving time.
         """
-        if k <= 0 or len(self.history) < MIN_SUFFIX + 1:
+        if k <= 0 or len(self.history) < MIN_SUFFIX:
             return []
-        length = min(max_suffix, len(self.history) - 1)
-        while length >= MIN_SUFFIX:
-            needle = self.history[-length:]
-            follow = self._continuations(needle)
-            if follow:
-                draft = self._extend(needle, follow, k, max_suffix)
-                if draft:
-                    return draft
-            length -= 1
-        return []
-
-    def _continuations(self, needle: list[int]) -> list[int]:
-        """Tokens that followed `needle` anywhere in history, most recent occurrence first."""
-        n = len(needle)
-        out = []
-        for start in range(len(self.history) - n - 1, -1, -1):
-            if self.history[start : start + n] == needle:
-                out.append(self.history[start + n])
-                if len(out) >= 4:
-                    break
-        return out
-
-    def _extend(self, needle: list[int], follow: list[int], k: int, max_suffix: int) -> list[int]:
-        """Extend the match token by token, re-matching on the grown suffix each time."""
         draft: list[int] = []
+        context = list(self.history)
         for _ in range(k):
-            context = needle + draft
-            if len(context) + 1 > len(self.history):
+            token = self._next_token(context)
+            if token is None:
                 break
-            length = min(max_suffix, len(context))
-            drafted = None
-            while length >= MIN_SUFFIX:
-                tail = context[-length:]
-                options = self._continuations(tail)
-                if options:
-                    drafted = options[0]
-                    break
-                length -= 1
-            if drafted is None:
-                break
-            draft.append(drafted)
+            draft.append(token)
+            context.append(token)
         return draft
+
+    def _next_token(self, context: list[int]) -> int | None:
+        length = min(self.max_suffix, len(context))
+        while length >= MIN_SUFFIX:
+            following = self._index.get(tuple(context[-length:]))
+            if following:
+                return following[0]
+            length -= 1
+        return None
 
 
 def acceptance(draft: list[int], truth: list[int]) -> int:
@@ -102,7 +91,7 @@ def acceptance(draft: list[int], truth: list[int]) -> int:
     return n
 
 
-def replay(trace: list[dict], k: int, max_suffix: int = 16) -> dict:
+def replay(trace: list[dict], k: int, max_suffix: int = DEFAULT_MAX_SUFFIX) -> dict:
     """Replay every recorded generation step and count what the lookup would have accepted."""
     steps = 0
     accepted = 0
@@ -110,15 +99,14 @@ def replay(trace: list[dict], k: int, max_suffix: int = 16) -> dict:
     positions = [0] * k
     drafts_made = 0
     for record in trace:
-        context = list(record["prompt_ids"])
+        index = SuffixIndex(history=list(record["prompt_ids"]), max_suffix=max_suffix)
         output = list(record["output_ids"])
-        index = SuffixIndex(history=list(context))
-        for i, truth in enumerate(output):
-            draft = index.propose(k, max_suffix)
+        for position_in_output, truth in enumerate(output):
+            draft = index.propose(k)
             if draft:
                 drafts_made += 1
                 proposed += len(draft)
-                got = acceptance(draft, output[i:])
+                got = acceptance(draft, output[position_in_output:])
                 accepted += got
                 for position in range(got):
                     positions[position] += 1
@@ -146,6 +134,8 @@ def load_trace(path: Path) -> list[dict]:
         for key in ("prompt_ids", "output_ids"):
             if key not in record or not isinstance(record[key], list):
                 raise ValueError(f"{path}:{number}: missing {key}")
+        if not record["output_ids"]:
+            raise ValueError(f"{path}:{number}: empty output_ids")
         records.append(record)
     if not records:
         raise ValueError(f"{path}: no records")
@@ -170,7 +160,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path, help='JSONL of {"prompt_ids", "output_ids"}')
     parser.add_argument("--k", type=int, default=5, help="draft length to propose")
-    parser.add_argument("--max-suffix", type=int, default=16)
+    parser.add_argument("--max-suffix", type=int, default=DEFAULT_MAX_SUFFIX)
     parser.add_argument("--json", action="store_true", help="print the raw result as JSON")
     args = parser.parse_args()
     result = replay(load_trace(args.trace), args.k, args.max_suffix)
