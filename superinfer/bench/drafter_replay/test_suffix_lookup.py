@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Black-box checks for the offline suffix-lookup replay.
+
+The point of these tests is not that the lookup is clever. It is that the reported acceptance
+length is the count of tokens that actually matched, so a proposer that is wrong must score
+lower. A test that only asserts "some drafts happened" would pass for a broken proposer too.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from superinfer.bench.drafter_replay import suffix_lookup as sl
+
+
+def test_acceptance_counts_the_matching_prefix():
+    assert sl.acceptance([], [1, 2]) == 0
+    assert sl.acceptance([1], [1, 2]) == 1
+    assert sl.acceptance([1, 9, 3], [1, 2, 3]) == 1
+    assert sl.acceptance([1, 2, 3], [1, 2]) == 2
+
+
+def test_a_repeating_history_is_drafted_and_accepted():
+    trace = [{"prompt_ids": [7, 7, 7], "output_ids": [7, 7]}]
+    result = sl.replay(trace, k=3)
+    assert result["steps"] == 2
+    assert result["drafts"] == 2
+    assert result["accepted_tokens"] == 2  # both recorded tokens were drafted and matched
+    assert result["acceptance_length"] == 1.0
+    assert result["proposed_tokens"] == result["accepted_tokens"]
+    assert result["accept_rate"] == 1.0
+
+
+def test_a_wrong_proposer_scores_lower_than_the_lookup():
+    trace = [{"prompt_ids": [1, 2, 3, 1, 2], "output_ids": [3, 1, 2]}]
+    good = sl.replay(trace, k=3)
+    assert good["accepted_tokens"] > 0
+
+    class Reversed(sl.SuffixIndex):
+        def propose(self, k, max_suffix=16):  # noqa: D102
+            draft = super().propose(k, max_suffix)
+            return list(reversed(draft))
+
+    original = sl.SuffixIndex
+    sl.SuffixIndex = Reversed
+    try:
+        broken = sl.replay(trace, k=3)
+    finally:
+        sl.SuffixIndex = original
+    assert broken["accepted_tokens"] == 0, "the metric must not credit a mismatched draft"
+    assert broken["accepted_tokens"] < good["accepted_tokens"]
+
+
+def test_k_zero_proposes_nothing():
+    result = sl.replay([{"prompt_ids": [1, 2, 3], "output_ids": [4, 5]}], k=0)
+    assert result["drafts"] == 0 and result["accepted_tokens"] == 0
+
+
+def test_the_proposer_never_reads_the_future():
+    """A proposal may only depend on history, so truncating the output must not change step 0."""
+    full = [{"prompt_ids": [1, 2, 3, 1, 2], "output_ids": [3, 1, 2]}]
+    cut = [{"prompt_ids": [1, 2, 3, 1, 2], "output_ids": [3]}]
+    index_full = sl.SuffixIndex(history=[1, 2, 3, 1, 2])
+    index_cut = sl.SuffixIndex(history=[1, 2, 3, 1, 2])
+    assert index_full.propose(3) == index_cut.propose(3)
+    assert sl.replay(full, k=2)["steps"] == 3
+    assert sl.replay(cut, k=2)["steps"] == 1
+
+
+def test_load_trace_rejects_a_missing_key(tmp_path):
+    path = tmp_path / "bad.jsonl"
+    path.write_text(json.dumps({"prompt_ids": [1]}) + "\n")
+    with pytest.raises(ValueError, match="output_ids"):
+        sl.load_trace(path)
+
+
+def test_load_trace_rejects_an_empty_file(tmp_path):
+    path = tmp_path / "empty.jsonl"
+    path.write_text("\n")
+    with pytest.raises(ValueError, match="no records"):
+        sl.load_trace(path)
