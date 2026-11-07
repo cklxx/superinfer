@@ -80,7 +80,7 @@ def main():
     a = p.parse_args()
     dev = torch.device("cuda")
     g = torch.Generator(device=dev).manual_seed(0)
-    rows, shard = a.rows, V // a.tp
+    rows, shard = a.rows, -(-V // a.tp)  # rank 0's shard: the largest under a ceil split
     w1 = (torch.randn(V, ms.R, generator=g, device=dev) * 0.5).bfloat16()
     w2 = (torch.randn(V, ms.R, generator=g, device=dev) * 0.08).bfloat16()
     w2s = w2[:shard].clone()

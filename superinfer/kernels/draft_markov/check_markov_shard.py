@@ -13,9 +13,11 @@ feed their own sampled token to the next position. Per case it compares the
 tokens and the cache bitwise, and counts bias elements whose bf16 bits differ
 from cuBLAS (a different fp32 summation order can move a bf16 rounding).
 
-Cases: temperatures 0 / 0.7 / 1.0 and a mix, 1 and 4 requests, and forced
-cross-shard ties at temperature 0. ``--mutant`` keys each shard's noise by
-its local id (no vocabulary offset); the check must then fail. Exit 0 on
+Cases: temperatures 0 / 0.7 / 1.0 and a mix, 1 and 4 requests, forced
+cross-shard ties at temperature 0, and a forced winner at the last vocabulary
+id (``tail``), which a ``V // tp`` split drops when tp does not divide V.
+Shards use a ceil split, so any tp is covered. ``--mutant`` keys each shard's
+noise by its local id (no vocabulary offset); the check must then fail. Exit 0 on
 MARKOV-SHARD PASS, 1 on FAIL.
 """
 
@@ -47,11 +49,18 @@ def stock(base, w1, w2, prev, idx_map, temp, seeds, pos, cache):
     return torch.stack(tokens, 1)
 
 
+def shard_bounds(tp):
+    """Ceil split: contiguous, increasing, covering [0, V) even when tp does not
+    divide V (a floor split would drop the top V % tp ids)."""
+    size = -(-V // tp)
+    return [(min(r * size, V), min(r * size + size, V)) for r in range(tp)]
+
+
 def sharded(base, w1, w2, prev, idx_map, temp, seeds, pos, cache, tp, mutant, cublas):
     """Each rank's shard_position writes its slot of one exchange buffer, which
     is what the sum all-reduce of zero-padded per-rank buffers produces."""
-    rows, shard = prev.shape[0], V // tp
-    scratch = [ShardScratch(rows, shard, tp, base.device) for _ in range(tp)]
+    rows, bounds = prev.shape[0], shard_bounds(tp)
+    scratch = [ShardScratch(rows, hi - lo, tp, base.device) for lo, hi in bounds]
     exchange = scratch[0].exchange
     for s in scratch[1:]:
         s.exchange = exchange
@@ -60,14 +69,13 @@ def sharded(base, w1, w2, prev, idx_map, temp, seeds, pos, cache, tp, mutant, cu
     emb = F.embedding(prev, w1) if cublas else None
     for i in range(STEPS):
         col = torch.tensor(i, dtype=torch.int32, device=base.device)
-        for r in range(tp):
-            lo = r * shard
+        for r, (lo, hi) in enumerate(bounds):
             shard_position(
                 scratch[r],
                 r,
-                base[:, i, lo : lo + shard].contiguous(),
+                base[:, i, lo:hi].contiguous(),
                 w1,
-                w2[lo : lo + shard],
+                w2[lo:hi],
                 prev,
                 idx_map,
                 temp,
@@ -76,7 +84,7 @@ def sharded(base, w1, w2, prev, idx_map, temp, seeds, pos, cache, tp, mutant, cu
                 cache,
                 col,
                 lo,
-                bias=F.linear(emb, w2[lo : lo + shard]) if cublas else None,
+                bias=F.linear(emb, w2[lo:hi]) if cublas else None,
                 key_start=0 if mutant else None,
             )
         global_pick(exchange, prev, tokens[:, i], w1 if cublas else None, emb)
@@ -112,16 +120,20 @@ def main():
             cases.append((reqs, temps, False))
     cases.append((1, [0.0], True))
     cases.append((4, [0.0], True))
+    cases.append((1, [0.0], "tail"))
+    cases.append((4, [0.0], "tail"))
     for reqs, temps, ties in cases:
         for trial in range(a.trials):
             max_reqs = 8
             base = (torch.randn(reqs, STEPS, V, generator=g, device=dev) * 3).bfloat16()
-            if ties:
+            if ties == "tail":
+                # the winner is the last id, which a floor split never covers
+                base[:, :, V - 1] = 60.0
+            elif ties:
                 # equal maxima straddling every shard boundary, lowest id must win
-                shard = V // a.tp
-                for r in range(1, a.tp):
-                    base[:, :, r * shard - 1] = 60.0
-                    base[:, :, r * shard] = 60.0
+                for lo, _ in shard_bounds(a.tp)[1:]:
+                    base[:, :, lo - 1] = 60.0
+                    base[:, :, lo] = 60.0
             idx_map = torch.randperm(max_reqs, device=dev)[:reqs]
             temp = torch.zeros(max_reqs, device=dev)
             temp[idx_map] = torch.tensor(
