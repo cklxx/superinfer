@@ -14,9 +14,14 @@ host-mapped buffers, so a moved buffer captures a new graph instead of
 replaying a stale one. The first step of a key runs eagerly (it compiles the
 kernels), the second captures, later ones replay. Outputs the run allocates
 live in the graphs' private pool and are rewritten in place by each replay.
+
+SUPERINFER_DECODE_PREP_GRAPH_CHECK=N: the first N replays also run the eager
+sequence and compare every output and watched buffer with the replay's,
+bitwise (a host sync per checked step; validation only).
 """
 
-from collections.abc import Callable, Hashable
+import os
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from typing import Any
 
 import torch
@@ -27,6 +32,17 @@ from vllm.platforms import current_platform
 logger = init_logger(__name__)
 
 
+def _tensors(x: Any) -> Iterator[torch.Tensor]:
+    if isinstance(x, torch.Tensor):
+        yield x
+    elif isinstance(x, (tuple, list)):
+        for v in x:
+            yield from _tensors(v)
+    elif isinstance(x, dict):
+        for v in x.values():
+            yield from _tensors(v)
+
+
 class DecodePrepGraphs:
     MAX_GRAPHS = 64
 
@@ -34,10 +50,17 @@ class DecodePrepGraphs:
         self.graphs: dict[Hashable, tuple[torch.cuda.CUDAGraph, Any]] = {}
         self.warmed_up: set[Hashable] = set()
         self.pool: Any = None
+        self.checks_left = int(
+            os.environ.get("SUPERINFER_DECODE_PREP_GRAPH_CHECK", "0")
+        )
+        self.checked = self.mismatched = 0
 
-    def run(self, key: Hashable, fn: Callable[[], Any]) -> Any:
+    def run(
+        self, key: Hashable, fn: Callable[[], Any], watch: Iterable[torch.Tensor] = ()
+    ) -> Any:
         """Run ``fn`` eagerly (first step of a key, or past the graph limit),
-        capture it (second step), or replay its graph."""
+        capture it (second step), or replay its graph. ``watch``: buffers ``fn``
+        writes besides its outputs, compared by the check."""
         entry = self.graphs.get(key)
         if entry is None:
             if key not in self.warmed_up:
@@ -65,4 +88,26 @@ class DecodePrepGraphs:
             )
         graph, outputs = entry
         graph.replay()
+        if self.checks_left > 0:
+            self.checks_left -= 1
+            self._check(fn, outputs, list(watch))
         return outputs
+
+    def _check(self, fn: Callable[[], Any], outputs: Any, watch: list) -> None:
+        replayed = [t.clone() for t in [*_tensors(outputs), *watch]]
+        eager = [*_tensors(fn()), *watch]
+        bad = [
+            i
+            for i, (a, b) in enumerate(zip(replayed, eager))
+            if a.shape != b.shape or not torch.equal(a, b)
+        ]
+        self.checked += 1
+        self.mismatched += bool(bad) or len(replayed) != len(eager)
+        if bad or self.checks_left == 0:
+            logger.info(
+                "SUPERINFER_DECODE_PREP_GRAPH check: %d of %d replays bitwise vs eager"
+                "%s",
+                self.checked - self.mismatched,
+                self.checked,
+                f"; mismatched tensors {bad} of {len(replayed)}" if bad else "",
+            )

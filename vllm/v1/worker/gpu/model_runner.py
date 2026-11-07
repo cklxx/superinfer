@@ -1603,6 +1603,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                             num_tokens_after_padding,
                         ),
                     ),
+                    watch=(
+                        self.input_buffers.input_ids[:num_tokens_after_padding],
+                        positions,
+                        seq_lens,
+                    ),
                 )
             )
             # The replay skips gather_block_tables' host bookkeeping.
