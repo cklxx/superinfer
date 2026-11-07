@@ -112,6 +112,7 @@ def replay(trace: list[dict], k: int, max_suffix: int = DEFAULT_MAX_SUFFIX) -> d
                     positions[position] += 1
             steps += 1
             index.append(truth)
+    verify_steps = served_verify_steps(trace, k, max_suffix)
     return {
         "steps": steps,
         "drafts": drafts_made,
@@ -120,8 +121,31 @@ def replay(trace: list[dict], k: int, max_suffix: int = DEFAULT_MAX_SUFFIX) -> d
         "acceptance_length": (accepted / steps) if steps else 0.0,
         "accept_rate": (accepted / proposed) if proposed else 0.0,
         "per_position": positions,
+        "verify_steps": verify_steps,
+        "served_acceptance_length": (steps / verify_steps) if verify_steps else 0.0,
         "k": k,
     }
+
+
+def served_verify_steps(trace: list[dict], k: int, max_suffix: int) -> int:
+    """Verify steps a served loop would take: each emits the accepted drafts plus one token.
+
+    `acceptance_length` above drafts at every output position, so one long match is credited at
+    each position it spans. The served AL (tokens / verify steps, bonus token included) is what
+    the spec-decode counters report and what DSpark's AL is quoted in.
+    """
+    verify_steps = 0
+    for record in trace:
+        index = SuffixIndex(history=list(record["prompt_ids"]), max_suffix=max_suffix)
+        output = record["output_ids"]
+        i = 0
+        while i < len(output):
+            advance = min(acceptance(index.propose(k), output[i:]) + 1, len(output) - i)
+            for token in output[i : i + advance]:
+                index.append(token)
+            i += advance
+            verify_steps += 1
+    return verify_steps
 
 
 def load_trace(path: Path) -> list[dict]:
@@ -145,11 +169,13 @@ def load_trace(path: Path) -> list[dict]:
 def verdict_line(result: dict) -> str:
     return (
         "DRAFTER-REPLAY: k={k} steps={steps} drafts={drafts} acceptance_length={al:.3f} "
-        "accept_rate={ar:.3f} per_position={pp}".format(
+        "verify_steps={vs} served_al={sal:.3f} accept_rate={ar:.3f} per_position={pp}".format(
             k=result["k"],
             steps=result["steps"],
             drafts=result["drafts"],
             al=result["acceptance_length"],
+            vs=result["verify_steps"],
+            sal=result["served_acceptance_length"],
             ar=result["accept_rate"],
             pp=result["per_position"],
         )

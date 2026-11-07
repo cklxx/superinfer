@@ -34,6 +34,19 @@ def test_a_repeating_history_is_drafted_and_accepted():
     assert result["proposed_tokens"] == 6
     assert result["accept_rate"] == 0.5
     assert result["per_position"] == [2, 1, 0]
+    # Served, the first verify step accepts both tokens and the record is done.
+    assert result["verify_steps"] == 1
+    assert result["served_acceptance_length"] == 2.0
+
+
+def test_served_al_counts_a_long_match_once():
+    """Drafting at every position credits one run at each position it spans; a served loop
+    accepts the run in one verify step and moves past it."""
+    trace = [{"prompt_ids": [1, 2, 3, 4, 5, 1], "output_ids": [2, 3, 4, 5]}]
+    result = sl.replay(trace, k=4)
+    assert result["accepted_tokens"] == 4 + 3 + 2 + 1
+    assert result["verify_steps"] == 1
+    assert result["served_acceptance_length"] == 4.0
 
 
 def test_a_wrong_proposer_scores_lower_than_the_lookup():
@@ -54,6 +67,8 @@ def test_a_wrong_proposer_scores_lower_than_the_lookup():
         sl.SuffixIndex = original
     assert broken["accepted_tokens"] == 0, "the metric must not credit a mismatched draft"
     assert broken["accepted_tokens"] < good["accepted_tokens"]
+    assert broken["served_acceptance_length"] == 1.0, "a wrong draft still emits one token"
+    assert good["served_acceptance_length"] > 1.0
 
 
 def test_k_zero_proposes_nothing():
