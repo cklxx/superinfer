@@ -65,6 +65,7 @@ from vllm.multimodal.encoder_budget import (
 )
 from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
+from vllm.superinfer_flags import flag
 from vllm.tasks import SupportedTask
 from vllm.utils.gc_utils import freeze_gc_for_cudagraph_capture
 from vllm.utils.mem_utils import DeviceMemoryProfiler, format_gib
@@ -114,6 +115,7 @@ from vllm.v1.worker.gpu.cudagraph_utils import (
 from vllm.v1.worker.gpu.cudagraph_utils import (
     profile_cudagraph_memory as _profile_cudagraph_memory,
 )
+from vllm.v1.worker.gpu.decode_prep_graph import DecodePrepGraphs
 from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.ec_connector import get_ec_connector
 from vllm.v1.worker.gpu.eplb_utils import EPLBController, step_eplb_after
@@ -331,6 +333,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             max_num_tokens=self.max_num_tokens,
             device=self.device,
         )
+        self.decode_prep_graphs = (
+            DecodePrepGraphs()
+            if flag("SUPERINFER_DECODE_PREP_GRAPH", default_on=False)
+            else None
+        )
+        # (idx_mapping, (block_tables, slot_mappings)) of the step whose
+        # prepare_inputs replayed them; prepare_attn returns them.
+        self._prepared_attn_tables: tuple[torch.Tensor, Any] | None = None
         self.fast_prefill: FastPrefillHelper | None = None
         if self.use_pp:
             self.pp_handler = PPHandler(
@@ -1507,49 +1517,97 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 num_admitted_draft_tokens,
             ) = adaptive_verification.reallocate_drafts(req_ids, idx_mapping)
             total_num_logits = num_reqs * num_bonus_tokens + total_num_draft_tokens
-        if num_draft_tokens_per_req is not None:
-            expanded_idx_mapping, expanded_local_pos = expand_idx_mapping(
-                idx_mapping, total_num_logits, cu_num_logits, self.decode_query_len
-            )
         query_start_loc_np = query_start_loc_np[: num_reqs_padded + 1]
         query_start_loc = query_start_loc[: num_reqs_padded + 1]
-
-        # Get prefill tokens if any.
-        if batch_req_state.has_prefill:
-            prepare_prefill_inputs(
-                self.input_buffers.input_ids,
-                self.req_states.next_prefill_tokens,
-                idx_mapping,
-                query_start_loc,
-                self.req_states.all_token_ids.gpu,
-                self.req_states.prefill_len.gpu,
-                self.req_states.num_computed_tokens.gpu,
-            )
-
-        # Prepare positions and seq_lens.
-        prepare_pos_seq_lens(
-            idx_mapping,
-            query_start_loc,
-            self.req_states.num_computed_tokens.gpu,
-            self.input_buffers.positions,
-            self.input_buffers.seq_lens,
-        )
         seq_lens = self.input_buffers.seq_lens[:num_reqs_padded]
 
-        # Some input token ids are directly read from the last sampled tokens
-        # and draft tokens. Also, get the logits indices to sample tokens from.
-        logits_indices = combine_sampled_and_draft_tokens(
-            self.input_buffers.input_ids,
-            idx_mapping,
-            self.req_states.last_sampled_tokens,
-            query_start_loc,
-            seq_lens,
-            self.req_states.prefill_len.gpu,
-            self.req_states.draft_tokens,
-            cu_num_logits,
-            total_num_logits,
-            self.model_state.num_new_sampled_tokens_per_step,
-        )
+        def prepare_device() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            if num_draft_tokens_per_req is None:
+                expanded = (expanded_idx_mapping, expanded_local_pos)
+            else:
+                expanded = expand_idx_mapping(
+                    idx_mapping, total_num_logits, cu_num_logits, self.decode_query_len
+                )
+
+            # Get prefill tokens if any.
+            if batch_req_state.has_prefill:
+                prepare_prefill_inputs(
+                    self.input_buffers.input_ids,
+                    self.req_states.next_prefill_tokens,
+                    idx_mapping,
+                    query_start_loc,
+                    self.req_states.all_token_ids.gpu,
+                    self.req_states.prefill_len.gpu,
+                    self.req_states.num_computed_tokens.gpu,
+                )
+
+            # Prepare positions and seq_lens.
+            prepare_pos_seq_lens(
+                idx_mapping,
+                query_start_loc,
+                self.req_states.num_computed_tokens.gpu,
+                self.input_buffers.positions,
+                self.input_buffers.seq_lens,
+            )
+
+            # Some input token ids are directly read from the last sampled tokens
+            # and draft tokens. Also, get the logits indices to sample tokens from.
+            logits_indices = combine_sampled_and_draft_tokens(
+                self.input_buffers.input_ids,
+                idx_mapping,
+                self.req_states.last_sampled_tokens,
+                query_start_loc,
+                seq_lens,
+                self.req_states.prefill_len.gpu,
+                self.req_states.draft_tokens,
+                cu_num_logits,
+                total_num_logits,
+                self.model_state.num_new_sampled_tokens_per_step,
+            )
+            return *expanded, logits_indices
+
+        graphs = self.decode_prep_graphs
+        if (
+            graphs is None
+            or not packed_h2d
+            or num_draft_tokens_per_req is None
+            or batch_req_state.has_prefill
+            or batch_desc.cg_mode != CUDAGraphMode.FULL
+            or self.pcp_manager is not None
+            or self.fast_prefill is not None
+        ):
+            expanded_idx_mapping, expanded_local_pos, logits_indices = prepare_device()
+        else:
+            positions = self.input_buffers.positions[:num_tokens_after_padding]
+            block_tables = self.block_tables
+            key = (
+                num_reqs,
+                num_reqs_padded,
+                num_tokens_after_padding,
+                total_num_logits,
+                max(num_reqs_padded, block_tables._num_dirty_rows),
+                block_tables.num_blocks.gpu.data_ptr(),
+                self.req_states.prefill_len.gpu.data_ptr(),
+                self.req_states.num_computed_tokens.gpu.data_ptr(),
+            )
+            (expanded_idx_mapping, expanded_local_pos, logits_indices), tables = (
+                graphs.run(
+                    key,
+                    lambda: (
+                        prepare_device(),
+                        self._attn_tables(
+                            idx_mapping,
+                            query_start_loc,
+                            positions,
+                            num_reqs_padded,
+                            num_tokens_after_padding,
+                        ),
+                    ),
+                )
+            )
+            # The replay skips gather_block_tables' host bookkeeping.
+            block_tables._num_dirty_rows = num_reqs
+            self._prepared_attn_tables = (idx_mapping, tables)
 
         fast_prefill = None
         if self.fast_prefill is not None:
@@ -1628,20 +1686,35 @@ class GPUModelRunner(LoRAModelRunnerMixin):
     ) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         if self.pcp_manager is not None:
             return self.pcp_manager.prepare_attn(input_batch)
+        prepared, self._prepared_attn_tables = self._prepared_attn_tables, None
+        if prepared is not None and prepared[0] is input_batch.idx_mapping:
+            return prepared[1]
+        return self._attn_tables(
+            input_batch.idx_mapping,
+            input_batch.query_start_loc,
+            input_batch.positions,
+            input_batch.num_reqs_after_padding,
+            input_batch.num_tokens_after_padding,
+        )
 
+    def _attn_tables(
+        self,
+        idx_mapping: torch.Tensor,
+        query_start_loc: torch.Tensor,
+        positions: torch.Tensor,
+        num_reqs_padded: int,
+        num_tokens_padded: int,
+    ) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         # Block tables: num_kv_cache_groups x [num_reqs_padded, max_num_blocks].
         block_tables = self.block_tables.gather_block_tables(
-            input_batch.idx_mapping,
-            num_reqs_padded=input_batch.num_reqs_after_padding,
+            idx_mapping,
+            num_reqs_padded=num_reqs_padded,
             num_computed_tokens=self.req_states.num_computed_tokens.gpu,
         )
         # Slot mappings: [num_kv_cache_groups, num_tokens_padded].
         # Kernel pads beyond num_tokens with PAD_SLOT_ID.
         slot_mappings = self.block_tables.compute_slot_mappings(
-            input_batch.idx_mapping,
-            input_batch.query_start_loc,
-            input_batch.positions,
-            num_tokens_padded=input_batch.num_tokens_after_padding,
+            idx_mapping, query_start_loc, positions, num_tokens_padded=num_tokens_padded
         )
         return block_tables, slot_mappings
 

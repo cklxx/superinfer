@@ -33,7 +33,9 @@ class InputBuffers:
         # (num_tokens, num_tokens_padded) is_padding was last filled for; None
         # after any other writer.
         self.is_padding_state: tuple[int, int] | None = None
-        self.packed_h2d = flag("SUPERINFER_DECODE_PREP_LITE", default_on=False)
+        self.packed_h2d = flag("SUPERINFER_DECODE_PREP_LITE", default_on=False) or flag(
+            "SUPERINFER_DECODE_PREP_GRAPH", default_on=False
+        )
         if self.packed_h2d:
             # idx_mapping (int64), cu_num_logits, query_start_loc: one H2D.
             n = max_num_reqs + 1
