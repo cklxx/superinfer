@@ -253,8 +253,8 @@ def _wgmma_k64_d(
     base: cutlass.Constexpr,
     first: Int32,
 ):
-    """_wgmma_k64_sw32 on the B descriptor ``db``; the second k32 slice is
-    256 B (16 descriptor units) further."""
+    """_wgmma_k64 / _wgmma_k64_sw32 on the B descriptor ``db``; the second k32
+    slice is 256 B (16 descriptor units) further."""
     vals = [d[base + i] for i in range(N // 2)]
     wgmma_fence()
     vals = wgmma_rs(N, vals, af[0], af[1], af[2], af[3], db, first)
@@ -584,6 +584,7 @@ class LowBatchMoEKernel:
         lean_consumer: bool = False,
         lean_barriers: bool = False,
         desc_hoist: bool = False,
+        desc_hoist_all: bool = False,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -599,10 +600,12 @@ class LowBatchMoEKernel:
         # arrive right after the last DSMEM use (cluster calls)
         assert not lean_barriers or (cluster and dense)
         self.lb = lean_barriers
-        # GEMM1 routed loop: one wgmma descriptor per stage, the rest by 64-bit
-        # adds (lean consumers)
+        # one wgmma descriptor per stage, the rest by 64-bit adds (lean
+        # consumers): the routed GEMM1 loop, or every consumer loop (_all)
         assert not desc_hoist or lean_consumer
+        assert not desc_hoist_all or desc_hoist
         self.dh = desc_hoist
+        self.dha = desc_hoist_all
         self.nchs_d = nchs
         assert not self.cluster or nchs % 2 == 0  # chunk parity == cluster rank
         self.shared = shared
@@ -965,15 +968,21 @@ class LowBatchMoEKernel:
         lane: Int32,
         d: cute.Tensor,
         base: cutlass.Constexpr,
+        db: Int64,
     ):
         """One k32 scale group = two k16 f16 wgmmas. ``wt``: the k32's first 1 KB
-        W8A16 block of this warpgroup's 64 rows (the second is 2 KB further)."""
+        W8A16 block of this warpgroup's 64 rows (the second is 2 KB further).
+        DESC_HOIST=all: ``db`` is the descriptor of ``bt``."""
         vals = [d[base + i] for i in range(N // 2)]
         for kb in cutlass.range_constexpr(2):
             w = lds64(wt + kb * 2048 + lane * 32 + 8 * R)
             lo_g, hi_g = cvt_e4m3_word(w[0])
             lo_h, hi_h = cvt_e4m3_word(w[1])
             wgmma_fence()
+            if cutlass.const_expr(self.dha):
+                desc = db + Int64(kb * 16)
+            else:
+                desc = make_desc_nosw(bt + kb * 256, 128, sbo)
             vals = wgmma_rs_f16(
                 N,
                 vals,
@@ -981,7 +990,7 @@ class LowBatchMoEKernel:
                 lo_h,
                 hi_g,
                 hi_h,
-                make_desc_nosw(bt + kb * 256, 128, sbo),
+                desc,
                 Int32(kb),
             )
         for i in cutlass.range_constexpr(N // 2):
@@ -1013,6 +1022,9 @@ class LowBatchMoEKernel:
             if js > 0:
                 mbar_wait(full + stage * 8, phase)
             st = sbase + stage * self.sb1
+            dl = Int64(0)
+            if cutlass.const_expr(self.dha):
+                dl = desc_pack(desc_lo(st + G1_B, 128), 2048 >> 4)
             for q in cutlass.range_constexpr(4):
                 self._wgmma_k32_f16(
                     N,
@@ -1023,6 +1035,7 @@ class LowBatchMoEKernel:
                     lane,
                     d,
                     (q % 2) * 16,
+                    dl + Int64(q * 32),
                 )
                 wgmma_commit()
                 if cutlass.const_expr(q > 0):
@@ -1074,6 +1087,9 @@ class LowBatchMoEKernel:
             if js > 0:
                 mbar_wait(full + stage * 8, phase)
             st = sbase + stage * self.sb2
+            dl = Int64(0)
+            if cutlass.const_expr(self.dha):
+                dl = desc_pack(desc_lo(st + G2_B, 128), 1536 >> 4)
             for q in cutlass.range_constexpr(3):
                 self._wgmma_k32_f16(
                     N,
@@ -1084,6 +1100,7 @@ class LowBatchMoEKernel:
                     lane,
                     d,
                     (q % 2) * 16,
+                    dl + Int64(q * 32),
                 )
                 wgmma_commit()
                 if cutlass.const_expr(q > 0):
@@ -1786,6 +1803,9 @@ class LowBatchMoEKernel:
             qb = cute.make_rmem_tensor((6,), Uint32)
             ws0 = st + G2_WS + blk * 64 + 8 * g + 2 * R
             _dq_load(st + G2_W + blk * 2048, ws0, ws0 + 128, lane, R, qa)
+            dl = Int64(0)
+            if cutlass.const_expr(self.dha):
+                dl = desc_pack(desc_lo(st + G2_B, 128), 1536 >> 4)
             for ki in cutlass.range_constexpr(K2S):
                 if cutlass.const_expr(ki < K2S - 1):
                     wn = st + G2_W + ((ki + 1) * 2 + blk) * 2048
@@ -1801,9 +1821,14 @@ class LowBatchMoEKernel:
                     _dq_conv(qa, afk)
                 else:
                     _dq_conv(qb, afk)
-                _wgmma_k64(
-                    N, st + G2_B + ki * 512, 1536, afk, d, (ki % 2) * 16, Int32(0)
-                )
+                if cutlass.const_expr(self.dha):
+                    _wgmma_k64_d(
+                        N, dl + Int64(ki * 32), afk, d, (ki % 2) * 16, Int32(0)
+                    )
+                else:
+                    _wgmma_k64(
+                        N, st + G2_B + ki * 512, 1536, afk, d, (ki % 2) * 16, Int32(0)
+                    )
                 wgmma_commit()
                 if cutlass.const_expr(ki > 0):
                     wgmma_wait_n(1)

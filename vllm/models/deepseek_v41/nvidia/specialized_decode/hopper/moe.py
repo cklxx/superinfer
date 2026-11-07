@@ -68,8 +68,10 @@ LEAN_BARRIERS = flag("SUPERINFER_MOE_LEAN_BARRIERS")
 # Experiment switch (off unless SUPERINFER_MOE_DESC_HOIST=1), lean-consumer
 # calls: in the routed GEMM1 loop every wgmma descriptor of a stage is one
 # 64-bit uniform add on a descriptor built once per stage, instead of a
-# per-wgmma rebuild.
-DESC_HOIST = os.environ.get("SUPERINFER_MOE_DESC_HOIST") == "1"
+# per-wgmma rebuild; =all: in every consumer loop (GEMM1 and GEMM2, routed
+# and shared).
+DESC_HOIST = os.environ.get("SUPERINFER_MOE_DESC_HOIST") in ("1", "all")
+DESC_HOIST_ALL = os.environ.get("SUPERINFER_MOE_DESC_HOIST") == "all"
 
 logger = init_logger(__name__)
 # The fused shared expert beats or ties the stock one on its side stream up to
@@ -238,6 +240,7 @@ class LaunchConfig(NamedTuple):
     lean_barriers: bool = False
     # DESC_HOIST (lean-consumer calls).
     desc_hoist: bool = False
+    desc_hoist_all: bool = False
 
 
 def launch_config(
@@ -265,6 +268,7 @@ def launch_config(
         lean_consumer=lean,
         lean_barriers=LEAN_BARRIERS and cluster and rows <= LEAN_CONSUMER_MAX_ROWS,
         desc_hoist=DESC_HOIST and lean,
+        desc_hoist_all=DESC_HOIST_ALL and lean,
     )
 
 
@@ -276,7 +280,12 @@ def _compiled(config: LaunchConfig):
 
     from .moe_cute import LowBatchMoEKernel
 
-    if config.desc_hoist:
+    if config.desc_hoist_all:
+        logger.info_once(
+            "SUPERINFER_MOE_DESC_HOIST=all live: every consumer loop's wgmma "
+            "descriptors built once per stage (lean-consumer kernels)"
+        )
+    elif config.desc_hoist:
         logger.info_once(
             "SUPERINFER_MOE_DESC_HOIST live: routed GEMM1 wgmma descriptors built "
             "once per stage (lean-consumer kernels)"
@@ -297,6 +306,7 @@ def _compiled(config: LaunchConfig):
         lean_consumer=config.lean_consumer,
         lean_barriers=config.lean_barriers,
         desc_hoist=config.desc_hoist,
+        desc_hoist_all=config.desc_hoist_all,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())
