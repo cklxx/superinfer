@@ -17,7 +17,6 @@ that run produced an alpha and a selftest and no bench → pick the host by down
 | aggregate rate | download | fits an 85-min cap? |
 |---|---|---|
 | 900 MB/s | ~9 min | yes, with setup plus a 20-min bench |
-| 540 MB/s | ~15 min | at the edge |
 | 300 MB/s | ~27 min | only with no compile and no second attempt |
 | 121 MB/s | ~65 min | no — the bench does not happen |
 

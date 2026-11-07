@@ -13,9 +13,6 @@ version: 1.0.0
 | frps | tx 152.136.32.119, `allowPorts 7100-7200` | a port outside the range is silently unroutable |
 | nginx | tx `/etc/nginx/sites-enabled/tmux-flora`: `/` → 7103, `/spawn/` → 7101 | 500 on a wrong htpasswd mode |
 
-`/etc/nginx/.htpasswd-tmux` → owner `www-data`, mode 640, else **500** ← MEASURED
-`auth_basic` plus `Cache-Control: no-store` → without `no-store`, page edits stay invisible behind a cached 730 KB page and read as "still broken" ← MEASURED
-
 ## The ssh target needs absolute paths
 
 the ssh target is a non-login shell whose PATH has neither `tmux` nor `orb` → the process exits 127 and the page stays blank ← MEASURED

@@ -10,7 +10,8 @@ drafter graph true idle → 55.1 µs/step: 36.4 at 5 cuBLAS stream-K memsets aro
 draft heads → 96–99% of 4.04 TB/s; no gap ≥ bar → STOP except Markov loop ← MEASURED(run 24)
 LM heads per decode step → 2 (verify, draft), ~85 µs each ← MEASURED(run 56)
 draft-prep CUDA graph → +2.43% tok/s → default ← MEASURED(run 17)
-TP-sharded Markov head → +98.6 µs/step net of 19.5 µs exchange, < bar → closed ← MEASURED(run 25)
+TP-sharded Markov head → +98.6 µs/step net of 19.5 µs exchange, < bar → closed ← MEASURED(run 25); its two unpinned preconditions → references/markov-shard-preconditions.md
+Markov table in E4M3 → gate on argmax rows kept and max relative error before any device time (superinfer/bench/drafter_replay/markov_fp8_gate.py); never run on a real table → no acceptance claim
 Markov bias fused into sampling → +4.4 µs/step; 66 MB/position at 2.1–2.3 TB/s, no bandwidth left → closed ← MEASURED(1×H200 NVL, 11-06)
 decode prep lite → −10.7 / −0.7 µs pairs on a Qwen3-0.6B proxy ← MEASURED(1×H200 NVL, 11-07); V4.1 −15..−20 µs/step ← MODEL → e2e pending
 decode prep as a graph → +10 µs/step → parked ← MEASURED(1×H200 NVL, 11-07)

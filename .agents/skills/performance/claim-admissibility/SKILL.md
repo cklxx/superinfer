@@ -15,6 +15,8 @@ prediction meets an H200 measurement → a row in superinfer/docs/model-vs-measu
 "does this harness or proxy setup match serving?" ? harness-conditions : next
 "number from nsys, ncu, stamps, counters or a parser" ? trace-validity : next
 "synthetic gate, real load or real sampler?" ? load-choice : next
-"pairing, repeats, power or verdict of an e2e A/B" ? ab-design : —
+"pairing, repeats, power or verdict of an e2e A/B" ? ab-design : next
+"bitwise, tolerance, mutant or eval gate" ? correctness-gate : next
+"a headline number for a reader outside the lever log" ? scorecard : —
 
 full protocol → superinfer/docs/verification-protocol.md
