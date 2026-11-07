@@ -126,3 +126,35 @@ Source: `/data/tmp/run25/pull/out/out/markov/` (block `si-gemm-markov-block-conc
 - The mean of 98.6 µs is below the 170 µs bar.
 - Even with every serving idle µs removed, it stays below the bar (MODEL). Serving's loop is 239.3 µs (node trace); the sharded loop measured 55.7 µs plus the 19.5 µs exchange. So 239.3 − 75.2 = 164.1 µs < 170.
 - Principle metrics: ncu was not on the node, so §3 before/after metrics were not recorded.
+
+## Device re-check on the pinned stack (MEASURED, 2026-11-07): the 11-01 PASS had gone stale
+
+Run `markov-device-2026-11-07`: Vast 1×RTX 4090 (driver 595.91.07, contract 59577616), runtime venv
+from `superinfer/align/runtime_venv.sh` (pinned wheel 51d2a8559, torch 2.14.0+cu130, triton 3.8.0).
+The pinned wheel's `gumbel.py` and `triton_utils/` are byte-identical to this tree's. Evidence:
+`~/superinfer-logs/markov-device-2026-11-07/evidence.tgz` (sha256 aec4be46…).
+
+- **The kernel as of 11-01 FAILS the bitwise check at temperature > 0.** On the first 0.7 trial,
+  the logits cache was equal through column 2, but the token at column 2 differed. The vllm#64893
+  import (846f41eee, 11-03) made stock mix the cache column into the seed
+  (`spec_step_seed(seed, col)` in `gumbel_block_argmax`). `_shard_position_kernel` drew with the raw
+  seed, so the noise matched only at column 0. The run 25 PASS predates that import.
+- **With `spec_step_seed` applied: PASS.** 240 loops (`--tp 4`) and 1200 loops (`--trials 100`):
+  tokens and cache are bitwise equal to stock at temperatures 0 / 0.7 / 1.0 / mixed, including the
+  forced cross-shard ties and the new tail case.
+- **Mutants on the fixed kernel all FAIL, as required:**
+
+  | Mutant | Fails at |
+  | --- | --- |
+  | local noise keys (`--mutant`) | loop 21 |
+  | `_global_pick_kernel` tie flipped (highest rank wins) | loop 13 |
+  | block-reduce tie flipped | loop 17 |
+  | raw seed (the 11-01 kernel) | loop 21 |
+
+  The two tie mutants fail on *natural* bf16 ties in the untied temperature-0 case, before the
+  forced-tie cases are reached.
+- **Uneven split (`--tp 3`, ceil split).** Tokens are equal over all 240 loops, including the tail
+  case (run with a diagnostic tokens-only comparison). The floor split fails at loop 201, the first
+  tail loop. The cache is *not* bitwise at tp 3: cuBLAS `F.linear` on a 43,094-row shard moves 1–4
+  bf16 bias elements per column against the full GEMV. That is the same heuristic dependence seen at
+  tp 8 with 1 row, and it is info only (tp 3 is not a served config).

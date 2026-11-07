@@ -24,7 +24,7 @@ Per position:
 import torch
 
 from vllm.triton_utils import tl, triton
-from vllm.v1.worker.gpu.sample.gumbel import gumbel_noised_argmax
+from vllm.v1.worker.gpu.sample.gumbel import gumbel_noised_argmax, spec_step_seed
 
 R = 256
 BLOCK_V = 128
@@ -96,7 +96,8 @@ def _shard_position_kernel(
         mask=mask & valid,
     )
     temp = tl.load(temp_ptr + req, mask=valid, other=0.0).to(tl.float32)
-    seed = tl.load(seeds_ptr + req, mask=valid, other=0)
+    # Stock mixes the cache column into the seed (gumbel_block_argmax).
+    seed = spec_step_seed(tl.load(seeds_ptr + req, mask=valid, other=0), col)
     pos = tl.load(pos_ptr + row)
     value, idx = gumbel_noised_argmax(
         tl.where(mask, logits.to(tl.float32), float("-inf")),
