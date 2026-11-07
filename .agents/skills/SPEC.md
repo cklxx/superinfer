@@ -1,8 +1,40 @@
-# Skill tree: the rules two builders follow
+# Skill tree: how a senior inference engineer writes a node
 
 A skill is a **node**. A node answers one question and links to its children. Nothing else.
 
+## 0. Stance, which matters more than any rule below
+
+The reader is a strong engineer who has never seen this system. A node earns its place by handing
+him the **judgement** an experienced performance engineer would state out loud, not by handing him
+a table he must interpret. Format is cheap to satisfy; stance is the thing being read.
+
+Every node opens with one stance sentence: **if he can only look at one number, which one, and what
+does it rule out.** The rest of the node supports or qualifies that sentence.
+
+Three questions a node must answer, in this order:
+
+1. **What do I look at first** — the number that decides the direction, and why it is the one.
+2. **What will fool me** — the trap: which reading looks convincing and is not, with the number that
+   exposes it (unpaired runs, a different base, a single-GPU slice, a synthetic sampler, node spread).
+3. **Where is the boundary** — the threshold at which a senior engineer stops and changes the plan.
+
+What fails this and gets rewritten:
+
+- A datum with no direction. `A → B → 598.8 vs 437.8 tok/s p50 synthetic (×1.37, unpaired)` tells him
+  nothing about what to do. **Good**: `A→B 的 1.37× 是两次未配对 run，节点抖动 6% 吃掉大半，别拿它做
+  小数点后比较；先看 verify 图——它占单步 82%，不改它最多拿走剩下 18% ← MEASURED(runs 43/41)`.
+- A caveat parked in a plain line. `mHC side pair inflates ~4 µs/layer ← MEASURED(1×H200 NVL)` reads
+  as a fact. **Good**: `这条是在 1×H200 NVL 上量的，搬到 4×SXM 只能当方向，不能当收益；要数字就重测
+  一分钟 ← MEASURED(1×H200 NVL, si-attn 11-06)`.
+- A threshold without an owner. `≥ 85% of 4.04 TB/s ? STOP` — who stops, on what evidence, and what
+  replaces the idea. **Good**: `同族 kernel 已到 85% 带宽就别再优化它，去改调度；没到 60% 说明方案本身错
+  了，别调参 ← 4.04 TB/s 实测(1×H200)`.
+
+A node is finished when a senior engineer reading it would say "yes, that is the judgement" — not
+when it satisfies the bullet list. Where the two disagree, the judgement wins and the format yields.
+
 ## 1. Node shape
+
 
 ```
 .agents/skills/<category>/<node>/SKILL.md     # the node: <= 60 lines
