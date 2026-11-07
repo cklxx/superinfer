@@ -64,9 +64,9 @@ SHAPES = {
     "verify.index_wq_b": ("index_wq_b", 6, 4096, 1280, "plain", 8),
     "verify.shared_down": ("shared_down", 6, 5120, 576, "plain", 40),
     "verify.engram_wkv": ("engram_wkv", 6, 6400, 6144, "plain", 2),
-    **{  # DSpark K = 6 and 7: 7 and 8 verify rows
+    **{  # DSpark K = 6 and 7 (7 and 8 rows); batch 2 and 3 at K = 5 (12, 18)
         f"verify{r}.{seam}": (seam, r, n, k, mode, w)
-        for r in (7, 8)
+        for r in (7, 8, 12, 18)
         for seam, n, k, mode, w in (
             ("wqa_wkv", 1792, 5120, "plain", 40),
             ("wo_a", 2048, 4096, "group", 40),
@@ -645,6 +645,58 @@ def chain_check(path, rows, side_ctas, rounds=20, replays=50):
         )
 
 
+def ab_check(path, names):
+    """Per shape, the kernel the serving path picks without a table (A) and
+    with the table at ``path`` (B), through ``DenseFp8Linear._choice``; each
+    run eagerly twice and after graph replays. PASS: both repeatable, and
+    bitwise equal when A and B pick the same kernel, else B within A's error
+    to the FP32 reference (rel L2 <= 1.05x, max abs <= 1.5x). Returns whether
+    every shape passed."""
+    with open(path) as f:
+        table = {
+            (e["seam"], e["rows"], e["n"], e["k"]): (
+                dense.Cute(*e["cute"]) if "cute" in e else e["humming"]
+            )
+            for e in json.load(f)["entries"]
+        }
+    saved, ok_all = dense.PINNED, True
+    for name in names:
+        sh = Shape(name)
+        lin = sh.linears[0]
+        picks = []
+        for pinned in ({}, table):
+            dense.PINNED = pinned
+            c = type(lin)._choice(lin, sh.rows)
+            picks.append(dense.HEURISTIC if c is None else c)
+        dense.PINNED = saved
+        outs, reps = [], []
+        for c in picks:
+            fold = sh.mode == "fold"
+            run = sh.calls(c, fold)[0]
+            got = [run()]
+            g = graph(sh.calls(c, fold), 20)
+            g.replay()
+            got.append(run())
+            got.append(run())
+            torch.accelerator.synchronize()
+            outs.append(got[0])
+            reps.append(all(torch.equal(o, got[0]) for o in got))
+        same = picks[0] == picks[1]
+        bitwise = torch.equal(outs[0], outs[1])
+        (_, rel_a, max_a), (_, rel_b, max_b) = sh.error(picks[0]), sh.error(picks[1])
+        err = rel_b <= rel_a * 1.05 + 1e-7 and max_b <= max_a * 1.5
+        ok = all(reps) and (bitwise if same else err)
+        ok_all &= ok
+        print(
+            f"DT-AB {name} A {label(picks[0])} B {label(picks[1])} same-kernel {same} "
+            f"repeat {reps[0]}/{reps[1]} bitwise {bitwise} rel {rel_a:.2e}/{rel_b:.2e} "
+            f"max {max_a:.2e}/{max_b:.2e} {'PASS' if ok else 'FAIL'}",
+            flush=True,
+        )
+    print(f"DT-AB-ALL {path}: {'PASS' if ok_all else 'FAIL'}", flush=True)
+    return ok_all
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="dense_fp8_pinned_tactics.json")
@@ -658,6 +710,7 @@ def main():
     ap.add_argument("--seeds", help="an earlier sweep log: refine its finalists first")
     ap.add_argument("--check", help="check this table's entries for --shapes, exit")
     ap.add_argument("--chain-check", help="this table's pins in a stand-in layer, exit")
+    ap.add_argument("--ab-check", help="no table vs this table per --shapes, exit")
     ap.add_argument("--chain-rows", type=int, nargs="+", default=[6])
     ap.add_argument("--side-ctas", type=int, nargs="+", default=[0, 64])
     a = ap.parse_args()
@@ -666,6 +719,8 @@ def main():
             for side in a.side_ctas:
                 chain_check(a.chain_check, rows, side)
         raise SystemExit(0)
+    if a.ab_check:
+        raise SystemExit(0 if ab_check(a.ab_check, a.shapes.split(",")) else 1)
     if a.check:
         bad = check(a.check, a.shapes.split(","))
         with open(a.out, "w") as f:
