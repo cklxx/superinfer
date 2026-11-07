@@ -1,6 +1,6 @@
 # B base: verify chain per kernel, and what moved it
 
-Source: optimization-log.md "Current state", 11-06/11-07 rows; reports/b-base-run56-2026-11-05.md; /data/tmp/si-gemm-e2e/REPORT.md.
+Source: superinfer/docs/optimization-log.md "Current state", 11-06/11-07 rows; superinfer/reports/b-base-run56-2026-11-05.md; /data/tmp/si-gemm-e2e/REPORT.md.
 
 SmallDecode → 444 credited; real 8.0–8.6 µs/layer fold layers, 7.5–7.7 index-source; ~140 µs/step is wq_b fold tail ← MEASURED(run 56 re-read)
 CombineInvRope → busy − run is PDL early start; tail 4.16 µs ← MEASURED(run 56)

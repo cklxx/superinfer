@@ -18,7 +18,7 @@ parent node in the same edit. One meaning per term; synonyms are forbidden.
 - AL — acceptance length: tokens emitted per verify step, accepted drafts plus the bonus token — performance/drafter-acceptance
 - ITL — inter-token latency, p50 unless stated — performance/load-choice
 - chunk gap — spacing between successive decode chunks in the measured trace — performance/load-choice
-- budget — the credit the owner has put in, in dollars — serving
+- budget — the credit the owner has put in, in dollars — performance/serving
 - A stack — the vLLM v0.32.0-based defaults, frozen 11-03; runs ≤ 41 — performance/step-anatomy
 - B base — vllm#64893's Hopper decode path plus ported superinfer paths, the base since 11-03; runs ≥ 43 — performance/step-anatomy
 - significance bar — 2% of tok/s per user, in µs/step or AL — performance/lever-sizing
@@ -36,6 +36,11 @@ parent node in the same edit. One meaning per term; synonyms are forbidden.
 - regime — a decode chunk's class by concurrent decodes: alone, batch 2, batch 3 — performance/load-choice
 - run block — one interleaved pair of A and B runs; the unit of A/B variance — performance/ab-design
 - A/A drift — the gap between two runs of the same arm on one node — performance/ab-design
+- lever — one named change to the step, tracked from sizing to its verdict — performance/lever-sizing
+- block — one row of a part's headroom table: a kernel type or phase of the step — performance/lever-sizing
+- in-chain carry — a kernel's step saving measured inside the serving chain, not in isolation — performance/evidence-chain
+- safe stack — the B-base default bundle of wq_b fold, rowl, regrid and the DSpark temperature graph — performance/step-anatomy
+- dense pins — the per-shape DenseFp8Gemm tactic table shipped as `dense-pinned-v*` — performance/step-anatomy
 
 ## Drafter
 
@@ -52,6 +57,14 @@ parent node in the same edit. One meaning per term; synonyms are forbidden.
 - LowBatchMoE — the B base MoE kernel: routed and shared expert in one launch, 264 CTAs resident — performance/moe
 - ring kernels — the A stack MoE: w13_ring and w2_ring beside the Humming shared expert — performance/moe
 
+## Kernels and graphs
+
+- PDL — programmatic dependent launch: a kernel starts before its predecessor ends — performance/moe-co-residency
+- mHC side pair — the mHC coefficient GEMM and prenorm, run on a side stream beside the attention chain — performance/step-anatomy
+- Humming — the shared-expert GEMM kernel — performance/moe
+- Engram — the retrieval path whose in-graph all-gather runs inside the verify graph — performance/moe-co-residency
+- wgmma descriptor — the shared-memory operand descriptor an MoE consumer loop builds per stage — performance/moe-levers
+
 ## Hardware
 
 - H200 SXM — the NVSwitch board; all pairs NV18 — infra/fabric-topology
@@ -62,8 +75,9 @@ parent node in the same edit. One meaning per term; synonyms are forbidden.
 
 ## Process
 
-- PR — a pull request against cklxx/superinfer or metalopscloud/superinfer — process
-- gate — the test command that must pass before a merge — process
+- PR — a pull request against cklxx/superinfer or metalopscloud/superinfer — infra/pr-discipline
+- gate — the test command that must pass before a merge — infra/pr-discipline
+- mutant test — an edit to the implementation that the gate must go red on — infra/pr-discipline
 - rental — one rented node, priced per hour, destroyed after the run — infra/rental-lifecycle
 - credit — the spendable balance field on a Vast account; `balance` can print 0 beside it — infra/offer-pricing
 - dph_total — an instance's running rate, GPU rate plus disk — infra/rental-lifecycle

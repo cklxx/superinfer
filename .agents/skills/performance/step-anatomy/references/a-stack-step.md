@@ -1,6 +1,6 @@
 # A stack step (frozen 11-03)
 
-Source: optimization-log.md "Old stack"; reports/decode-bottlenecks-2026-11-01.md §1/§3.
+Source: superinfer/docs/optimization-log.md "Old stack"; superinfer/reports/decode-bottlenecks-2026-11-01.md §1/§3.
 
 step p50 → 8196.1 µs; verify graph 7086.1 (86%); draft graph incl. draft prep 1077.3; outside both graphs 22.3 ← MEASURED(run 24)
 step for drafter break-even → 8215 µs = verify 7094 + post-forward 1077 + 44; drafting 874 of the post-forward graph ← MEASURED(run 24)

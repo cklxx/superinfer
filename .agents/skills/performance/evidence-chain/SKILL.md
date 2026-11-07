@@ -7,7 +7,7 @@ version: 1.0.0
 
 chain → MODEL → harness → serving stamps → matched step delta → e2e A/B; stop at the first failed link
 each link → predeclared interval [L, U], L > 0, frozen before renting
-interval test → observed CI intersects [0.8L, 1.2U] and its 95% half-width ≤ ½ minimum worthwhile gain ← policy (verification-protocol.md §2)
+interval test → observed CI intersects [0.8L, 1.2U] and its 95% half-width ≤ ½ minimum worthwhile gain ← policy (superinfer/docs/verification-protocol.md §2)
 step link → critical-path saving, not summed kernel time
 e2e link → improvement CI excludes 0 and its lower bound > minimum worthwhile gain
 isolated sum → e2e carry: lean MoE + dense pins −165 µs/step of ~365 isolated (≈45%) ← MEASURED(run 57)

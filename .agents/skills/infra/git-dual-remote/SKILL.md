@@ -19,6 +19,10 @@ a branch push does not send tags → `git push --tags <remote>` per remote when 
 both pushes answering `Everything up-to-date` → the other session pushed first; report `rev-parse --short` for `main`, `origin/main`, `amd/main` with ahead/behind counts instead of implying a push happened
 `! [rejected] main -> main (non-fast-forward)` → a rebase, not a force: `git pull --rebase -q origin main`, then push both
 
+## Route
+
+this work is about to become a PR ? infra/pr-discipline : stay
+
 ## Depth
 
 the Mac's `gh` route, HTTP/2 retries, and the heredoc that survives fish: `references/pushing-from-the-mac-and-remote-heredocs.md`

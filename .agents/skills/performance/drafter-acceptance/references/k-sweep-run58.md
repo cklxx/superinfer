@@ -1,6 +1,6 @@
 # Draft length k = 5 / 6 / 7 with the block-5 drafter
 
-Source: reports/b-base-ks1-2026-11-07.md; optimization-log.md Acceptance 11-07. Load: real sampler real160 c1 ×80, T 0.7, standard rejection, unpaired, 4×H200 SXM.
+Source: superinfer/reports/b-base-ks1-2026-11-07.md; superinfer/docs/optimization-log.md Acceptance 11-07. Load: real sampler real160 c1 ×80, T 0.7, standard rejection, unpaired, 4×H200 SXM.
 
 k5 → ITL p50 4.961 ms, 453.7 tok/s (AL and positions → drafter-acceptance) ← MEASURED(run 58)
 k6 → AL 2.869, ITL 5.139 ms (+3.6%), decode time per output token −9.1%; P(accept) .692 .457 .299 .197 .135 .089 ← MEASURED(run 58)

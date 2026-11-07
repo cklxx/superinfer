@@ -1,6 +1,6 @@
 # Suffix lookup replayed on the real-load histories
 
-Source: ~/projects/superinfer/docs/reports/drafter-replay-real-load.md. 93 histories, prompt p50 79,444 tokens, 1918 output tokens (0.8% of the load's 236,469).
+Source: docs/reports/drafter-replay-real-load.md. 93 histories, prompt p50 79,444 tokens, 1918 output tokens (0.8% of the load's 236,469).
 
 k3 / k6 → AL 1.369 / 1.417 (k6 adds nothing over k5) ← MEASURED(cpu-replay-6d90e9a2)
 conditional acceptance by position → .388 .589 .587 .585 .627; position 1 is the cliff ← MEASURED(cpu-replay-6d90e9a2)

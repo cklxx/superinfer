@@ -16,7 +16,7 @@ mHC side pair → inflates the attention chain kernel it co-runs with by ~4 µs/
 
 "MoE row" ? moe : next
 "drafter graph, post-forward, Markov, eager tail" ? draft-overhead : next
-"attention, indexer, dense, boundary rows" ? optimization-log.md Verification table : —
+"attention, indexer, dense, boundary rows" ? superinfer/docs/optimization-log.md Verification table : —
 
 B per-kernel table and dense pin carry → references/b-base-verify-chain.md
 A stack step split (drafter break-even inputs) → references/a-stack-step.md
