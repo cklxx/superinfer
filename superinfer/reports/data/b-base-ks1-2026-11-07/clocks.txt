@@ -1,0 +1,5 @@
+rk5 01:51:17-01:52:11 samples 216 SM MHz median 1980 min 1980 power W median 415 max 469 throttle samples (beyond idle/app-clock) 0
+rk6 01:45:04-01:45:51 samples 188 SM MHz median 1980 min 1980 power W median 416 max 478 throttle samples (beyond idle/app-clock) 0
+rk7 02:43:26-02:44:15 samples 196 SM MHz median 1980 min 1980 power W median 429 max 497 throttle samples (beyond idle/app-clock) 0
+sb 02:22:46-02:38:22 samples 3744 SM MHz median 1980 min 1935 power W median 130 max 650 throttle samples (beyond idle/app-clock) 60
+sd 01:57:38-02:17:43 samples 4820 SM MHz median 1980 min 1875 power W median 130 max 671 throttle samples (beyond idle/app-clock) 70

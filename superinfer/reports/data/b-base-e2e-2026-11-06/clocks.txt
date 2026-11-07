@@ -1,3 +1,4 @@
-a1 09:57:58-10:18:17 samples 4880 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 682 throttle samples (beyond idle/app-clock) 0
-b1 10:30:16-10:45:53 samples 3748 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 681 throttle samples (beyond idle/app-clock) 0
-a2 10:49:49-11:05:40 samples 3808 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 681 throttle samples (beyond idle/app-clock) 0
+a1 09:57:58-10:18:17 samples 4880 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 682 throttle samples (beyond idle/app-clock) 60 (all SW power cap 0x4)
+b1 10:30:16-10:45:53 samples 3748 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 681 throttle samples (beyond idle/app-clock) 58 (all SW power cap 0x4)
+a2 10:49:49-11:05:40 samples 3808 (4 GPUs x 1 Hz) SM MHz median 1980 min 1905 power W median 124 max 681 throttle samples (beyond idle/app-clock) 63 (all SW power cap 0x4)
+throttle = clocks_throttle_reasons.active with any bit other than GpuIdle 0x1 / ApplicationsClocksSetting 0x2; source: the run's clocks.csv (nvidia-smi 1 Hz, kept with the pull)

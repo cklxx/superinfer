@@ -1,0 +1,29 @@
+KS1-RUN cap 8000s, W=/workspace/e2ew, rehearse=0, pack d6124d7ba9d84dfd, tree d996175eee8960451e4d190b1c8ec32303bab044
+KS1-RUN dense pins: /workspace/ks1-r5/pins/dense-pinned-v4.json (15 entries, sha256 c92c0f19ce8980a6)
+KS1-RUN plan: drop tracesd (plan: 7015 s left)
+KS1-RUN plan: rk6 rk5 sd sb rk7 (MODEL 6820 s of 7015 s left)
+KS1-SKIPPED ARM tracesd SKIPPED (plan: 7015 s left)
+KS1-CLOCK rk5 01:51:17-01:52:11 samples 216 SM MHz median 1980 min 1980 power W median 415 max 469 throttle samples (beyond idle/app-clock) 0
+KS1-CLOCK rk6 01:45:04-01:45:51 samples 188 SM MHz median 1980 min 1980 power W median 416 max 478 throttle samples (beyond idle/app-clock) 0
+KS1-CLOCK rk7 02:43:26-02:44:15 samples 196 SM MHz median 1980 min 1980 power W median 429 max 497 throttle samples (beyond idle/app-clock) 0
+KS1-CLOCK sb 02:22:46-02:38:22 samples 3744 SM MHz median 1980 min 1935 power W median 130 max 650 throttle samples (beyond idle/app-clock) 60
+KS1-CLOCK sd 01:57:38-02:17:43 samples 4820 SM MHz median 1980 min 1875 power W median 130 max 671 throttle samples (beyond idle/app-clock) 70
+KS1-RK rk5 K 5 AL 3.065 output tok/s 453.7 ITL p50 4.961 ms TPOT p50 1.904 ms TTFT p50 30.2 ms n 80 failed 0 live yes
+KS1-RK-POS rk5 accept by position 1..5: 0.712 0.503 0.361 0.273 0.216 | given the previous: 0.712 0.706 0.718 0.758 0.789 | bench.json within 0.005: yes
+KS1-RK-PINS rk5 dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+KS1-RK rk6 K 6 AL 2.869 output tok/s 377.0 ITL p50 5.139 ms TPOT p50 1.914 ms TTFT p50 39.9 ms n 80 failed 0 live yes
+KS1-RK-POS rk6 accept by position 1..6: 0.692 0.457 0.299 0.197 0.135 0.089 | given the previous: 0.692 0.661 0.655 0.658 0.686 0.656 | bench.json within 0.005: yes
+KS1-RK-PINS rk6 dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+KS1-RK rk7 K 7 AL 3.177 output tok/s 433.0 ITL p50 5.317 ms TPOT p50 2.062 ms TTFT p50 27.9 ms n 80 failed 0 live yes
+KS1-RK-POS rk7 accept by position 1..7: 0.704 0.486 0.348 0.247 0.192 0.130 0.070 | given the previous: 0.704 0.690 0.716 0.708 0.780 0.676 0.540 | bench.json within 0.005: yes
+KS1-RK-PINS rk7 dense_pinned 4 (want >=4) of: Dense FP8: 15 tactics pinned by /workspace/ks1-r5/pins/dense-pinned-v4.json
+KS1-K rk6 vs rk5: output tok/s 377.0 vs 453.7 (-16.92%), TPOT p50 0.51%, ITL p50 3.60%, AL 2.869 vs 3.065 (-0.196)
+KS1-K rk7 vs rk5: output tok/s 433.0 vs 453.7 (-4.58%), TPOT p50 8.29%, ITL p50 7.19%, AL 3.177 vs 3.065 (+0.112)
+KS1-SYN sb p50 642.6 avg 610.6 n 141 chunk-gap p50 5.380 ms AL 3.512 VALID
+KS1-TAIL sb chunk gaps n 41007 median 5.380 ms; +1.0..+2.5 ms over median 4828 (11.77%); > +2.5 ms 446 (1.09%)
+KS1-SYN sd p50 646.6 avg 610.7 n 139 chunk-gap p50 5.392 ms AL 3.511 VALID
+KS1-TAIL sd chunk gaps n 40513 median 5.392 ms; +1.0..+2.5 ms over median 4225 (10.43%); > +2.5 ms 456 (1.13%)
+KS1-D1 sd vs sb: p50 646.6 vs 642.6 (0.62%); per-request median 1.0002 over 139 common requests (139/141); chunk-gap p50 +12 us; +1.0..+2.5 ms bin 10.43% vs 11.77% (-1.34 pp); > +2.5 ms 1.13% vs 1.09% (+0.04 pp)
+KS1-D1 reference (STORED, run 57 Quebec): A-vs-A p50 a2/a1 +0.10%, per-request a2/a1 median 0.9983; +1.0..+2.5 ms bin a1 9.6% a2 8.7% b1 12.4%. MODEL (si-attn): if that bin is the Engram AllGather vs LowBatchMoE stall, d1 removes it and gains ~2-3% tok/s
+KS1-NOTE pins v4 = run 57's v2 minus wq_b:6, index_wq_b:6 (slower on the chain) and shared_down:6 (never launched), plus 8 entries for rows 7/8: ks1 B arms are not run 57's b1 config; compare within this pull
+KS1-DONE

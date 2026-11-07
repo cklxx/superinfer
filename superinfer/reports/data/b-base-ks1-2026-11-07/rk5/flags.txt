@@ -1,0 +1,2 @@
+arm=rk5 tree=main rewrites=moe_lean dense_pinned spec={"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false} nsys=0 cache=b84c11710d2b extra_env=
+ready_s 300

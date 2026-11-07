@@ -1,0 +1,13 @@
+PV4-LIVE rk5 K 5 PASS: 15 by /workspace/ks1-r5/pins/dense-pinned-v4.json on TP[0, 1, 2, 3] (want 15 by .../dense-pinned-v4.json on TP[0..3])
+PV4-LIVE rk6 K 6 PASS: 15 by /workspace/ks1-r5/pins/dense-pinned-v4.json on TP[0, 1, 2, 3] (want 15 by .../dense-pinned-v4.json on TP[0..3])
+PV4-LIVE rk7 K 7 PASS: 15 by /workspace/ks1-r5/pins/dense-pinned-v4.json on TP[0, 1, 2, 3] (want 15 by .../dense-pinned-v4.json on TP[0..3])
+PV4-LIVE sb K 5 PASS: 15 by /workspace/ks1-r5/pins/dense-pinned-v4.json on TP[0, 1, 2, 3] (want 15 by .../dense-pinned-v4.json on TP[0..3])
+PV4-LIVE sd K 5 PASS: 15 by /workspace/ks1-r5/pins/dense-pinned-v4.json on TP[0, 1, 2, 3] (want 15 by .../dense-pinned-v4.json on TP[0..3])
+PV4-LIVE-ALL PASS (5 arms)
+PV4-SYN chunk-gap p50 run57 b1 (v2) 5.427 ms -> ks1 sb (v4) 5.380 ms: -47.0 us; tok/s p50 per user 632.9 -> 642.6; paired per-request median -11.3 us (IQR -33.7..7.1, 127 pairs, 14 key misses)
+PV4-SYN-NOISE run57 a1 -> a2 (same node, A/A): chunk-gap p50 5.579 -> 5.605 ms (26.0 us); paired per-request median 7.7 us (IQR -22.1..30.0, 134 pairs, 4 key misses)
+PV4-SYN-VERDICT NO REGRESSION VISIBLE (-47.0 us <= +60 us flag). The MODEL -13 us/step is NOT resolved: it is below the same-node A/A drift and the node offset is unknown
+PV4-REAL ITL p50 run57 accb (v2) 4.990 ms -> ks1 rk5 (v4) 4.961 ms: -29.2 us; TPOT p50 1.748 -> 1.904 ms; AL 3.260 -> 3.065; output tok/s 519.3 -> 453.7; n 80 / 80 (unpaired, cross-node, accb's server had served gsm8k + logprobs first)
+PV4-RK rk6 (no v2 baseline at this K; rows 7/8 pins) ITL p50 5.139 ms TPOT p50 1.914 ms AL 2.869 output tok/s 377.0
+PV4-RK rk7 (no v2 baseline at this K; rows 7/8 pins) ITL p50 5.317 ms TPOT p50 2.062 ms AL 3.177 output tok/s 433.0
+PV4-CLOCK ks1: busy SM clock median 1980 MHz, 0.8% of 15488 busy samples below 1980 | run57: busy SM clock median 1980 MHz, 0.6% of 20109 busy samples below 1980

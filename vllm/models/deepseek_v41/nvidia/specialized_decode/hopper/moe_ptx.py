@@ -611,6 +611,39 @@ def make_desc_nosw(addr, lbo, sbo):
 
 
 @dsl_user_op
+def desc_lo(addr, lbo, *, loc=None, ip=None) -> Int32:
+    """Low word of a no-swizzle wgmma descriptor (address bits 4..17, as
+    ``make_desc_nosw``), passed through ``redux.sync`` so ptxas keeps it and
+    every descriptor derived from it in uniform registers. Adding ``off >> 4``
+    to it gives the low word at ``addr + off`` while bits 4..17 do not wrap."""
+    return Int32(
+        _asm(
+            T.i32(),
+            [_i32(((addr >> 4) & 0x3FFF) | ((lbo >> 4) << 16), loc, ip)],
+            "redux.sync.max.u32 $0, $1, 0xffffffff;",
+            "=r,r",
+            loc,
+            ip,
+        )
+    )
+
+
+@dsl_user_op
+def desc_pack(lo, hi: int, *, loc=None, ip=None) -> Int64:
+    """Wgmma descriptor from its low word ``lo`` and constant high word ``hi``."""
+    return Int64(
+        _asm(
+            T.i64(),
+            [_i32(lo, loc, ip)],
+            f"{{\n.reg .b32 h;\nmov.b32 h, {hi:#x};\nmov.b64 $0, {{$1, h}};\n}}",
+            "=l,r",
+            loc,
+            ip,
+        )
+    )
+
+
+@dsl_user_op
 def tma_load_3d(dst, tmap, c0, c1, c2, mbar, policy, *, loc=None, ip=None):
     _asm(
         None,
