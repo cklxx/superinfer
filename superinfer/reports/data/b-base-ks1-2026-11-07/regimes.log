@@ -1,0 +1,12 @@
+REG sb all n 40983 median 5.380 ms; +1.0-2.5 ms bin 11.78% (98.7% of it outside batch1)
+REG sb batch1 share 87.0% n 35636 median 5.350 mean(<=p99) 5.396 p90 5.754 ms
+REG sb batch2 share 11.7% n 4785 median 7.005 mean(<=p99) 6.990 p90 7.211 ms
+REG sb batch3 share 0.8% n 325 median 9.668 mean(<=p99) 9.645 p90 9.873 ms
+REG sb prefill share 0.6% n 237 median 5.510 mean(<=p99) 28.964 p90 152.547 ms
+REG sd all n 40487 median 5.392 ms; +1.0-2.5 ms bin 10.43% (98.0% of it outside batch1)
+REG sd batch1 share 88.4% n 35773 median 5.355 mean(<=p99) 5.388 p90 5.760 ms
+REG sd batch2 share 10.3% n 4188 median 6.991 mean(<=p99) 6.985 p90 7.289 ms
+REG sd batch3 share 0.8% n 331 median 9.644 mean(<=p99) 9.619 p90 9.818 ms
+REG sd prefill share 0.5% n 195 median 5.700 mean(<=p99) 39.812 p90 176.277 ms
+REGDELTA sd vs sb: batch1 +5 us (+0.10%), batch2 -14 us (-0.20%), batch3 -24 us (-0.25%)
+rc=0
