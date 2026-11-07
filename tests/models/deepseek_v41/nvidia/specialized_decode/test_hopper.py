@@ -885,7 +885,8 @@ def test_low_batch_moe_pipeline_switches_are_bitwise_equal(
     """``SUPERINFER_MOE_EARLY_DOWN_PROJ`` (pair-group GEMM1 order, per-group
     GEMM2 waits), ``SUPERINFER_MOE_DEEP_RING`` (compact stages, deeper rings)
     ``SUPERINFER_MOE_LEAN_CONSUMER`` (8-row consumers, pipelined wgmma) and
-    ``SUPERINFER_MOE_LEAN_BARRIERS`` (start/exit synchronization) only
+    ``SUPERINFER_MOE_LEAN_BARRIERS`` (start/exit synchronization) and
+    ``SUPERINFER_MOE_DESC_HOIST`` (per-stage descriptors) only
     reschedule the same wgmmas: routed rows and shared output are bit for bit
     the default kernel's, logits-routed and from given top-k, and repeated calls
     (counters reset by their last user) stay equal."""
@@ -928,12 +929,13 @@ def test_low_batch_moe_pipeline_switches_are_bitwise_equal(
 
         by_logits, by_ids = call_of(False), call_of(True)
         switches = (
-            (False, False, False, False),
-            (True, False, False, False),
-            (False, True, False, False),
-            (False, False, True, False),
-            (False, False, True, True),
-            (True, True, True, True),
+            (False, False, False, False, False),
+            (True, False, False, False, False),
+            (False, True, False, False, False),
+            (False, False, True, False, False),
+            (False, False, True, True, False),
+            (False, False, True, True, True),
+            (True, True, True, True, True),
         )
         for m in (1, 2, 6, 8, 12, 16):
             x = torch.randn(m, MOE_HIDDEN, generator=g, device=DEVICE).bfloat16()
@@ -941,17 +943,19 @@ def test_low_batch_moe_pipeline_switches_are_bitwise_equal(
             ids, weights = _routing(logits, bias, top_k)
             for given in (False, True):
                 runs = []
-                for edp, deep, lean, lb in switches:
+                for edp, deep, lean, lb, dh in switches:
                     monkeypatch.setattr(moe, "EARLY_DOWN_PROJ", edp)
                     monkeypatch.setattr(moe, "DEEP_RING", deep)
                     monkeypatch.setattr(moe, "LEAN_CONSUMER", lean)
                     monkeypatch.setattr(moe, "LEAN_BARRIERS", lb)
+                    monkeypatch.setattr(moe, "DESC_HOIST", dh)
                     call = by_ids if given else by_logits
                     cfg = call._config(m, given, False)
                     assert cfg.early_down_proj == edp
                     assert cfg.compact_stages == (deep and m <= 8 and not given)
                     assert cfg.lean_consumer == (lean and m <= 8)
                     assert cfg.lean_barriers == (lb and m <= 8)
+                    assert cfg.desc_hoist == (dh and lean and m <= 8)
                     if given:
                         routed, shared = call(x, topk_ids=ids, topk_weights=weights)
                     else:
@@ -966,7 +970,13 @@ def test_low_batch_moe_pipeline_switches_are_bitwise_equal(
                         else:
                             again, _ = call(x, router_logits=logits)
                         rows = again.gemm2_permuted[route.long()]
-                        assert torch.equal(rows, runs[-1][0]), (m, given, edp, lb)
+                        assert torch.equal(rows, runs[-1][0]), (
+                            m,
+                            given,
+                            edp,
+                            lb,
+                            dh,
+                        )
                 for sw, (rows, sh) in zip(switches[1:], runs[1:]):
                     assert torch.equal(rows, runs[0][0]), (m, given, sw)
                     assert torch.equal(sh, runs[0][1]), (m, given, sw)

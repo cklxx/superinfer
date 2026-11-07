@@ -59,6 +59,8 @@ from .moe_ptx import (
     cvt_e4m3_word,
     cvt_e4m3x4,
     dequant_e2m1x8,
+    desc_lo,
+    desc_pack,
     e8m0_to_f32,
     evict_first_policy,
     f16x2,
@@ -175,6 +177,8 @@ HDR1 = SB1 - 128
 # Compact stages (one 8-row group of activations, <= 8 rows): deeper rings in
 # the same shared memory.
 SB1_C = 19712
+# High descriptor word of the 32 B-swizzled GEMM1 B tile: SBO 2048, layout 3.
+DESC_HI_SW32 = (3 << 30) | (2048 >> 4)
 SB2_C = 14848
 NCW = 8
 PROD = 8
@@ -236,6 +240,25 @@ def _wgmma_k64(
         make_desc_nosw(bt + 256, 128, sbo),
         Int32(1),
     )
+    for i in cutlass.range_constexpr(N // 2):
+        d[base + i] = vals[i]
+
+
+@cute.jit
+def _wgmma_k64_d(
+    N: cutlass.Constexpr,
+    db: Int64,
+    af: cute.Tensor,
+    d: cute.Tensor,
+    base: cutlass.Constexpr,
+    first: Int32,
+):
+    """_wgmma_k64_sw32 on the B descriptor ``db``; the second k32 slice is
+    256 B (16 descriptor units) further."""
+    vals = [d[base + i] for i in range(N // 2)]
+    wgmma_fence()
+    vals = wgmma_rs(N, vals, af[0], af[1], af[2], af[3], db, first)
+    vals = wgmma_rs(N, vals, af[4], af[5], af[6], af[7], db + Int64(16), Int32(1))
     for i in cutlass.range_constexpr(N // 2):
         d[base + i] = vals[i]
 
@@ -560,6 +583,7 @@ class LowBatchMoEKernel:
         compact_stages: bool = False,
         lean_consumer: bool = False,
         lean_barriers: bool = False,
+        desc_hoist: bool = False,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -575,6 +599,10 @@ class LowBatchMoEKernel:
         # arrive right after the last DSMEM use (cluster calls)
         assert not lean_barriers or (cluster and dense)
         self.lb = lean_barriers
+        # GEMM1 routed loop: one wgmma descriptor per stage, the rest by 64-bit
+        # adds (lean consumers)
+        assert not desc_hoist or lean_consumer
+        self.dh = desc_hoist
         self.nchs_d = nchs
         assert not self.cluster or nchs % 2 == 0  # chunk parity == cluster rank
         self.shared = shared
@@ -1151,6 +1179,9 @@ class LowBatchMoEKernel:
             ws0 = st + G1_WS + blk * 64 + 8 * g + 2 * R
             _dq_load(st + G1_W + blk * 2048, ws0, ws0 + 128, lane, R, qa)
             if cutlass.const_expr(self.lean):
+                dl = Int64(0)
+                if cutlass.const_expr(self.dh):
+                    dl = desc_pack(desc_lo(st + G1_B, 16), DESC_HI_SW32)
                 for ki in cutlass.range_constexpr(4):
                     if cutlass.const_expr(ki < 3):
                         wn = st + G1_W + ((ki + 1) * 2 + blk) * 2048
@@ -1163,9 +1194,24 @@ class LowBatchMoEKernel:
                             _dq_load(wn, wsn, wsn + 128, lane, R, qa)
                     afk = af if ki % 2 == 0 else af2
                     _dq_conv(qa if ki % 2 == 0 else qb, afk)
-                    _wgmma_k64_sw32(
-                        N, st + G1_B + ki * 512, afk, d, (ki // 2) * 16, Int32(ki % 2)
-                    )
+                    if cutlass.const_expr(self.dh):
+                        _wgmma_k64_d(
+                            N,
+                            dl + Int64(ki * 32),
+                            afk,
+                            d,
+                            (ki // 2) * 16,
+                            Int32(ki % 2),
+                        )
+                    else:
+                        _wgmma_k64_sw32(
+                            N,
+                            st + G1_B + ki * 512,
+                            afk,
+                            d,
+                            (ki // 2) * 16,
+                            Int32(ki % 2),
+                        )
                     wgmma_commit()
                     if cutlass.const_expr(ki < 3):
                         wgmma_wait_n(1)

@@ -65,6 +65,11 @@ LEAN_CONSUMER_MAX_ROWS = 8
 # relaxed start cluster arrive, the exit counter on the producer warp (off the
 # consumers' tail) and the exit cluster arrive right after the last DSMEM use.
 LEAN_BARRIERS = flag("SUPERINFER_MOE_LEAN_BARRIERS")
+# Experiment switch (off unless SUPERINFER_MOE_DESC_HOIST=1), lean-consumer
+# calls: in the routed GEMM1 loop every wgmma descriptor of a stage is one
+# 64-bit uniform add on a descriptor built once per stage, instead of a
+# per-wgmma rebuild.
+DESC_HOIST = os.environ.get("SUPERINFER_MOE_DESC_HOIST") == "1"
 
 logger = init_logger(__name__)
 # The fused shared expert beats or ties the stock one on its side stream up to
@@ -231,6 +236,8 @@ class LaunchConfig(NamedTuple):
     lean_consumer: bool = False
     # LEAN_BARRIERS (cluster calls).
     lean_barriers: bool = False
+    # DESC_HOIST (lean-consumer calls).
+    desc_hoist: bool = False
 
 
 def launch_config(
@@ -240,6 +247,7 @@ def launch_config(
     cluster = dense and rows <= CLUSTER_MAX_ROWS
     # ids mode (hash-routed layers) spills in the compact variant: keep it out.
     deep = DEEP_RING and cluster and rows <= DEEP_RING_MAX_ROWS and not ids_mode
+    lean = LEAN_CONSUMER and dense and rows <= LEAN_CONSUMER_MAX_ROWS
     return LaunchConfig(
         experts=experts,
         top_k=top_k,
@@ -254,8 +262,9 @@ def launch_config(
         early_down_proj=EARLY_DOWN_PROJ and cluster,
         gemm1_stages=4 if deep else 3,
         compact_stages=deep,
-        lean_consumer=LEAN_CONSUMER and dense and rows <= LEAN_CONSUMER_MAX_ROWS,
+        lean_consumer=lean,
         lean_barriers=LEAN_BARRIERS and cluster and rows <= LEAN_CONSUMER_MAX_ROWS,
+        desc_hoist=DESC_HOIST and lean,
     )
 
 
@@ -267,6 +276,11 @@ def _compiled(config: LaunchConfig):
 
     from .moe_cute import LowBatchMoEKernel
 
+    if config.desc_hoist:
+        logger.info_once(
+            "SUPERINFER_MOE_DESC_HOIST live: routed GEMM1 wgmma descriptors built "
+            "once per stage (lean-consumer kernels)"
+        )
     kernel = LowBatchMoEKernel(
         ns1=config.gemm1_stages,
         ns2=config.gemm2_stages,
@@ -282,6 +296,7 @@ def _compiled(config: LaunchConfig):
         compact_stages=config.compact_stages,
         lean_consumer=config.lean_consumer,
         lean_barriers=config.lean_barriers,
+        desc_hoist=config.desc_hoist,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())
@@ -325,6 +340,7 @@ class HopperLowBatchMoE:
             "SUPERINFER_MOE_DEEP_RING": DEEP_RING,
             "SUPERINFER_MOE_LEAN_CONSUMER": LEAN_CONSUMER,
             "SUPERINFER_MOE_LEAN_BARRIERS": LEAN_BARRIERS,
+            "SUPERINFER_MOE_DESC_HOIST": DESC_HOIST,
         }
         if any(switches.values()):
             logger.info_once(
