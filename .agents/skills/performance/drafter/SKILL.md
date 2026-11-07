@@ -1,0 +1,13 @@
+---
+name: drafter
+description: "Use when a question is about the speculative drafter: proposals, draft length k, rejection method, AL, or the draft-side graphs' time. Routes to acceptance or draft overhead."
+version: 1.0.0
+---
+# drafter
+
+DSpark → the served drafter: trained block drafter, k=5, trained for block 5 only
+drafter change → moves AL and T_draft, and the verify forward's routed experts → report all three
+"does a proposal, k, rejection or verification change raise AL past the bar?" ? drafter-acceptance : next
+"where does draft-side time go, what is left to cut?" ? draft-overhead : —
+AL bar → lever-sizing
+AL source load → load-choice
