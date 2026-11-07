@@ -5,8 +5,8 @@ A skill is a **node**. A node answers one question and links to its children. No
 ## 1. Node shape
 
 ```
-~/.hermes/skills/<category>/<node>/SKILL.md     # the node: <= 60 lines
-~/.hermes/skills/<category>/<node>/references/<topic>.md   # detail, loaded only when needed
+.agents/skills/<category>/<node>/SKILL.md     # the node: <= 60 lines
+.agents/skills/<category>/<node>/references/<topic>.md   # detail, loaded only when needed
 ```
 
 `SKILL.md` frontmatter:
@@ -46,7 +46,7 @@ Rules:
 
 ## 3. Tree
 
-- `TREE.md` at `~/.hermes/skills/<category>/` lists each node with its parent, one line each:
+- `TREE.md` at `.agents/skills/<category>/` lists each node with its parent, one line each:
   `<node> ← <parent> — <the one question it answers>`.
 - A child does not repeat the parent's rules; it assumes them.
 - A node with no children and nothing to route is a leaf and must be under 30 lines.
@@ -60,7 +60,7 @@ Rules:
 
 ## 5. Vocabulary
 
-`VOCAB.md` holds every term the tree uses, one line each: `term — definition — parent node`.
+`VOCAB.md`, beside this file at `.agents/skills/`, holds every term the tree uses, one line each: `term — definition — parent node`.
 
 - Reuse before coining. A new term needs an entry **and** a parent node in the same edit.
 - One meaning per term, one term per meaning. Synonyms are forbidden: they split the tree.

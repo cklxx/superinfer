@@ -8,6 +8,7 @@ version: 1.0.0
 DSpark → the served drafter: trained block drafter, k=5, trained for block 5 only
 drafter change → moves AL and T_draft, and the verify forward's routed experts → report all three
 "does a proposal, k, rejection or verification change raise AL past the bar?" ? drafter-acceptance : next
-"where does draft-side time go, what is left to cut?" ? draft-overhead : —
+"where does draft-side time go, what is left to cut?" ? draft-overhead : next
+"what does the verify width that k sets cost?" ? verify-width : —
 AL bar → lever-sizing
 AL source load → load-choice

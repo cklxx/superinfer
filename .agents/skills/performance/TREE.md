@@ -16,3 +16,6 @@ moe ← serving — Is the MoE question about cost, co-residency or lever status
 moe-cost ← moe — What sets MoE µs per layer?
 moe-co-residency ← moe — Can a kernel share SMs with the MoE kernels?
 moe-levers ← moe — Has this MoE lever been tried, and why did it close?
+verify-width ← step-anatomy — What does one more or fewer verify row cost, and can moving the width pay?
+correctness-gate ← claim-admissibility — Is this correctness result admissible, and is it still valid?
+scorecard ← claim-admissibility — Which headline cells can we publish today, and what must each number state?

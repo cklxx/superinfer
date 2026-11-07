@@ -6,7 +6,7 @@ version: 1.0.0
 # lever-sizing
 
 significance bar → 2% of tok/s; A stack: ~170 µs/step or AL +0.078 at step 8.5 ms, AL 3.881 ← MODEL (superinfer/docs/optimization-rules.md §1)
-significance bar on B → 0.02 × 5211 ≈ 104 µs/step ← MODEL (step from run 56); rules still quote 170
+significance bar on B → 0.02 × 4961 ≈ 99 µs/step ← MODEL (step from run 58 rk5, unprofiled); run 56's 5211 is nsys at ~136K context → 104, flips no verdict; rules still quote 170 (derivation: docs/reports/adaptive-verification-b.md §1)
 MODEL upper bound < bar → not built, unless already built and passing its gate
 headroom table → every kernel type ≥ 2% of verify kernel time gets a row; blocks + gaps reconcile to graph time within 5% ← policy (superinfer/docs/optimization-rules.md §2)
 verify forward size → 931 launches of 38 kernel types; top 15 types = 95% of kernel time ← MEASURED(run 19)

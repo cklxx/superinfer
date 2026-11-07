@@ -14,8 +14,9 @@ block verification → AL +0.0127 (3.9169 vs 3.9042), turns off draft-prep graph
 k=6 / k=7 with the block-5 drafter → closed ← MEASURED(run 58)
 chain vs tree drafts → trees never pay; chain k = 3–4 best ← MEASURED(pre-vLLM study 10-28)
 top-k grid / prefix-match sampling → bounded by Σ min(p, q) ← MODEL
-draft-prep graph on vs off → AL 3.8621/3.8676 vs 3.9042, one run each, unattributed ← MEASURED(run 24) → needs 3 interleaved repeats
-adaptive verification ? sized on B first; the A row ("~+1 ms/step") has no run id : —
+draft-prep graph on vs off → AL 3.8621/3.8676 vs 3.9042, one run each, unattributed ← MEASURED(run 24); the off arm has no shipped switch (post_forward_cudagraphs hard-coded True, model_state.py:67) → not reproducible; re-file, do not re-measure
+block verification repeat ? MODE=block in superinfer/bench/accept-repeat.sh, SEEDS 0–9 : —
+verify width, adaptive verification and what a verify row costs → verify-width
 temperature 0.6 → AL unmeasured → no AL claim at 0.6
 DSpark fine-tune → the open acceptance lever; no V4.1 trainer ready
 

@@ -41,6 +41,15 @@ parent node in the same edit. One meaning per term; synonyms are forbidden.
 - in-chain carry — a kernel's step saving measured inside the serving chain, not in isolation — performance/evidence-chain
 - safe stack — the B-base default bundle of wq_b fold, rowl, regrid and the DSpark temperature graph — performance/step-anatomy
 - dense pins — the per-shape DenseFp8Gemm tactic table shipped as `dense-pinned-v*` — performance/step-anatomy
+- verify row — one row of the target's forward at verify width; M = 6 at k=5 — performance/verify-width
+- c_v — the marginal cost of one verify row, µs/step — performance/verify-width
+- c_d — the marginal cost of one drafter position, µs/step — performance/verify-width
+- TTFT — first-token latency per request, p50 and p95 over the arm's profiling requests — performance/scorecard
+- tau — (AL − 1) / k, the mean fraction of drafted tokens accepted; derived, never measured separately — performance/scorecard
+- operating point — the concurrency, temperature and prompt regime a cell was measured at — performance/scorecard
+- concurrency — requests in flight on the node during an arm; c1 unless stated — performance/scorecard
+- mutant — a deliberately broken variant the gate must reject — performance/correctness-gate
+- bitwise — equal in every bit to stock vLLM on the same inputs — performance/correctness-gate
 
 ## Drafter
 
