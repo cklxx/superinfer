@@ -60,6 +60,7 @@ def run_level(
     temperature: float = 0.0,
     ignore_eos: bool = False,
     timeout: float = 3600.0,
+    metrics_url: str | None = None,
 ) -> dict:
     """Run one concurrency level and return its aggregate and goodput numbers."""
     prompt = perf.build_prompt(input_len)
@@ -76,10 +77,22 @@ def run_level(
             timeout=timeout,
         )
 
+    hits_before, queries_before = (
+        perf.scrape_prefix_cache(metrics_url) if metrics_url else (None, None)
+    )
     started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         results = list(pool.map(one, range(num_requests)))
     duration = time.perf_counter() - started
+    hits_after, queries_after = (
+        perf.scrape_prefix_cache(metrics_url) if metrics_url else (None, None)
+    )
+    cache_rate = None
+    if (
+        None not in (hits_before, queries_before, hits_after, queries_after)
+        and queries_after > queries_before
+    ):
+        cache_rate = (hits_after - hits_before) / (queries_after - queries_before)
 
     ok = [row for row in results if row.error is None]
     good = [row for row in ok if meets_slo(row, slo_ttft_ms, slo_itl_ms)]
@@ -105,6 +118,7 @@ def run_level(
         "itl_ms_p95": summary["itl_ms_p95"],
         "cost_per_million": None,
         "cost_per_goodput_million": None,
+        "cache_hit_rate": cache_rate,
     }
     if dollars_per_hour > 0:
         if level["agg_tps"] > 0:
@@ -127,7 +141,7 @@ def verdict_line(level: dict, label: str, input_len: int, slo: str) -> str:
         "agg_tps={tps:.1f} req_s={req:.2f} goodput_tps={gtps:.1f} "
         "goodput_req_s={greq:.2f} good={good}/{ok} slo={slo} "
         "ttft_p50={ttft}ms ttft_p95={ttft95}ms itl_p50={itl}ms itl_p95={itl95}ms "
-        "cost_per_m={cost} cost_per_goodput_m={gcost}".format(
+        "cost_per_m={cost} cost_per_goodput_m={gcost} cache_hit={cache}".format(
             label=label,
             c=level["concurrency"],
             inp=input_len,
@@ -145,6 +159,7 @@ def verdict_line(level: dict, label: str, input_len: int, slo: str) -> str:
             itl95=fmt(level["itl_ms_p95"], 2),
             cost=fmt(level["cost_per_million"], 2),
             gcost=fmt(level["cost_per_goodput_million"], 2),
+            cache=fmt(level["cache_hit_rate"], 3),
         )
     )
 
@@ -152,6 +167,11 @@ def verdict_line(level: dict, label: str, input_len: int, slo: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument(
+        "--metrics-url",
+        default=None,
+        help="Prometheus endpoint; defaults to <base-url>/metrics",
+    )
     parser.add_argument("--model", required=True)
     parser.add_argument("--input-len", type=int, default=1024)
     parser.add_argument("--output-len", type=int, default=256)
@@ -169,6 +189,7 @@ def main() -> int:
     args = parser.parse_args()
 
     levels = [int(value) for value in args.concurrency.split(",") if value]
+    metrics_url = args.metrics_url or (args.base_url.rstrip("/") + "/metrics")
     slo = f"ttft<={args.slo_ttft_ms:g}ms,itl<={args.slo_itl_ms:g}ms"
     rows = []
     for concurrency in levels:
@@ -185,6 +206,7 @@ def main() -> int:
                 temperature=args.temperature,
                 ignore_eos=args.ignore_eos,
                 timeout=args.timeout,
+                metrics_url=metrics_url,
             )
         level = run_level(
             args.base_url,
@@ -199,6 +221,7 @@ def main() -> int:
             temperature=args.temperature,
             ignore_eos=args.ignore_eos,
             timeout=args.timeout,
+            metrics_url=metrics_url,
         )
         rows.append(level)
         print(verdict_line(level, args.label, args.input_len, slo), flush=True)
@@ -217,6 +240,7 @@ def main() -> int:
                 "slo_itl_ms": args.slo_itl_ms,
                 "dollars_per_hour": args.dollars_per_hour,
                 "label": args.label,
+                "metrics_url": metrics_url,
             },
             "levels": rows,
         }

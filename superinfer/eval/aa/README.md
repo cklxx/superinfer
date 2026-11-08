@@ -14,7 +14,7 @@ the performance track; the capability track is not built yet.
 | output speed | tokens/s after the first token, using `usage.completion_tokens` |
 | end-to-end speed | output tokens / full request duration |
 | time per task | output tokens / end-to-end output speed (= request duration) |
-| cache-hit rate | `usage.prompt_tokens_details.cached_tokens / prompt_tokens` |
+| cache-hit rate | `usage.prompt_tokens_details.cached_tokens / prompt_tokens` when present, else the `vllm:prefix_cache_hits/queries_total` counter delta (`--metrics-url`, default `<base-url>/metrics`) |
 
 Token counts come from the server's `usage`, AA's convention since its 2026-11 revision.
 `--recount-o200k` adds a `tiktoken` `o200k_base` column when it is installed; it is not the

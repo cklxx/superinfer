@@ -23,9 +23,13 @@ class MockConfig:
     prompt_tokens: int = 1000
     usage_tokens: int | None = None  # override the reported count for mismatch tests
     cached_tokens: int = 0
+    cache_hit_fraction: float = 0.0  # share of prompt tokens reported as cache hits
 
 
 def _handler(config: MockConfig) -> type[BaseHTTPRequestHandler]:
+    state = {"hits": 0.0, "queries": 0.0}
+    lock = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
@@ -37,9 +41,35 @@ def _handler(config: MockConfig) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(line.encode())
             self.wfile.flush()
 
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path != "/metrics":
+                self.send_error(404)
+                return
+            with lock:
+                hits = state["hits"]
+                queries = state["queries"]
+            body = (
+                "# HELP vllm:prefix_cache_queries Prefix cache queries.\n"
+                "# TYPE vllm:prefix_cache_queries counter\n"
+                'vllm:prefix_cache_queries_total{model_name="mock",engine="0"} '
+                f"{queries:.0f}\n"
+                "# HELP vllm:prefix_cache_hits Prefix cache hits.\n"
+                "# TYPE vllm:prefix_cache_hits counter\n"
+                'vllm:prefix_cache_hits_total{model_name="mock",engine="0"} '
+                f"{hits:.0f}\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", 0))
             self.rfile.read(length)
+            with lock:
+                state["queries"] += config.prompt_tokens
+                state["hits"] += config.prompt_tokens * config.cache_hit_fraction
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()

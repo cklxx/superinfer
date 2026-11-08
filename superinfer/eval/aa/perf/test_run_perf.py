@@ -127,6 +127,52 @@ def test_run_measures_every_cell(endpoint):
     assert report["config"]["label"] == "mock"
 
 
+def test_scrape_metric_sums_labels_and_ignores_comments():
+    text = (
+        "# HELP vllm:prefix_cache_hits Prefix cache hits.\n"
+        "# TYPE vllm:prefix_cache_hits counter\n"
+        'vllm:prefix_cache_hits_total{engine="0"} 3\n'
+        'vllm:prefix_cache_hits_total{engine="1"} 4\n'
+        "other_metric 9\n"
+    )
+    assert perf.scrape_metric(text, "vllm:prefix_cache_hits_total") == 7.0
+    assert perf.scrape_metric(text, "vllm:prefix_cache_queries_total") is None
+
+
+def test_run_reports_the_metrics_cache_hit_rate():
+    server, url = mock_server.start(
+        mock_server.MockConfig(
+            ttft_s=0.001,
+            itl_s=0.001,
+            completion_tokens=4,
+            prompt_tokens=100,
+            cache_hit_fraction=0.5,
+        )
+    )
+    try:
+        args = argparse.Namespace(
+            base_url=url,
+            metrics_url=url + "/metrics",
+            model="mock",
+            input_lens="64",
+            output_len=4,
+            num_requests=2,
+            concurrency=1,
+            repeats=1,
+            warmup=1,
+            temperature=0.0,
+            ignore_eos=False,
+            timeout=60.0,
+            recount_o200k=False,
+            label="mock",
+            json_out=None,
+        )
+        report = perf.run(args)
+    finally:
+        server.shutdown()
+    assert report["cache_hit_rate_metrics"] == pytest.approx(0.5, abs=1e-6)
+
+
 def test_warmup_requests_are_not_recorded(endpoint):
     args = argparse.Namespace(
         base_url=endpoint,

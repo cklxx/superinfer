@@ -13,7 +13,12 @@ from superinfer.eval.aa.perf import run_perf as perf
 @pytest.fixture(scope="module")
 def endpoint():
     server, url = mock_server.start(
-        mock_server.MockConfig(ttft_s=0.005, itl_s=0.001, completion_tokens=10)
+        mock_server.MockConfig(
+            ttft_s=0.005,
+            itl_s=0.001,
+            completion_tokens=10,
+            cache_hit_fraction=0.5,
+        )
     )
     yield url
     server.shutdown()
@@ -50,7 +55,16 @@ def test_aggregate_throughput_scales_with_concurrency(endpoint):
 
 def test_goodput_is_a_subset_and_cost_uses_each_throughput(endpoint):
     level = lp.run_level(
-        endpoint, "mock", 64, 10, 2, 4, 1000.0, 100.0, dollars_per_hour=36.0
+        endpoint,
+        "mock",
+        64,
+        10,
+        2,
+        4,
+        1000.0,
+        100.0,
+        dollars_per_hour=36.0,
+        metrics_url=endpoint + "/metrics",
     )
     assert level["good_requests"] == 4
     assert level["goodput_tps"] == pytest.approx(level["agg_tps"])
@@ -58,9 +72,19 @@ def test_goodput_is_a_subset_and_cost_uses_each_throughput(endpoint):
         36.0 * 1e6 / (level["agg_tps"] * 3600.0)
     )
     assert level["cost_per_goodput_million"] == pytest.approx(level["cost_per_million"])
+    assert level["cache_hit_rate"] == pytest.approx(0.5, abs=1e-6)
 
     failed = lp.run_level(
-        endpoint, "mock", 64, 10, 2, 4, 0.001, 100.0, dollars_per_hour=36.0
+        endpoint,
+        "mock",
+        64,
+        10,
+        2,
+        4,
+        0.001,
+        100.0,
+        dollars_per_hour=36.0,
+        metrics_url=endpoint + "/metrics",
     )
     assert failed["good_requests"] == 0
     assert failed["goodput_tps"] == 0.0

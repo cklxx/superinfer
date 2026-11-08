@@ -57,6 +57,38 @@ class RequestResult:
     o200k_output_tokens: int | None = None
 
 
+def scrape_metric(text: str, name: str) -> float | None:
+    """Sum a Prometheus counter by name across label sets; None when absent."""
+    total = 0.0
+    found = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(name + "{"):
+            total += float(line.rsplit(" ", 1)[1])
+            found = True
+        elif line.startswith(name + " "):
+            total += float(line.split()[-1])
+            found = True
+    return total if found else None
+
+
+def scrape_prefix_cache(
+    metrics_url: str, timeout: float = 10.0
+) -> tuple[float | None, float | None]:
+    """Return (hits, queries) for vLLM's prefix cache; (None, None) if unavailable."""
+    try:
+        with urllib.request.urlopen(metrics_url, timeout=timeout) as response:
+            text = response.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - metrics are optional
+        return None, None
+    return (
+        scrape_metric(text, "vllm:prefix_cache_hits_total"),
+        scrape_metric(text, "vllm:prefix_cache_queries_total"),
+    )
+
+
 def build_prompt(target_tokens: int, tokenizer: Any | None = None) -> str:
     """Repeat a filler sentence until it reaches roughly `target_tokens` tokens.
 
@@ -246,6 +278,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             with lock:
                 rows.append(result)
 
+    metrics_url = getattr(args, "metrics_url", None) or (
+        args.base_url.rstrip("/") + "/metrics"
+    )
+    hits_before, queries_before = scrape_prefix_cache(metrics_url)
+
     started = time.time()
     for input_len in input_lens:
         for _ in range(args.warmup):
@@ -259,6 +296,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             f"AA-PERF: repeat {repeat + 1}/{args.repeats} done, {len(rows)} requests",
             flush=True,
         )
+
+    hits_after, queries_after = scrape_prefix_cache(metrics_url)
+    cache_rate = None
+    if (
+        None not in (hits_before, queries_before, hits_after, queries_after)
+        and queries_after > queries_before
+    ):
+        cache_rate = (hits_after - hits_before) / (queries_after - queries_before)
 
     cells = []
     for input_len in input_lens:
@@ -280,6 +325,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "temperature": args.temperature,
             "ignore_eos": args.ignore_eos,
             "label": args.label,
+            "metrics_url": metrics_url,
             "wall_s": time.time() - started,
             "deviation": (
                 "AA uses trailing-window medians (72 h; 14 days at 100K); these are "
@@ -287,6 +333,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             ),
         },
         "cells": cells,
+        "cache_hit_rate_metrics": cache_rate,
         "requests": [asdict(row) for row in rows],
     }
 
@@ -324,6 +371,11 @@ def verdict_lines(report: dict[str, Any]) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument(
+        "--metrics-url",
+        default=None,
+        help="Prometheus endpoint; defaults to <base-url>/metrics",
+    )
     parser.add_argument("--model", required=True)
     parser.add_argument("--input-lens", default=DEFAULT_INPUT_LENS)
     parser.add_argument("--output-len", type=int, default=256)
@@ -342,6 +394,8 @@ def main() -> int:
     report = run(args)
     for line in verdict_lines(report):
         print(line)
+    if report.get("cache_hit_rate_metrics") is not None:
+        print(f"AA-PERF-CACHE: rate={report['cache_hit_rate_metrics']:.3f}")
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=1, sort_keys=True))
