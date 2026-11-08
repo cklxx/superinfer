@@ -58,6 +58,13 @@ Every GPU experiment answers these before it is funded:
 If there is no clear answer to 5, the experiment is not run (or it is piggybacked on one that
 already has a decision).
 
+## Report (`report.py`)
+
+`report.py --perf perf.json --throughput throughput.json` renders the two AA-style tables
+(serving performance per input length, throughput per concurrency) and the trailing-window
+deviation note. Each runner already prints a sha256 for its JSON, so a report can name the
+artifacts it came from.
+
 ## Cost (`cost.py`)
 
 - `blended_price(cache, input, output)` — AA's 7:2:1 cache-hit:input:output blend.
