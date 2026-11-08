@@ -1,7 +1,49 @@
 {
   "budget_min": 165,
   "self_destruct": true,
-  "experiment": "sweep-1k-10k-100k",
+  "runs": 1,
+  "experiment": "aa-4-workloads",
+  "aa": {
+    "source": "https://artificialanalysis.ai/methodology/performance-benchmarking",
+    "workloads": [
+      {
+        "id": "1k",
+        "input_len": 1000,
+        "output_len": 1000,
+        "min_output": 1000,
+        "num_prompts": 32,
+        "definition": "~1,000 input tokens and at least 1,000 answer tokens"
+      },
+      {
+        "id": "10k",
+        "input_len": 10000,
+        "output_len": 1500,
+        "min_output": 1500,
+        "num_prompts": 16,
+        "definition": "~10,000 input tokens and at least 1,500 answer tokens"
+      },
+      {
+        "id": "100k",
+        "input_len": 100000,
+        "output_len": 2000,
+        "min_output": 2000,
+        "num_prompts": 16,
+        "definition": "~100,000 input tokens and at least 2,000 answer tokens"
+      },
+      {
+        "id": "vision",
+        "input_len": 1000,
+        "output_len": 1000,
+        "min_output": 1000,
+        "definition": "one 1-megapixel image plus ~1,000 input tokens, 1,000 output tokens",
+        "not_aa": "the pinned serve sets language_model_only=true, vllm bench serve's datasets are text-only, and this plan carries no image path; a 1 MP vision request cannot be issued, so the workload is not run"
+      }
+    ],
+    "concurrency": [1, 4, 8, 10, 16],
+    "single_concurrency": 1,
+    "parallel_concurrency": 10,
+    "parallel_workload": "1k"
+  },
   "serve": {
     "_benchmark_name": "dspark-tp4-pinned",
     "model": "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -23,113 +65,6 @@
     "safetensors_load_strategy": "prefetch",
     "disable_uvicorn_access_log": true
   },
-  "bench": [
-    {
-      "_benchmark_name": "1K-c1",
-      "random_input_len": 1024,
-      "random_output_len": 256,
-      "max_concurrency": 1,
-      "num_prompts": 80
-    },
-    {
-      "_benchmark_name": "1K-c2",
-      "random_input_len": 1024,
-      "random_output_len": 256,
-      "max_concurrency": 2,
-      "num_prompts": 80
-    },
-    {
-      "_benchmark_name": "1K-c4",
-      "random_input_len": 1024,
-      "random_output_len": 256,
-      "max_concurrency": 4,
-      "num_prompts": 80
-    },
-    {
-      "_benchmark_name": "1K-c8",
-      "random_input_len": 1024,
-      "random_output_len": 256,
-      "max_concurrency": 8,
-      "num_prompts": 80
-    },
-    {
-      "_benchmark_name": "1K-c16",
-      "random_input_len": 1024,
-      "random_output_len": 256,
-      "max_concurrency": 16,
-      "num_prompts": 96
-    },
-    {
-      "_benchmark_name": "10K-c1",
-      "random_input_len": 10240,
-      "random_output_len": 256,
-      "max_concurrency": 1,
-      "num_prompts": 16
-    },
-    {
-      "_benchmark_name": "10K-c2",
-      "random_input_len": 10240,
-      "random_output_len": 256,
-      "max_concurrency": 2,
-      "num_prompts": 16
-    },
-    {
-      "_benchmark_name": "10K-c4",
-      "random_input_len": 10240,
-      "random_output_len": 256,
-      "max_concurrency": 4,
-      "num_prompts": 16
-    },
-    {
-      "_benchmark_name": "10K-c8",
-      "random_input_len": 10240,
-      "random_output_len": 256,
-      "max_concurrency": 8,
-      "num_prompts": 16
-    },
-    {
-      "_benchmark_name": "10K-c16",
-      "random_input_len": 10240,
-      "random_output_len": 256,
-      "max_concurrency": 16,
-      "num_prompts": 32
-    },
-    {
-      "_benchmark_name": "100K-c1",
-      "random_input_len": 75776,
-      "random_output_len": 256,
-      "max_concurrency": 1,
-      "num_prompts": 8
-    },
-    {
-      "_benchmark_name": "100K-c2",
-      "random_input_len": 75776,
-      "random_output_len": 256,
-      "max_concurrency": 2,
-      "num_prompts": 8
-    },
-    {
-      "_benchmark_name": "100K-c4",
-      "random_input_len": 75776,
-      "random_output_len": 256,
-      "max_concurrency": 4,
-      "num_prompts": 8
-    },
-    {
-      "_benchmark_name": "100K-c8",
-      "random_input_len": 75776,
-      "random_output_len": 256,
-      "max_concurrency": 8,
-      "num_prompts": 8
-    },
-    {
-      "_benchmark_name": "100K-c16",
-      "random_input_len": 75776,
-      "random_output_len": 256,
-      "max_concurrency": 16,
-      "num_prompts": 16
-    }
-  ],
   "bench_common": {
     "backend": "openai-chat",
     "endpoint": "/v1/chat/completions",
@@ -137,47 +72,24 @@
     "ignore_eos": true,
     "metric_percentiles": "50,90,95,99",
     "save_result": true,
+    "save_detailed": true,
     "disable_tqdm": true
   },
   "extra": [
     {
       "name": "real160-p95",
       "why": "run 58 recorded only 50,90,99, so TTFT p95 has never existed",
-      "cmd": [
-        "python",
-        "superinfer/bench/real_load/real_load.py",
-        "prepare",
-        "{out}/real160",
-        "http://127.0.0.1:8000"
-      ]
+      "cmd": ["python", "superinfer/bench/real_load/real_load.py", "prepare", "{out}/real160", "http://127.0.0.1:8000"]
     },
     {
       "name": "gsm8k-c1",
       "why": "quality and latency must share one operating point",
-      "cmd": [
-        "python",
-        "superinfer/bench/q1_gsm8k.py",
-        "run",
-        "--eval",
-        "tests/evals/gsm8k/gsm8k_eval.py",
-        "--label",
-        "c1",
-        "--output",
-        "{out}/gsm8k-c1.json",
-        "--num-questions",
-        "250",
-        "--max-concurrency",
-        "1"
-      ]
+      "cmd": ["python", "superinfer/bench/q1_gsm8k.py", "run", "--eval", "tests/evals/gsm8k/gsm8k_eval.py", "--label", "c1", "--output", "{out}/gsm8k-c1.json", "--num-questions", "250", "--max-concurrency", "1"]
     },
     {
       "name": "real-al",
       "why": "3.512 is the synthetic sampler's forced acceptance, not a served AL",
-      "cmd": [
-        "bash",
-        "superinfer/spec_graph/h200_rejection_ab.sh",
-        "{out}/real-al"
-      ]
+      "cmd": ["bash", "superinfer/spec_graph/h200_rejection_ab.sh", "{out}/real-al"]
     }
   ]
 }
