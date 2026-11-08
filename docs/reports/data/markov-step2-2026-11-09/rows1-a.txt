@@ -1,0 +1,7 @@
+MEASURED NVIDIA H200: Markov loop, 5 positions, rows 1, tp 4 slice, cold L2 per replay, us per loop (median of 20 blocks x 30): stock 176.37, shard-cublas 54.70, shard-fused 57.45
+SAVING shard-cublas vs stock: +121.70 us, 95% CI [+121.59, +121.80] (half-width 0.11, 20 paired blocks); minus exchange MODEL 19.5 us: +102.20 us, CI [+102.09, +102.30]
+MARKOV-HARNESS-GATE shard-cublas FAIL: need mean >= 170, half-width <= 85, CI meets [85, 233] (CLAIMS record 2)
+SAVING shard-fused vs stock: +118.92 us, 95% CI [+118.81, +119.03] (half-width 0.11, 20 paired blocks); minus exchange MODEL 19.5 us: +99.42 us, CI [+99.31, +99.53]
+MARKOV-HARNESS-GATE shard-fused FAIL: need mean >= 170, half-width <= 85, CI meets [101, 260] (CLAIMS record 1)
+shard kernel: 56 regs, 0 spills (last compiled)
+MARKOV-HARNESS DONE

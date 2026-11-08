@@ -1,0 +1,7 @@
+downloading uv 0.13.7 x86_64-unknown-linux-gnu
+installing to /data/venv.dl/uv
+  uv
+  uvx
+everything's installed!
+/data/venv.dl/vllm-0.32.1rc1.dev537+g51d2a8559-cp38-abi3-manylinux_2_28_x86_64.whl: OK
+RUNTIME-VENV PASS: /data/venv (0.32.1rc1.dev537+g51d2a8559)
