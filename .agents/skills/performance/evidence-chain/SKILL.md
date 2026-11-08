@@ -5,14 +5,17 @@ version: 1.0.0
 ---
 # evidence-chain
 
-an isolated gain is not a serving gain: lean MoE + dense pins carried −165 of ~365 µs/step isolated into e2e (≈45%), so read the carry ratio before the gain ← MEASURED(run 57)
+Read the carry ratio before the gain: lean MoE + dense pins carried −165 of ~365 µs/step isolated into e2e (≈45%), so halve any isolated number before it enters a plan ← MEASURED(run 57)
 chain → MODEL → harness → serving stamps → matched step delta → e2e A/B; stop at the first failed link — the unrun link is where the credit dies
 each link → predeclared interval [L, U], L > 0, frozen before renting
 interval test → observed CI intersects [0.8L, 1.2U] with 95% half-width ≤ ½ minimum worthwhile gain ← policy (superinfer/docs/verification-protocol.md §2)
 step link → critical-path saving, not summed kernel time
 e2e link → improvement CI excludes 0 and its lower bound > minimum worthwhile gain
-a MODEL price is not immune: fused all-reduce + mHC carried ≈37% of MODEL, so over half is lost in the same chain ← MEASURED(run 12)
 per-kernel in-chain carry ← MEASURED(run 57 traces) only; chain stand-ins failed calibration → harness-conditions
+
+a MODEL price is not immune: fused all-reduce + mHC carried ≈37% of MODEL, so over half is lost in the same chain ← MEASURED(run 12)
+
+stop at the first failed link: an unrun link is unknown, not zero, and a chain stand-in cannot fill it → harness-conditions
 
 why a MODEL missed (six classes, with cases) → references/why-models-miss.md
 a full chain that passed, link by link → references/next-n6-chain.md
