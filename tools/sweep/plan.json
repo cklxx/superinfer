@@ -3,34 +3,132 @@
   "self_destruct": true,
   "experiment": "sweep-1k-10k-100k",
   "serve": {
-    "_benchmark_name": "dspark-tp4",
+    "_benchmark_name": "dspark-tp4-pinned",
     "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "served_model_name": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "host": "0.0.0.0",
+    "port": 8000,
     "tensor_parallel_size": 4,
-    "max_num_seqs": 64,
-    "gpu_memory_utilization": 0.90,
-    "trust_remote_code": true
+    "language_model_only": true,
+    "tokenizer_mode": "deepseek_v41",
+    "tool_call_parser": "deepseek_v41",
+    "enable_auto_tool_choice": true,
+    "reasoning_parser": "deepseek_v41",
+    "engram_config": "{\"cpu_offload\": true}",
+    "speculative_config": "{\"method\": \"dspark\", \"num_speculative_tokens\": 5, \"draft_sample_method\": \"probabilistic\", \"rejection_sample_method\": \"standard\", \"enable_adaptive_verification\": false}",
+    "max_model_len": 1048576,
+    "max_cudagraph_capture_size": 64,
+    "max_num_batched_tokens": 4096,
+    "max_num_seqs": 16,
+    "safetensors_load_strategy": "prefetch",
+    "disable_uvicorn_access_log": true
   },
   "bench": [
-    {"_benchmark_name": "1K-c1", "random_input_len": 1024, "random_output_len": 256, "max_concurrency": 1, "num_prompts": 80},
-    {"_benchmark_name": "1K-c2", "random_input_len": 1024, "random_output_len": 256, "max_concurrency": 2, "num_prompts": 80},
-    {"_benchmark_name": "1K-c4", "random_input_len": 1024, "random_output_len": 256, "max_concurrency": 4, "num_prompts": 80},
-    {"_benchmark_name": "1K-c8", "random_input_len": 1024, "random_output_len": 256, "max_concurrency": 8, "num_prompts": 80},
-    {"_benchmark_name": "1K-c16", "random_input_len": 1024, "random_output_len": 256, "max_concurrency": 16, "num_prompts": 96},
-    {"_benchmark_name": "1K-c32", "random_input_len": 1024, "random_output_len": 256, "max_concurrency": 32, "num_prompts": 128},
-
-    {"_benchmark_name": "10K-c1", "random_input_len": 10240, "random_output_len": 256, "max_concurrency": 1, "num_prompts": 16},
-    {"_benchmark_name": "10K-c2", "random_input_len": 10240, "random_output_len": 256, "max_concurrency": 2, "num_prompts": 16},
-    {"_benchmark_name": "10K-c4", "random_input_len": 10240, "random_output_len": 256, "max_concurrency": 4, "num_prompts": 16},
-    {"_benchmark_name": "10K-c8", "random_input_len": 10240, "random_output_len": 256, "max_concurrency": 8, "num_prompts": 16},
-    {"_benchmark_name": "10K-c16", "random_input_len": 10240, "random_output_len": 256, "max_concurrency": 16, "num_prompts": 32},
-    {"_benchmark_name": "10K-c32", "random_input_len": 10240, "random_output_len": 256, "max_concurrency": 32, "num_prompts": 32},
-
-    {"_benchmark_name": "100K-c1", "random_input_len": 75776, "random_output_len": 256, "max_concurrency": 1, "num_prompts": 8},
-    {"_benchmark_name": "100K-c2", "random_input_len": 75776, "random_output_len": 256, "max_concurrency": 2, "num_prompts": 8},
-    {"_benchmark_name": "100K-c4", "random_input_len": 75776, "random_output_len": 256, "max_concurrency": 4, "num_prompts": 8},
-    {"_benchmark_name": "100K-c8", "random_input_len": 75776, "random_output_len": 256, "max_concurrency": 8, "num_prompts": 8},
-    {"_benchmark_name": "100K-c16", "random_input_len": 75776, "random_output_len": 256, "max_concurrency": 16, "num_prompts": 16},
-    {"_benchmark_name": "100K-c32", "random_input_len": 75776, "random_output_len": 256, "max_concurrency": 32, "num_prompts": 16}
+    {
+      "_benchmark_name": "1K-c1",
+      "random_input_len": 1024,
+      "random_output_len": 256,
+      "max_concurrency": 1,
+      "num_prompts": 80
+    },
+    {
+      "_benchmark_name": "1K-c2",
+      "random_input_len": 1024,
+      "random_output_len": 256,
+      "max_concurrency": 2,
+      "num_prompts": 80
+    },
+    {
+      "_benchmark_name": "1K-c4",
+      "random_input_len": 1024,
+      "random_output_len": 256,
+      "max_concurrency": 4,
+      "num_prompts": 80
+    },
+    {
+      "_benchmark_name": "1K-c8",
+      "random_input_len": 1024,
+      "random_output_len": 256,
+      "max_concurrency": 8,
+      "num_prompts": 80
+    },
+    {
+      "_benchmark_name": "1K-c16",
+      "random_input_len": 1024,
+      "random_output_len": 256,
+      "max_concurrency": 16,
+      "num_prompts": 96
+    },
+    {
+      "_benchmark_name": "10K-c1",
+      "random_input_len": 10240,
+      "random_output_len": 256,
+      "max_concurrency": 1,
+      "num_prompts": 16
+    },
+    {
+      "_benchmark_name": "10K-c2",
+      "random_input_len": 10240,
+      "random_output_len": 256,
+      "max_concurrency": 2,
+      "num_prompts": 16
+    },
+    {
+      "_benchmark_name": "10K-c4",
+      "random_input_len": 10240,
+      "random_output_len": 256,
+      "max_concurrency": 4,
+      "num_prompts": 16
+    },
+    {
+      "_benchmark_name": "10K-c8",
+      "random_input_len": 10240,
+      "random_output_len": 256,
+      "max_concurrency": 8,
+      "num_prompts": 16
+    },
+    {
+      "_benchmark_name": "10K-c16",
+      "random_input_len": 10240,
+      "random_output_len": 256,
+      "max_concurrency": 16,
+      "num_prompts": 32
+    },
+    {
+      "_benchmark_name": "100K-c1",
+      "random_input_len": 75776,
+      "random_output_len": 256,
+      "max_concurrency": 1,
+      "num_prompts": 8
+    },
+    {
+      "_benchmark_name": "100K-c2",
+      "random_input_len": 75776,
+      "random_output_len": 256,
+      "max_concurrency": 2,
+      "num_prompts": 8
+    },
+    {
+      "_benchmark_name": "100K-c4",
+      "random_input_len": 75776,
+      "random_output_len": 256,
+      "max_concurrency": 4,
+      "num_prompts": 8
+    },
+    {
+      "_benchmark_name": "100K-c8",
+      "random_input_len": 75776,
+      "random_output_len": 256,
+      "max_concurrency": 8,
+      "num_prompts": 8
+    },
+    {
+      "_benchmark_name": "100K-c16",
+      "random_input_len": 75776,
+      "random_output_len": 256,
+      "max_concurrency": 16,
+      "num_prompts": 16
+    }
   ],
   "bench_common": {
     "backend": "openai-chat",
@@ -45,17 +143,41 @@
     {
       "name": "real160-p95",
       "why": "run 58 recorded only 50,90,99, so TTFT p95 has never existed",
-      "cmd": ["python", "superinfer/bench/real_load/real_load.py", "prepare", "{out}/real160", "http://127.0.0.1:8000"]
+      "cmd": [
+        "python",
+        "superinfer/bench/real_load/real_load.py",
+        "prepare",
+        "{out}/real160",
+        "http://127.0.0.1:8000"
+      ]
     },
     {
       "name": "gsm8k-c1",
       "why": "quality and latency must share one operating point",
-      "cmd": ["python", "superinfer/bench/q1_gsm8k.py", "run", "--eval", "tests/evals/gsm8k/gsm8k_eval.py", "--label", "c1", "--output", "{out}/gsm8k-c1.json", "--num-questions", "250", "--max-concurrency", "1"]
+      "cmd": [
+        "python",
+        "superinfer/bench/q1_gsm8k.py",
+        "run",
+        "--eval",
+        "tests/evals/gsm8k/gsm8k_eval.py",
+        "--label",
+        "c1",
+        "--output",
+        "{out}/gsm8k-c1.json",
+        "--num-questions",
+        "250",
+        "--max-concurrency",
+        "1"
+      ]
     },
     {
       "name": "real-al",
       "why": "3.512 is the synthetic sampler's forced acceptance, not a served AL",
-      "cmd": ["bash", "superinfer/spec_graph/h200_rejection_ab.sh", "{out}/real-al"]
+      "cmd": [
+        "bash",
+        "superinfer/spec_graph/h200_rejection_ab.sh",
+        "{out}/real-al"
+      ]
     }
   ]
 }

@@ -15,11 +15,22 @@ import run_plan  # noqa: E402
 PLAN = Path(__file__).resolve().parents[2] / "tools" / "sweep" / "plan.json"
 
 
-def test_the_shipped_plan_has_eighteen_cells_and_validates():
+def test_the_shipped_plan_validates_and_stays_under_the_server_seq_cap():
     plan = run_plan.load_plan(PLAN)
-    assert len(plan["bench"]) == 18
-    assert {c["max_concurrency"] for c in plan["bench"]} == {1, 2, 4, 8, 16, 32}
+    assert len(plan["bench"]) == 15
+    assert {c["max_concurrency"] for c in plan["bench"]} == {1, 2, 4, 8, 16}
     assert {c["random_input_len"] for c in plan["bench"]} == {1024, 10240, 75776}
+    # the served config caps concurrency, so a cell above it would measure the cap, not the model
+    assert max(c["max_concurrency"] for c in plan["bench"]) <= plan["serve"]["max_num_seqs"]
+
+
+def test_the_serve_params_are_the_pinned_dspark_command():
+    serve = run_plan.load_plan(PLAN)["serve"]
+    import json as _json
+    spec = _json.loads(serve["speculative_config"])
+    assert spec["method"] == "dspark" and spec["num_speculative_tokens"] == 5
+    assert spec["rejection_sample_method"] == "standard"  # real acceptance, not the synthetic sampler
+    assert serve["tokenizer_mode"] == "deepseek_v41" and serve["tensor_parallel_size"] == 4
 
 
 def test_a_cell_missing_concurrency_is_rejected(tmp_path):
@@ -34,9 +45,9 @@ def test_a_cell_missing_concurrency_is_rejected(tmp_path):
 def test_bench_params_carry_common_flags_and_a_unique_result_file(tmp_path):
     plan = run_plan.load_plan(PLAN)
     rows = run_plan.bench_params(plan, tmp_path)
-    assert len(rows) == 18
+    assert len(rows) == 15
     assert all(row["metric_percentiles"] == "50,90,95,99" for row in rows)
-    assert len({row["result_filename"] for row in rows}) == 18
+    assert len({row["result_filename"] for row in rows}) == 15
     assert rows[0]["result_dir"] == str(tmp_path / "bench")
 
 
