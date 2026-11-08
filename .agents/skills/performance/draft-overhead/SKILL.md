@@ -5,7 +5,7 @@ version: 1.0.0
 ---
 # draft-overhead
 
-outside verify is ~910 µs (18% of the step) and the drafter graph's true idle is 55.1 µs/step; even removing all of it is ~1% of the step, so read the true idle first — it caps the draft graph's return ← MEASURED(runs 56/57)
+Read the drafter graph's true idle first: outside verify is ~910 µs (18% of the step) and the true idle is 55.1 µs/step, so removing all of it is ~1% and that caps the draft graph's return ← MEASURED(runs 56/57)
 outside-verify total → step-anatomy
 drafter graph true idle → 55.1 µs/step: 36.4 at 5 cuBLAS stream-K memsets around Markov bias GEMMs, 8.3 first QNormRope boundary, 37.7 over ~90 non-PDL boundaries ← MEASURED(run 57)
 draft-prep CUDA graph → +2.43% tok/s → default ← MEASURED(run 17)
@@ -16,5 +16,8 @@ decode prep as a graph → +10 µs/step → parked ← MEASURED(1×H200 NVL, 11-
 eager tail graphed → −30..−40 µs/step; graph24 + graph94 merge → −5..−15 ← MODEL (run 57 tracea) → building
 memset-free split-vocab Markov bias GEMV → −25..−36 µs/step ← MODEL → open
 whole step as one graph → sized (A outside-graph time: step-anatomy references/a-stack-step.md)
-draft heads → 96–99% of 4.04 TB/s look closed, but the Markov bias loop is the exception; do not reopen the heads ← MEASURED(run 24)
+
+draft heads at 96–99% of 4.04 TB/s → closed, but the Markov bias loop is the exception; do not reopen the heads ← MEASURED(run 24)
 TP-sharded Markov head → +98.6 µs/step net of a 19.5 µs exchange, below the ~99 µs B bar → closed; do not reopen without cutting the exchange ← MEASURED(run 25); its two unpinned preconditions → references/markov-shard-preconditions.md
+
+a draft-side lever must fit inside the 55.1 µs/step true idle → size it there; a graph or head change that leaves the idle untouched cannot reach the bar
