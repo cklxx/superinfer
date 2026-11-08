@@ -1,0 +1,46 @@
+{
+  "version": "0.1.0",
+  "why": "An LLM benchmark we can defend: open task definitions, deterministic checks where possible, time and cost per completed task, variance across repeats.",
+  "price_input_per_mtok": 0.0,
+  "price_output_per_mtok": 0.0,
+  "price_note": "Set from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number.",
+  "repeats": 3,
+  "workloads": [
+    {
+      "name": "code-edit",
+      "kind": "single-turn",
+      "question": "Can it change one function so a hidden test passes?",
+      "dataset": "tools/benchsuite/data/code-edit.jsonl",
+      "fields": {"prompt": "prompt", "reference": "test_file", "check": "pytest"},
+      "scorer": "test-pass",
+      "tasks": 40
+    },
+    {
+      "name": "repo-qa",
+      "kind": "single-turn",
+      "question": "Can it answer a question whose answer is in the repo?",
+      "dataset": "tools/benchsuite/data/repo-qa.jsonl",
+      "fields": {"prompt": "prompt", "reference": "answers", "check": "any-of"},
+      "scorer": "exact-match",
+      "tasks": 100
+    },
+    {
+      "name": "tool-use",
+      "kind": "multi-step",
+      "question": "Does a multi-turn tool workflow end in the required state?",
+      "dataset": "tools/benchsuite/data/tool-use.jsonl",
+      "fields": {"prompt": "prompt", "reference": "expected_state", "check": "state"},
+      "scorer": "state-match",
+      "tasks": 25
+    },
+    {
+      "name": "math",
+      "kind": "single-turn",
+      "question": "Does the final number equal the reference?",
+      "dataset": "tools/benchsuite/data/math.jsonl",
+      "fields": {"prompt": "prompt", "reference": "answer", "check": "numeric"},
+      "scorer": "numeric-match",
+      "tasks": 100
+    }
+  ]
+}
