@@ -221,13 +221,15 @@ cause, since a trace with no GPU work in it has no kernel table.
 ## 7. Cost
 
 Credit before the instance was created: **$77.59130303496227** (read in the same shell
-immediately before the create call). Credit after destroy: **$8.910266427959868** (read
-immediately after it). Dollars paid: **$68.6810366070024** for an instance alive from 2026-11-08T01:28:34Z to
-2026-11-08T03:45:30Z (2h16m56s, 2.2822 h), on a credit-only account. At the billed
-$29.388706140350877/h, 2.2822 h of rent is $67.07, so $1.61 (2.4%) of the credit delta is not
-explained by the quoted rate; Vast's invoice line items are not readable with this API key
-(`billing_read` permission is not granted), so it is not itemized here. The delta, not the
-rate arithmetic, is what was paid.
+immediately before the create call). Credit settled after destroy: **$7.001615527960439**.
+Dollars paid: **$70.58968750700183** for an instance alive from 2026-11-08T01:28:34Z to
+2026-11-08T03:45:30Z (2h16m56s, 2.2822 h), on a credit-only account. An immediate post-destroy
+reading was $8.910266427959868; Vast's final metering settled $1.908651 more, and the balance was
+re-read at 06:35Z with no instances running. At the billed $29.388706140350877/h, 2.2822 h of
+rent is $67.07, so $3.52 (5.0%) is not explained by the quoted rate; Vast's invoice line items
+are not readable with this API key (`billing_read` permission is not granted), so the remainder
+is not itemized and may include late settlement from earlier rentals on the account. The settled
+delta, not the rate arithmetic, is what was paid.
 
 The driver's `self_destruct` could not run (no `vastai` binary on the host), so the client
 destroyed instance 59648082 explicitly at 03:45:15Z and `vastai show instances` was re-read
