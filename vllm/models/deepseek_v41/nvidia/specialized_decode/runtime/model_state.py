@@ -12,9 +12,11 @@
   (``metadata_graphs``), recorded with the inner CUDA graphs and replayed in
   place of the eager build;
 - no replay-start upload for decode steps whose starts are known to be zero;
-- the DSpark post-forward CUDA graphs (``post_forward_cudagraphs``).
+- the DSpark post-forward CUDA graphs (``post_forward_cudagraphs``), which
+  ``SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0`` turns off.
 """
 
+import os
 from dataclasses import replace
 from typing import Any
 
@@ -61,10 +63,17 @@ def padded_decode_batch(
     )
 
 
+# Model Runner V2 captures the DSpark post-forward region (sampling,
+# postprocess_sampled and the draft input preparation) into CUDA graphs.
+# Default on: this state exists only on SM90 and SM103, both of which are
+# supported, so the switch is not capability-gated like the serving flags.
+_POST_FORWARD_CUDAGRAPHS = (
+    os.environ.get("SUPERINFER_DSPARK_POST_FORWARD_GRAPH", "1") == "1"
+)
+
+
 class DeepseekV41SpecializedDecodeModelState(DeepseekV41ModelState):
-    # Model Runner V2 captures the DSpark post-forward region (sampling,
-    # postprocess_sampled and the draft input preparation) into CUDA graphs.
-    post_forward_cudagraphs = True
+    post_forward_cudagraphs = _POST_FORWARD_CUDAGRAPHS
 
     def __init__(
         self,
