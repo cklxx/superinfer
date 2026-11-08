@@ -34,7 +34,7 @@ rendering and the last-turn split.
 
 ## Measured (run `cpu-replay-6d90e9a2`)
 
-```
+```text
 k=3 DRAFTER-REPLAY: k=3 steps=1918 drafts=1707 acceptance_length=0.668 verify_steps=1401 served_al=1.369 accept_rate=0.250 per_position=[662, 390, 229]
 k=5 DRAFTER-REPLAY: k=5 steps=1918 drafts=1707 acceptance_length=0.782 verify_steps=1354 served_al=1.417 accept_rate=0.176 per_position=[662, 390, 229, 134, 84]
 k=6 DRAFTER-REPLAY: k=6 steps=1918 drafts=1707 acceptance_length=0.801 verify_steps=1354 served_al=1.417 accept_rate=0.150 per_position=[662, 390, 229, 134, 84, 37]
@@ -84,6 +84,50 @@ the served AL unchanged at 1.417.
 because the last assistant turn of a trajectory is short (median 26 tokens). Given the length trend,
 the served mix (mean 274 output tokens) should score lower, not higher.
 
+## The shipped suffix tree, replayed (run `cpu-tree-6d90e9a2`)
+
+The lookup above is hand-written. vLLM ships a different proposer:
+[`vllm/v1/spec_decode/suffix_decoding.py`](../../vllm/v1/spec_decode/suffix_decoding.py) wraps
+Snowflake's `arctic_inference.suffix_decoding.SuffixDecodingCache` (arctic-inference 0.3.0), a
+suffix tree per prompt plus a global cache of past responses, with the speculation length bounded
+by the match and an optional tree draft whose `parents` let a verifier accept several branches in
+one step. `suffix_tree_replay.py` replays that implementation on the same trace with its shipped
+defaults (`max_tree_depth=24`, `max_spec_factor=1.0`, `min_token_prob=0.1`, k=5), using the
+package's own served-loop convention (accepted drafts plus one bonus token per verify step).
+
+| Draft | Global cache | Verify steps | Matched tokens | Served AL | Match rate |
+| --- | --- | ---: | ---: | ---: | ---: |
+| tree | off | 1,496 | 501 | 1.282 | 21.9% |
+| single path | off | 1,496 | 501 | 1.282 | 22.2% |
+| tree | on | 661 | 1,346 | 2.902 | 66.1% |
+| single path | on | 660 | 1,348 | 2.906 | 66.5% |
+| single path, k=10 | on | 560 | 1,403 | 3.425 | 59.8% |
+
+Matched tokens are draft tokens on the true path, out of 1,918 output tokens. The tree draft and
+the single path agree to within 2 tokens: at k=5 the true continuation is the most likely path, so
+alternative branches add verification cost, not acceptance.
+
+The cache-on rows are not transferable. The trace's 93 records end in only **11 distinct outputs**:
+1,888 of 1,918 output tokens (98.4%) repeat a text already in the trace, and the most common one
+appears 48 times. A warm global response cache is copying the same few endings. Three checks
+separate the effect (MEASURED, `cpu-tree-6d90e9a2`):
+
+| Replay | Tokens | Steps | Matched | Served AL |
+| --- | ---: | ---: | ---: | ---: |
+| every record, cache off | 1,918 | 1,496 | 501 | 1.282 |
+| one record per distinct output, cache off | 359 | 293 | 72 | 1.225 |
+| one record per distinct output, cache on | 359 | 183 | 183 | 1.962 |
+| cache warmed on 5 distinct outputs, evaluated on the other 6 | 281 | 140 | 144 | 2.007 |
+
+Even with a warm cache of *other* responses, AL is 2.01 on distinct outputs — still below the
+3.37–3.47 break-even and below DSpark's 3.86. The only route to 2.9–3.4 is replaying responses
+the cache has already seen.
+
+**Verdict: do not scope a suffix + DSpark switch.** A switch would have to beat the current drafter
+(AL 3.86) on the same trace; the cache-independent number is 1.28 and the cross-response number is
+2.01. Revisit only if a production trace with distinct responses shows ≥3.47 at k=5 with the cache
+warm.
+
 ## Break-even against the served drafter (MODEL)
 
 DSpark reference: AL 3.86–3.88 on the 862-request real agent trace, stack A (runs 23 / 24 / 29,
@@ -107,6 +151,10 @@ The host lookup's own cost is not modelled and would only raise the bar.
 
 - **Suffix lookup: no.** served 1.417 against a break-even of 3.37–3.47; the gap is ~2 AL, 25× the
   0.078 the 2% bar asks for, and no knob or bucket closes it.
+- **Suffix tree (the shipped proposer): no.** Its single path is 1.282 with the cache off; the
+  global cache raises it to 2.902 only by replaying outputs already in the trace (98.4% of the
+  tokens are duplicates), and the distinct-output number with a warm cache is 2.01. The tree draft
+  adds nothing over the single path (Δ of 2 tokens).
 - **n-gram / prompt lookup: no, already closed.** The 10-30 row (AL −8 to −21% vs DSpark, run 15
   replay) was on the synthetic-gate lineage, a more repetitive load. To matter it would have to
   clear 3.467 on this trace; a re-run here is CPU-only if anyone wants the apples-to-apples row.
