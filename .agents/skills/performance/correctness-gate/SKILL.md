@@ -13,5 +13,6 @@ gate must exercise the new decision → candidate count > selected count, ties, 
 a PASS is tied to its base commit → run 25's 11-01 bitwise PASS went stale: the 11-03 import made stock seed per cache column, the kernel drew with the raw seed ← MEASURED(markov-device-2026-11-07)
 base switch or import ? re-run the bitwise check before quoting the old PASS : —
 CPU or desktop gate (E4M3 round-trip, shard equivalence, trajectory replay) → a filter before renting, never a result
+proxy accuracy margin → is not a deployment margin → claim-admissibility
 any correctness failure → stops speed credit ← superinfer/docs/verification-protocol.md §6
 accuracy arms run before credit → ab-design
