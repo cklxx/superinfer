@@ -63,6 +63,29 @@ def test_a_wrong_continuation_scores_zero():
     assert result["served_al"] == 1.0
 
 
+def test_dedupe_keeps_one_record_per_distinct_output():
+    trace = [
+        {"prompt_ids": [1, 2, 3, 9, 1, 2, 3], "output_ids": [9, 7]},
+        {"prompt_ids": [4, 5, 6], "output_ids": [9, 7]},
+    ]
+    result = st.replay(trace, k=1, tree=False, cache=False, dedupe_outputs=True)
+    assert result["records"] == 1
+    assert result["dedupe_outputs"] is True
+
+
+def test_warm_from_uses_earlier_records_as_the_cache():
+    trace = [
+        {"prompt_ids": [1, 2, 3, 4], "output_ids": [7, 8, 9]},
+        {"prompt_ids": [5, 6, 7, 8], "output_ids": [9, 10]},
+    ]
+    result = st.replay(trace, k=1, tree=False, cache=True, warm_from=1)
+    assert result["warm_records"] == 1
+    assert result["records"] == 1
+    assert result["matched_tokens"] == 1
+    assert result["steps"] == 1
+    assert result["served_al"] == 2.0
+
+
 def test_the_global_cache_lets_one_response_serve_another():
     # Record 2's prompt ends with 7 8, which appears only inside record 1's response.
     # Only the global cache can propose the 9 that follows it.

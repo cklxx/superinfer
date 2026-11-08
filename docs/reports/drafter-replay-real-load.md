@@ -119,6 +119,18 @@ separate the effect (MEASURED, `cpu-tree-6d90e9a2`):
 | one record per distinct output, cache on | 359 | 183 | 183 | 1.962 |
 | cache warmed on 5 distinct outputs, evaluated on the other 6 | 281 | 140 | 144 | 2.007 |
 
+Those rows are reproducible with the tool: `--dedupe-outputs` keeps one record per distinct
+output, and `--warm-from N` processes the first N records as cache warmers without measuring
+them.
+
+```text
+suffix_tree_replay.py /tmp/trace.jsonl --k 5
+suffix_tree_replay.py /tmp/trace.jsonl --k 5 --cache
+suffix_tree_replay.py /tmp/trace.jsonl --k 5 --dedupe-outputs
+suffix_tree_replay.py /tmp/trace.jsonl --k 5 --dedupe-outputs --cache
+suffix_tree_replay.py /tmp/trace.jsonl --k 5 --dedupe-outputs --cache --warm-from 5
+```
+
 Even with a warm cache of *other* responses, AL is 2.01 on distinct outputs — still below the
 3.37–3.47 break-even and below DSpark's 3.86. The only route to 2.9–3.4 is replaying responses
 the cache has already seen.

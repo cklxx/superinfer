@@ -74,14 +74,35 @@ def replay(
     tree: bool,
     cache: bool,
     max_depth: int = MAX_TREE_DEPTH,
+    dedupe_outputs: bool = False,
+    warm_from: int = 0,
 ) -> dict:
     import numpy as np
     from arctic_inference.suffix_decoding import SuffixDecodingCache
+
+    if dedupe_outputs:
+        seen = set()
+        unique = []
+        for record in trace:
+            key = tuple(record["output_ids"])
+            if key not in seen:
+                seen.add(key)
+                unique.append(record)
+        trace = unique
+    if not 0 <= warm_from <= len(trace):
+        raise ValueError("warm_from must be within the trace")
+    warm = trace[:warm_from]
+    measured = trace[warm_from:]
 
     suffix_cache = SuffixDecodingCache(
         max_tree_depth=max_depth,
         max_cached_requests=10000 if cache else 0,
     )
+    for index, record in enumerate(warm):
+        prompt = np.asarray(record["prompt_ids"], dtype=np.int32)
+        suffix_cache.start_request(index, prompt)
+        suffix_cache.add_active_response(index, record["output_ids"])
+        suffix_cache.stop_request(index)
 
     steps = 0
     matched = 0
@@ -89,7 +110,8 @@ def replay(
     proposed = 0
     match_lens: list[int] = []
     matched_per_step: list[int] = []
-    for req_id, record in enumerate(trace):
+    for offset, record in enumerate(measured):
+        req_id = warm_from + offset
         prompt = np.asarray(record["prompt_ids"], dtype=np.int32)
         truth = list(record["output_ids"])
         suffix_cache.start_request(req_id, prompt)
@@ -133,7 +155,9 @@ def replay(
         "cache": cache,
         "k": k,
         "max_depth": max_depth,
-        "records": len(trace),
+        "dedupe_outputs": dedupe_outputs,
+        "records": len(measured),
+        "warm_records": len(warm),
         "steps": steps,
         "matched_tokens": matched,
         "emitted_tokens": emitted,
@@ -206,11 +230,28 @@ def main() -> int:
     )
     parser.add_argument("--max-depth", type=int, default=MAX_TREE_DEPTH)
     parser.add_argument(
+        "--dedupe-outputs",
+        action="store_true",
+        help="keep one record per distinct output_ids",
+    )
+    parser.add_argument(
+        "--warm-from",
+        type=int,
+        default=0,
+        help="process the first N records as cache warmers, not measured",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="print the raw result as JSON"
     )
     args = parser.parse_args()
     result = replay(
-        load_trace(args.trace), args.k, args.tree, args.cache, args.max_depth
+        load_trace(args.trace),
+        args.k,
+        args.tree,
+        args.cache,
+        args.max_depth,
+        dedupe_outputs=args.dedupe_outputs,
+        warm_from=args.warm_from,
     )
     print(json.dumps(result, sort_keys=True) if args.json else verdict_line(result))
     return 0
