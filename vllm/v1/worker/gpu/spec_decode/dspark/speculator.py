@@ -38,6 +38,7 @@ from vllm.v1.worker.gpu.spec_decode.dflash.speculator import DFlashSpeculator
 from vllm.v1.worker.gpu.spec_decode.dspark.fused_sample import (
     DSparkFusedMarkovSampler,
 )
+from vllm.v1.worker.gpu.spec_decode.dspark.flags import sharded_markov_enabled
 from vllm.v1.worker.gpu.spec_decode.dspark.sharded_markov import (
     DSparkShardedMarkovSampler,
     make_sharded_sampler,
@@ -164,15 +165,17 @@ class DSparkSpeculator(DFlashSpeculator):
         ):
             assert self.draft_logits is not None
             tp_group = get_tp_group()
-            self._sharded_sampler = make_sharded_sampler(
-                self._fused_sampler.embed_weight,
-                head_weight,
-                draft_vocab_size,
-                self.num_speculative_steps,
-                self.draft_logits.dtype,
-                tp_group.cpu_group if tp_group.world_size > 1 else None,
-                self.max_num_reqs,
-            )
+            installable = tp_group.world_size > 1
+            if sharded_markov_enabled(installable):
+                self._sharded_sampler = make_sharded_sampler(
+                    self._fused_sampler.embed_weight,
+                    head_weight,
+                    draft_vocab_size,
+                    self.num_speculative_steps,
+                    self.draft_logits.dtype,
+                    tp_group.cpu_group if tp_group.world_size > 1 else None,
+                    self.max_num_reqs,
+                )
         get_shard = getattr(model, "draft_logits_shard", None)
         if self._sharded_sampler is not None and get_shard is not None:
             self._draft_local_logits = self._sharded_sampler.accepts_shard(get_shard())
