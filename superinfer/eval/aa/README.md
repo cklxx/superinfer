@@ -25,6 +25,39 @@ input length gets `--warmup` requests (default 1) before measurement; they are n
 rented node cannot reproduce that window, so this tool reports medians over repeats inside one
 session and records the deviation in the JSON (`config.deviation`).
 
+## Throughput (`perf/load_throughput.py`)
+
+A closed-loop run at each concurrency level. A request is **good** only if it succeeded,
+TTFT ≤ `--slo-ttft-ms`, and its median ITL ≤ `--slo-itl-ms`. The tool reports aggregate
+tokens/s, request/s, goodput in tokens/s and requests/s, and cost per million tokens from both
+raw and goodput throughput. Measured example (1×4090, Qwen2.5-0.5B, 16 requests/level,
+SLO 1000 ms / 50 ms): 504 / 1583 / 2832 tok/s at c1 / c4 / c8, goodput equal to throughput,
+$0.22 → $0.04 per million.
+
+## Three axes, kept separate
+
+| Axis | Tool | Answers |
+| --- | --- | --- |
+| Throughput | `perf/load_throughput.py` | how much traffic the endpoint can process |
+| Speculative acceptance | `superinfer/bench/drafter_replay` (CPU, real traces) and the accept-repeat job (device, 3 interleaved repeats) | how many draft tokens are accepted on real agent traces |
+| Serving performance | `perf/run_perf.py` | TTFT, ITL, time per task, cost per million |
+
+Acceptance is not reimplemented here: the replay tools already score it on real traces, and the
+accept-repeat protocol already handles the device A/B.
+
+## Experiment protocol
+
+Every GPU experiment answers these before it is funded:
+
+1. **Hypothesis** — what we expect and why.
+2. **Baseline and control** — the arm it is compared with, on the same node.
+3. **Correctness and accuracy gate** — bitwise tokens, gsm8k/logprob, or real AL.
+4. **Minimum measurable improvement** — the bar, stated before the run.
+5. **Decision** — the action a result in either direction will trigger.
+
+If there is no clear answer to 5, the experiment is not run (or it is piggybacked on one that
+already has a decision).
+
 ## Cost (`cost.py`)
 
 - `blended_price(cache, input, output)` — AA's 7:2:1 cache-hit:input:output blend.
@@ -33,7 +66,8 @@ session and records the deviation in the JSON (`config.deviation`).
 
 ## Tests
 
-CPU only; the mock endpoint sleeps known TTFT/ITL values.
+CPU only; the mock endpoint sleeps known TTFT/ITL values. The 14 tests cover both runners,
+the SLO/goodput arithmetic, and cost.
 
 ```bash
 .venv/bin/python -m pytest superinfer/eval/aa -q
