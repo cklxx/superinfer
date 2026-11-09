@@ -245,8 +245,17 @@ def load_run_metadata(run_dir: Path, override: Path | None = None) -> dict:
         if not isinstance(extra, dict):
             raise MissingInput(f"{path}: manifest must be an object")
         for key, value in extra.items():
-            if metadata.get(key) is None:
-                metadata[key] = value
+            if metadata.get(key) is not None:
+                continue
+            if key == "task_rows" and isinstance(value, str):
+                rows = Path(value)
+                if not rows.is_absolute():
+                    resolved = (path.parent / rows).resolve()
+                    try:
+                        value = str(resolved.relative_to(run_dir.resolve()))
+                    except ValueError:
+                        value = str(resolved)
+            metadata[key] = value
     return metadata
 
 
@@ -563,6 +572,7 @@ def load_suite(suite_path: Path, manifest: dict) -> tuple[list[dict], list[str]]
         "workload",
         "c",
         "task",
+        "task_id",
         "repeat",
         "correct",
         "status",
@@ -600,6 +610,11 @@ def load_suite(suite_path: Path, manifest: dict) -> tuple[list[dict], list[str]]
             continue
         if not isinstance(row["c"], int):
             errors.append(f"{suite_path}:{index + 1}: c must be an integer")
+            continue
+        if not isinstance(row["task_id"], str) or not row["task_id"]:
+            errors.append(
+                f"{suite_path}:{index + 1}: task_id must be a non-empty string"
+            )
             continue
         if row.get("cap_hit") is not None and not isinstance(row["cap_hit"], bool):
             errors.append(f"{suite_path}:{index + 1}: cap_hit must be bool or null")
@@ -651,7 +666,7 @@ def suite_stats(rows: list[dict], concurrency: int) -> dict:
             "label": LABEL_NOT_AA_INDEX,
         }
         for row in items:
-            key = (row["workload"], row["task"], row["repeat"])
+            key = (row["workload"], row["task_id"], row["repeat"])
             if key in correct_by_key:
                 raise MissingInput(f"duplicate suite task {key}")
             correct_by_key[key] = row["correct"] is True
@@ -1100,10 +1115,13 @@ def score_run(
         session_stats = replay.get(concurrency)
         suite = None
         suite_error = None
-        try:
-            suite = suite_stats(suite_rows, concurrency)
-        except MissingInput as exc:
-            suite_error = str(exc)
+        if suite_errors:
+            suite_error = "; ".join(suite_errors)
+        else:
+            try:
+                suite = suite_stats(suite_rows, concurrency)
+            except MissingInput as exc:
+                suite_error = str(exc)
         workload_speeds: dict[str, float] = {}
         if cells is not None:
             for workload in SWEEP_WORKLOADS:
@@ -1456,6 +1474,7 @@ def compare_runs(
     )
     conditional_keys = ("dataset_hashes", "task_subset_hash")
     metadata_problems = []
+    task_set_problems = []
     for key in metadata_keys:
         if cand_manifest.get(key) is None or base_manifest.get(key) is None:
             metadata_problems.append(f"{key} missing")
@@ -1467,9 +1486,9 @@ def compare_runs(
         if cand_value is None and base_value is None:
             continue
         if cand_value is None or base_value is None:
-            metadata_problems.append(f"{key} missing")
+            task_set_problems.append(f"{key} missing")
         elif cand_value != base_value:
-            metadata_problems.append(f"{key} differs")
+            task_set_problems.append(f"{key} differs")
     if cand_suite_errors or base_suite_errors:
         metadata_problems.extend(cand_suite_errors + base_suite_errors)
     r_info = {
@@ -1492,13 +1511,13 @@ def compare_runs(
                 if int(row["c"]) != concurrency:
                     continue
                 cand_all.append(row)
-                key = (row["workload"], row["task"], row["repeat"])
+                key = (row["workload"], row["task_id"], row["repeat"])
                 cand_rows[key] = row
             for row in base_suite_rows:
                 if int(row["c"]) != concurrency:
                     continue
                 base_all.append(row)
-                key = (row["workload"], row["task"], row["repeat"])
+                key = (row["workload"], row["task_id"], row["repeat"])
                 base_rows[key] = row
             paired = sorted(set(cand_rows) & set(base_rows), key=str)
             uncapped = [
@@ -1593,6 +1612,11 @@ def compare_runs(
             "PASS" if not metadata_problems else "FAIL",
             ",".join(metadata_problems) or None,
         ),
+        "task_set_gate": _gate(
+            "PASS" if not task_set_problems else "FAIL",
+            ",".join(task_set_problems) or None,
+            label=LABEL_NOT_AA_INDEX,
+        ),
         "candidate_scorecard": candidate,
         "baseline_scorecard": baseline,
         "caveats": [FIVE_DAY_CAVEAT],
@@ -1606,12 +1630,19 @@ def compare_runs(
     }
     for concurrency in CONCURRENCIES:
         gate_results = {"metadata": comparison["metadata_gate"]}
-        if metadata_problems:
-            gate_results["accuracy"] = _gate("NOT-COMPARABLE", "metadata mismatch")
-            gate_results["error_rate"] = _gate("NOT-COMPARABLE", "metadata mismatch")
-            gate_results["token_profile"] = _gate("NOT-COMPARABLE", "metadata mismatch")
+        if task_set_problems:
+            gate_results["task_set"] = comparison["task_set_gate"]
+        if metadata_problems or task_set_problems:
+            reason = "task-set mismatch" if task_set_problems else "metadata mismatch"
+            gate_results["accuracy"] = _gate("NOT-COMPARABLE", reason)
+            gate_results["error_rate"] = _gate("NOT-COMPARABLE", reason)
+            gate_results["token_profile"] = _gate("NOT-COMPARABLE", reason)
             comparison["per_concurrency"][str(concurrency)] = {
-                "verdict": "NOT-COMPARABLE",
+                "verdict": (
+                    "NOT-COMPARABLE(task-set)"
+                    if task_set_problems
+                    else "NOT-COMPARABLE"
+                ),
                 "gates": gate_results,
             }
             continue
@@ -1700,6 +1731,7 @@ def compare_runs(
             "cap_hit_rate_candidate": cap_candidate,
             "cap_hit_rate_baseline": cap_baseline,
             "cap_hit_excluded_pairs": token_info.get("cap_hit_excluded_pairs"),
+            "paired_tasks": token_info.get("paired_tasks"),
             "label": LABEL_RATIO,
         }
         if token_info["status"] == "MEASURED" and cap_problem:
