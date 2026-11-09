@@ -778,6 +778,7 @@ def replay_session(
         else None
     )
     wall = sum(row["request_s"] or 0.0 for row in rows)
+    answering_time = sum(row["request_s"] or 0.0 for row in valid_rows)
     endpoint_failed_turns = sum(_endpoint_failure(row) for row in rows)
     client_invalid_turns = sum(_client_invalid(row) for row in rows)
     endpoint_failed = endpoint_failed_turns > 0
@@ -821,6 +822,13 @@ def replay_session(
         "uncached_input_tokens": uncached_input_tokens,
         "output_tokens": output_tokens,
         "scored_output_tokens": scored_output,
+        "answered_requests": len(valid_rows),
+        "answered_output_tokens": scored_output,
+        "answering_time_s": answering_time,
+        "answering_speed_tok_s": (
+            scored_output / answering_time if answering_time > 0 else 0.0
+        ),
+        "ok": valid,
         "output_speed_tok_s": output_speed,
         "cache_hit_fraction": cache_hit_fraction,
         "usage_complete": usage_complete,
@@ -830,6 +838,7 @@ def replay_session(
         "cost_assumptions": cost_assumptions,
         "cost_partial": attempted < len(turns),
         "endpoint_failed": endpoint_failed,
+        "endpoint_failure": endpoint_failed,
         "client_invalid": client_invalid,
         "endpoint_failed_turns": endpoint_failed_turns,
         "client_invalid_turns": client_invalid_turns,
@@ -1225,6 +1234,11 @@ def _placeholder_session(
         "uncached_input_tokens": None,
         "output_tokens": 0,
         "scored_output_tokens": 0,
+        "answered_requests": 0,
+        "answered_output_tokens": 0,
+        "answering_time_s": 0.0,
+        "answering_speed_tok_s": 0.0,
+        "ok": False,
         "output_speed_tok_s": 0.0,
         "cache_hit_fraction": None,
         "usage_complete": False,
@@ -1234,6 +1248,7 @@ def _placeholder_session(
         "cost_assumptions": ["not_run_priced_at_0"],
         "cost_partial": True,
         "endpoint_failed": False,
+        "endpoint_failure": False,
         "client_invalid": stop_reason is None,
         "endpoint_failed_turns": 0,
         "client_invalid_turns": 0,

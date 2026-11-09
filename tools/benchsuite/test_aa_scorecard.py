@@ -1,0 +1,476 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Deterministic CPU tests for the AA-shaped scorecard and reference profile."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCORECARD = ROOT / "tools/benchsuite/aa_scorecard.py"
+REFERENCE = ROOT / "tools/benchsuite/data/aa-reference/deepseek-v4.1-flash-1017.json"
+BASE_DURATION = {"1k": 10.0, "10k": 20.0, "100k": 40.0}
+AGENTIC_TIME = 2.0
+OUTPUT_TOKENS = 1000
+AGENTIC_OUTPUT = 100
+N_REQUESTS = 4
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("aa_scorecard_under_test", SCORECARD)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+scorecard = _load()
+
+
+def _write_cell(
+    run_dir: Path,
+    workload: str,
+    concurrency: int,
+    speed_scale: float = 1.0,
+    failures: int = 0,
+    vary: bool = False,
+) -> None:
+    requests = []
+    total_duration = 0.0
+    for index in range(N_REQUESTS):
+        factor = 1.0 + (0.1 * (index % 3) if vary else 0.0)
+        duration = BASE_DURATION[workload] * speed_scale * factor
+        total_duration += duration
+        ok = index >= failures
+        requests.append(
+            {
+                "request_id": index,
+                "output_tokens": OUTPUT_TOKENS if ok else None,
+                "duration_s": duration,
+                "ok": ok,
+                "error_kind": None if ok else "http_500",
+                "endpoint_failure": not ok,
+            }
+        )
+    cell = {
+        "workload": workload,
+        "concurrency": concurrency,
+        "requests": requests,
+        "wall_clock_s": total_duration,
+    }
+    path = run_dir / "sweep" / f"{workload}-c{concurrency}.json"
+    path.write_text(json.dumps(cell), encoding="utf-8")
+
+
+def _write_replay(run_dir: Path, concurrency: int, speed_scale: float = 1.0) -> None:
+    sessions = []
+    for index in range(N_REQUESTS):
+        sessions.append(
+            {
+                "session_id": f"s{index}",
+                "ok": True,
+                "endpoint_failure": False,
+                "client_invalid": False,
+                "scored_output_tokens": AGENTIC_OUTPUT,
+                "answered_output_tokens": AGENTIC_OUTPUT,
+                "answering_time_s": AGENTIC_TIME * speed_scale,
+                "prompt_tokens": 1000,
+                "cached_input_tokens": 900,
+            }
+        )
+    replay = run_dir / "replay" / f"c{concurrency}"
+    replay.mkdir(parents=True)
+    (replay / "sessions.jsonl").write_text(
+        "\n".join(json.dumps(session) for session in sessions) + "\n",
+        encoding="utf-8",
+    )
+    (replay / "summary.json").write_text(
+        json.dumps({"concurrency": concurrency}), encoding="utf-8"
+    )
+
+
+def _write_suite(
+    run_dir: Path,
+    correct_scale: float = 1.0,
+    token_scale: float = 1.0,
+) -> None:
+    rows = []
+    for workload in ("math", "science"):
+        for concurrency in (1, 10):
+            for task in range(N_REQUESTS):
+                correct = task < int(N_REQUESTS * correct_scale)
+                rows.append(
+                    {
+                        "workload": workload,
+                        "c": concurrency,
+                        "task": task,
+                        "repeat": 0,
+                        "correct": correct,
+                        "status": "VALID" if correct else "INVALID",
+                        "prompt_tokens": 100,
+                        "cached_tokens": 90,
+                        "completion_tokens": int(50 * token_scale),
+                        "reasoning_tokens": 20,
+                        "request_spans_s": [1.0, 2.0],
+                        "tool_time_s": 0.0,
+                    }
+                )
+    (run_dir / "suite").mkdir()
+    (run_dir / "suite" / "tasks.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+    )
+
+
+def _write_manifest(
+    run_dir: Path,
+    name: str,
+    model_revision: str = "rev-1",
+    node_usd_per_hour: float = 2.0,
+) -> None:
+    manifest = {
+        "run_id": name,
+        "model": "DeepSeek V4.1 Flash 1017",
+        "model_revision": model_revision,
+        "sampling_profile": "aa",
+        "reference_profile": "deepseek-v4.1-flash-1017",
+        "suite_hash": "suite-1",
+        "plan_hash": f"plan-{name}",
+        "node_usd_per_hour": node_usd_per_hour,
+    }
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def make_run(
+    tmp_path: Path,
+    name: str,
+    speed_scale: float = 1.0,
+    correct_scale: float = 1.0,
+    token_scale: float = 1.0,
+    failures: int = 0,
+    model_revision: str = "rev-1",
+    vary: bool = False,
+) -> Path:
+    run_dir = tmp_path / name
+    (run_dir / "sweep").mkdir(parents=True)
+    for concurrency in (1, 10):
+        for workload in ("1k", "10k", "100k"):
+            _write_cell(
+                run_dir,
+                workload,
+                concurrency,
+                speed_scale=speed_scale,
+                failures=failures if workload == "1k" else 0,
+                vary=vary,
+            )
+        _write_replay(run_dir, concurrency, speed_scale=speed_scale)
+    _write_suite(run_dir, correct_scale=correct_scale, token_scale=token_scale)
+    _write_manifest(run_dir, name, model_revision=model_revision)
+    return run_dir
+
+
+@pytest.fixture
+def reference():
+    return scorecard.load_reference(REFERENCE)
+
+
+def test_reference_reproduces_aa_time_and_cost(reference):
+    time_s = scorecard.reference_time_per_task(reference, 1.0, 144.56)
+    assert time_s == pytest.approx(961.244, rel=0.001)
+    cost, basis, _label = scorecard.reference_api_cost(reference, 1.0)
+    assert cost == pytest.approx(0.602105, rel=0.01)
+    assert basis == "published_cost_times_r"
+    assert reference["reference"]["output_speed_tok_s"]["value"] == 144.564
+    assert sum(item["weight"]["value"] for item in reference["evals"]) == 1.0
+    assert reference["reference"]["total_tasks"]["value"] == 5156
+
+
+def _walk_leaves(node):
+    if isinstance(node, dict):
+        if "value" in node and "tag" in node:
+            yield node
+        for value in node.values():
+            yield from _walk_leaves(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_leaves(value)
+
+
+def test_reference_leaves_carry_provenance(reference):
+    leaves = list(_walk_leaves(reference))
+    assert len(leaves) > 40
+    for leaf in leaves:
+        assert leaf["tag"] in {"VERIFIED", "COMPUTED", "UNKNOWN"}
+        assert leaf["fetched_at"] == "2026-11-09"
+        if leaf["tag"] in {"VERIFIED", "COMPUTED"}:
+            assert leaf.get("url")
+        if leaf["value"] is None:
+            assert leaf.get("reason")
+
+
+def test_failures_count_as_zero_and_lower_s(tmp_path, reference):
+    clean = make_run(tmp_path, "clean")
+    failing = make_run(tmp_path, "failing", failures=2)
+    clean_score = scorecard.score_run(clean, reference, samples=20, seed=0)
+    fail_score = scorecard.score_run(failing, reference, samples=20, seed=0)
+    clean_time = clean_score["per_concurrency"]["1"]["primary"]["time_per_index_task_s"]
+    fail_time = fail_score["per_concurrency"]["1"]["primary"]["time_per_index_task_s"]
+    assert fail_time["s_ours_tok_s"] < clean_time["s_ours_tok_s"]
+    assert fail_time["value"] > clean_time["value"]
+
+
+def test_failed_session_counts_only_answered_requests():
+    session = {
+        "session_id": "s",
+        "ok": False,
+        "endpoint_failure": True,
+        "client_invalid": False,
+        "scored_output_tokens": 50,
+        "answering_time_s": 5.0,
+        "turns": [{"request_s": 99.0, "error": "HTTPError"}],
+    }
+    stats = scorecard.compute_replay_session(session)
+    assert stats["answered_output_tokens"] == 50
+    assert stats["answering_time_s"] == 5.0
+    assert stats["speed_tok_s"] == 10.0
+    derived = dict(session)
+    derived.pop("answering_time_s")
+    derived["turns"] = [
+        {
+            "request_s": 5.0,
+            "error": None,
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "shape_ok": True,
+            "prompt_ok": None,
+            "ttft_s": 1.0,
+            "wall_s": 5.0,
+            "cache_ok": True,
+        }
+    ]
+    assert scorecard.compute_replay_session(derived)["answering_time_s"] == 5.0
+
+
+def test_cached_tokens_are_priced_separately():
+    reference = {
+        "prices_usd_per_mtok": {
+            "input": {"value": 0.30},
+            "cached_input": {"value": 0.006},
+            "output": {"value": 1.20},
+        },
+        "evals": [
+            {
+                "id": "x",
+                "weight": {"value": 1.0},
+                "input_tokens_per_task": {"value": 500_000},
+                "cached_tokens_per_task": {"value": 500_000},
+                "output_tokens_per_task": {"value": 1_000_000},
+                "cost_per_task_usd": {"value": 0.0},
+            }
+        ],
+    }
+    cost, basis, _label = scorecard.reference_api_cost(reference, 1.0)
+    assert basis == "token_formula"
+    assert cost == pytest.approx(1.353)
+
+
+def test_equal_weight_workload_averaging(tmp_path, reference):
+    run_dir = make_run(tmp_path, "equal")
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    time_metric = result["per_concurrency"]["1"]["primary"]["time_per_index_task_s"]
+    assert time_metric["workload_speeds_tok_s"] == {
+        "1k": 100.0,
+        "10k": 50.0,
+        "100k": 25.0,
+        "agentic": 50.0,
+    }
+    assert time_metric["s_ours_tok_s"] == pytest.approx(56.25)
+
+
+def test_missing_sweep_cell_is_explicitly_not_comparable(tmp_path, reference):
+    run_dir = make_run(tmp_path, "missing")
+    (run_dir / "sweep" / "1k-c1.json").unlink()
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["primary"]["time_per_index_task_s"]["status"] == "NOT-COMPARABLE"
+    assert "1k" in block["primary"]["time_per_index_task_s"]["reason"]
+    assert block["status"] == "NOT-COMPARABLE"
+
+
+def test_suite_null_correct_counts_wrong_but_is_reported():
+    rows = [
+        {
+            "workload": "math",
+            "c": 1,
+            "task": 0,
+            "repeat": 0,
+            "correct": None,
+            "status": "NOT-DISPATCHED",
+            "prompt_tokens": 0,
+            "cached_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": None,
+            "request_spans_s": [],
+            "tool_time_s": 0.0,
+        },
+        {
+            "workload": "math",
+            "c": 1,
+            "task": 1,
+            "repeat": 0,
+            "correct": None,
+            "status": "TRUNCATED",
+            "prompt_tokens": 0,
+            "cached_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": None,
+            "request_spans_s": [],
+            "tool_time_s": 0.0,
+        },
+        {
+            "workload": "math",
+            "c": 1,
+            "task": 2,
+            "repeat": 0,
+            "correct": True,
+            "status": "VALID",
+            "prompt_tokens": 10,
+            "cached_tokens": 9,
+            "completion_tokens": 5,
+            "reasoning_tokens": 2,
+            "request_spans_s": [1.0],
+            "tool_time_s": 0.0,
+        },
+    ]
+    stats = scorecard.suite_stats(rows, 1)
+    workload = stats["workloads"]["math"]
+    assert workload["accuracy"] == pytest.approx(1 / 3)
+    assert workload["never_dispatched"] == 1
+    assert workload["truncated"] == 1
+
+
+def test_faster_with_more_failures_cannot_be_better(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_err")
+    candidate = make_run(tmp_path, "cand_err", speed_scale=0.5, failures=1)
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["gates"]["error_rate"]["status"] == "FAIL"
+    assert block["verdict"] == "WORSE(gate:error_rate)"
+
+
+def test_faster_with_lower_accuracy_cannot_be_better(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_acc")
+    candidate = make_run(tmp_path, "cand_acc", speed_scale=0.5, correct_scale=0.5)
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["gates"]["accuracy"]["status"] == "FAIL"
+    assert block["verdict"] == "WORSE(gate:accuracy)"
+
+
+def test_token_profile_change_blocks_better(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_tok")
+    candidate = make_run(tmp_path, "cand_tok", speed_scale=0.5, token_scale=1.2)
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["gates"]["token_profile"]["status"] == "FAIL"
+    assert "TOKEN-PROFILE-CHANGED" in block["gates"]["token_profile"]["reason"]
+    assert block["verdict"].startswith("WORSE(gate:")
+
+
+def test_equal_gates_and_faster_is_better(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_better")
+    candidate = make_run(tmp_path, "cand_better", speed_scale=0.5)
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["verdict"] == "BETTER"
+    assert block["primary_delta"]["time_delta_s"]["value"] < 0
+    assert block["primary_delta"]["self_hosted_delta_usd"]["value"] < 0
+
+
+def test_metadata_mismatch_is_not_comparable(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_meta")
+    candidate = make_run(tmp_path, "cand_meta", speed_scale=0.5, model_revision="other")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert result["metadata_gate"]["status"] == "FAIL"
+    assert result["per_concurrency"]["1"]["verdict"] == "NOT-COMPARABLE"
+
+
+def test_bootstrap_is_deterministic(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_det", vary=True)
+    candidate = make_run(tmp_path, "cand_det", speed_scale=0.5, vary=True)
+    first = scorecard.compare_runs(candidate, baseline, reference, samples=100, seed=7)
+    second = scorecard.compare_runs(candidate, baseline, reference, samples=100, seed=7)
+    assert (
+        first["per_concurrency"]["1"]["primary_delta"]
+        == second["per_concurrency"]["1"]["primary_delta"]
+    )
+
+
+def test_markdown_has_primary_constraints_diagnostics(tmp_path, reference):
+    run_dir = make_run(tmp_path, "md")
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    markdown = scorecard.render_scorecard_markdown(result)
+    assert "### PRIMARY" in markdown
+    assert "### CONSTRAINTS" in markdown
+    assert "### DIAGNOSTICS" in markdown
+    assert "not AA-measured" in markdown
+    assert "ours, not AA" in markdown
+    assert "5-day" in markdown
+    for block in result["per_concurrency"].values():
+        assert block["primary"]["time_per_index_task_s"]["label"]
+        assert block["primary"]["cost_per_index_task_usd"]["api_price"]["label"]
+        assert block["primary"]["cost_per_index_task_usd"]["self_hosted"]["label"]
+        assert block["constraints"]["accuracy"]["label"]
+        assert block["constraints"]["error_rate"]["label"]
+
+
+def test_cli_writes_score_and_compare(tmp_path, reference, capsys):
+    baseline = make_run(tmp_path, "cli_base")
+    candidate = make_run(tmp_path, "cli_cand", speed_scale=0.5)
+    out = tmp_path / "score"
+    assert (
+        scorecard.main(
+            [
+                "score",
+                "--run-dir",
+                str(baseline),
+                "--out",
+                str(out),
+                "--bootstrap-samples",
+                "20",
+            ]
+        )
+        == 0
+    )
+    assert (out / "scorecard.json").exists()
+    assert (out / "scorecard.md").exists()
+    compare_out = tmp_path / "compare"
+    assert (
+        scorecard.main(
+            [
+                "compare",
+                "--candidate",
+                str(candidate),
+                "--baseline",
+                str(baseline),
+                "--out",
+                str(compare_out),
+                "--bootstrap-samples",
+                "20",
+            ]
+        )
+        == 0
+    )
+    assert (compare_out / "compare.json").exists()
+    assert (compare_out / "compare.md").exists()
+    assert "SCORECARD" in capsys.readouterr().out
+
+
+def test_reference_cost_fallback_uses_published_cost(reference):
+    cost, basis, label = scorecard.reference_api_cost(reference, 1.0)
+    assert basis == "published_cost_times_r"
+    assert "per-eval input/cached tokens not published" in label
+    assert cost == pytest.approx(0.60212)

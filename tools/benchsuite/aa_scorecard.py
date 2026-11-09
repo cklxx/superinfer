@@ -1,0 +1,1572 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Compose an AA-shaped Time/Cost per Intelligence Index task scorecard.
+
+The primary metrics are derived, not timed, exactly as AA derives them::
+
+    time_per_task = sum_i w_i * output_tokens_per_task_i * r / S_ours
+    cost_per_task = sum_i w_i * (input*p_in + cached*p_cache + output*p_out) * r
+
+The reference profile (`data/aa-reference/deepseek-v4.1-flash-1017.json`) supplies
+the weights, per-eval output tokens, prices, cache-hit rate and reference values.
+`S_ours` is the equal-weight mean of the medians of four workloads: 1k, 10k, 100k
+from the sweep and the closed-loop agentic replay. The self-hosted cost uses the
+measured aggregate throughput and the rented node price. All outputs are labelled
+`not AA-measured`; AA uses a 5-day mean of 6-hourly runs, this is one run.
+
+Inputs are machine-readable only:
+
+* sweep: per-cell JSON with per-request ``output_tokens``, ``duration_s``, ``ok``,
+  ``error_kind``, ``endpoint_failure`` and a cell ``wall_clock_s``;
+* replay: ``sessions.jsonl`` plus ``summary.json`` from ``replay_traces.py``;
+* suite: ``tasks.jsonl`` per-task rows with ``workload``, ``c``, ``correct``,
+  ``status``, token counts and ``request_spans_s``;
+* run manifest: node $/h, model revision, sampling profile and dataset hashes.
+
+Usage::
+
+    python tools/benchsuite/aa_scorecard.py score --run-dir /data/run
+    python tools/benchsuite/aa_scorecard.py compare --candidate /data/cand \\
+        --baseline /data/base
+
+The score command writes ``scorecard.json`` and ``scorecard.md``. The compare
+command adds the spec's gates and a seeded bootstrap CI; missing or mismatched
+inputs are reported as NOT-COMPARABLE, never silently defaulted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import statistics
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_REFERENCE = (
+    REPO_ROOT / "tools/benchsuite/data/aa-reference/deepseek-v4.1-flash-1017.json"
+)
+WORKLOADS = ("1k", "10k", "100k", "agentic")
+SWEEP_WORKLOADS = ("1k", "10k", "100k")
+CONCURRENCIES = (1, 10)
+TASK_STATUSES = {"VALID", "INVALID", "NOT-DISPATCHED", "TRUNCATED"}
+ENDPOINT_KINDS = {"timeout", "network", "incomplete_read", "malformed_stream"}
+LABEL_TIME = "AA formula, AA token profile, our speed; not AA-measured"
+LABEL_API_COST = "AA formula, AA token profile, AA prices; not AA-measured"
+LABEL_API_COST_FALLBACK = (
+    "AA published per-eval cost x r (per-eval input/cached tokens not published); "
+    "not AA-measured"
+)
+LABEL_SELF_HOSTED = "ours, not AA"
+LABEL_ACCURACY = "our suite accuracy; not the AA Index"
+LABEL_ERROR = "AA definition, our workloads"
+LABEL_RATIO = "paired suite output-token ratio; not AA-measured"
+FIVE_DAY_CAVEAT = (
+    "AA uses a 5-day mean of 6-hourly runs; this scorecard is one run at the "
+    "stated concurrency. It is not an AA measurement."
+)
+
+
+class MissingInput(RuntimeError):
+    """A required machine-readable input is absent or malformed."""
+
+
+def _leaf(obj: dict, key: str = "value"):
+    value = obj.get(key)
+    if isinstance(value, dict) and "value" in value:
+        return value["value"]
+    return value
+
+
+def load_reference(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("kind") != "aa-intelligence-index-reference-profile":
+        raise MissingInput(f"{path} is not an AA reference profile")
+    if not data.get("evals"):
+        raise MissingInput(f"{path} has no evals")
+    return data
+
+
+def reference_time_per_task(reference: dict, r: float, speed_tok_s: float) -> float:
+    """AA Time per Task: sum_i w_i * OutTok_i * r / S."""
+    if not speed_tok_s or speed_tok_s <= 0:
+        raise MissingInput("S_ours must be positive")
+    total = 0.0
+    for item in reference["evals"]:
+        weight = _leaf(item["weight"], "value")
+        out_tokens = _leaf(item["output_tokens_per_task"], "value")
+        if weight is None or out_tokens is None:
+            raise MissingInput(f"{item['id']}: missing weight or output tokens")
+        total += weight * out_tokens * r / speed_tok_s
+    return total
+
+
+def reference_api_cost(reference: dict, r: float) -> tuple[float, str, str]:
+    """AA Cost per Task from AA tokens*prices, or published cost * r."""
+    prices = reference["prices_usd_per_mtok"]
+    p_in = _leaf(prices["input"], "value")
+    p_cached = _leaf(prices["cached_input"], "value")
+    p_out = _leaf(prices["output"], "value")
+    if p_in is None or p_cached is None or p_out is None:
+        raise MissingInput("reference prices are incomplete")
+    exact = True
+    for item in reference["evals"]:
+        for key in ("input_tokens_per_task", "cached_tokens_per_task"):
+            if _leaf(item[key], "value") is None:
+                exact = False
+    if exact:
+        total = 0.0
+        for item in reference["evals"]:
+            weight = _leaf(item["weight"], "value")
+            in_tokens = _leaf(item["input_tokens_per_task"], "value")
+            cached = _leaf(item["cached_tokens_per_task"], "value")
+            out_tokens = _leaf(item["output_tokens_per_task"], "value")
+            total += (
+                weight
+                * r
+                * (in_tokens * p_in + cached * p_cached + out_tokens * p_out)
+                / 1e6
+            )
+        return total, "token_formula", LABEL_API_COST
+    total = 0.0
+    for item in reference["evals"]:
+        weight = _leaf(item["weight"], "value")
+        cost = _leaf(item["cost_per_task_usd"], "value")
+        if weight is None or cost is None:
+            raise MissingInput(f"{item['id']}: missing published cost")
+        total += weight * cost * r
+    return total, "published_cost_times_r", LABEL_API_COST_FALLBACK
+
+
+def self_hosted_cost(
+    reference: dict, r: float, x_tok_s: float, node_usd_per_hour: float
+) -> float:
+    """Ours: sum_i w_i * OutTok_i * r * node$/s / X_ours."""
+    if not x_tok_s or x_tok_s <= 0:
+        raise MissingInput("X_ours must be positive")
+    if node_usd_per_hour is None or node_usd_per_hour <= 0:
+        raise MissingInput("node_usd_per_hour is unset")
+    weighted_tokens = 0.0
+    for item in reference["evals"]:
+        weight = _leaf(item["weight"], "value")
+        out_tokens = _leaf(item["output_tokens_per_task"], "value")
+        if weight is None or out_tokens is None:
+            raise MissingInput(f"{item['id']}: missing weight or output tokens")
+        weighted_tokens += weight * out_tokens * r
+    return weighted_tokens * (node_usd_per_hour / 3600.0) / x_tok_s
+
+
+def classify_error_kind(kind: str | None) -> str:
+    """Endpoint vs client-invalid from a request error kind."""
+    if kind is None:
+        return "none"
+    if not isinstance(kind, str):
+        return "client"
+    if kind in ENDPOINT_KINDS:
+        return "endpoint"
+    if kind.startswith("http_"):
+        try:
+            status = int(kind.split("_", 1)[1])
+        except ValueError:
+            return "endpoint"
+        return "endpoint" if status in (408, 429) or status >= 500 else "client"
+    return "client"
+
+
+def percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * q / 100.0
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return float(ordered[lower])
+    weight = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * weight
+
+
+def harmonic_mean(values: list[float]) -> float | None:
+    if not values or any(value <= 0 for value in values):
+        return None
+    return len(values) / sum(1.0 / value for value in values)
+
+
+def _manifest_path(run_dir: Path, manifest: dict | None, override: Path | None) -> Path:
+    if override is not None:
+        return override
+    if manifest and manifest.get("task_rows"):
+        return run_dir / manifest["task_rows"]
+    return run_dir / "suite/tasks.jsonl"
+
+
+def load_manifest(run_dir: Path, override: Path | None = None) -> dict:
+    path = override or run_dir / "manifest.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise MissingInput(f"{path}: malformed JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise MissingInput(f"{path}: manifest must be an object")
+    return data
+
+
+def _request_endpoint_failure(request: dict) -> bool:
+    explicit = request.get("endpoint_failure")
+    if isinstance(explicit, bool):
+        return explicit
+    return classify_error_kind(request.get("error_kind")) == "endpoint"
+
+
+def compute_sweep_cell(cell: dict) -> dict:
+    """Turn one sweep cell into per-request speed and token vectors."""
+    workload = cell.get("workload") or cell.get("id") or cell.get("name")
+    concurrency = cell.get("concurrency", cell.get("c"))
+    requests = cell.get("requests")
+    wall = cell.get("wall_clock_s", cell.get("wall_s", cell.get("cell_wall_s")))
+    if workload not in SWEEP_WORKLOADS:
+        raise MissingInput(f"sweep workload {workload!r} is not 1k/10k/100k")
+    if not isinstance(concurrency, int) or concurrency <= 0:
+        raise MissingInput(f"{workload}: bad concurrency {concurrency!r}")
+    if not isinstance(requests, list) or not requests:
+        raise MissingInput(f"{workload}@{concurrency}: no requests")
+    speeds: list[float] = []
+    outputs: list[int] = []
+    durations: list[float] = []
+    request_ids: list[str | int | None] = []
+    endpoint_failures = 0
+    client_invalid = 0
+    total_output = 0
+    total_duration = 0.0
+    ttfts: list[float] = []
+    itls: list[float] = []
+    for request in requests:
+        ok = bool(request.get("ok"))
+        out = request.get("output_tokens")
+        duration = request.get("duration_s")
+        if not isinstance(duration, (int, float)) or duration < 0:
+            raise MissingInput(f"{workload}@{concurrency}: request has no duration_s")
+        durations.append(float(duration))
+        total_duration += float(duration)
+        output = int(out) if isinstance(out, (int, float)) else 0
+        if ok:
+            if output <= 0:
+                raise MissingInput(
+                    f"{workload}@{concurrency}: ok request has no output_tokens"
+                )
+            speeds.append(output / float(duration) if duration > 0 else 0.0)
+            outputs.append(output)
+            total_output += output
+        else:
+            speeds.append(0.0)
+            outputs.append(0)
+            if _request_endpoint_failure(request):
+                endpoint_failures += 1
+            else:
+                client_invalid += 1
+        request_ids.append(request.get("request_id"))
+        ttft = request.get("ttft_s")
+        if isinstance(ttft, (int, float)):
+            ttfts.append(float(ttft) * 1000.0)
+        itl = request.get("itl_s")
+        if isinstance(itl, (int, float)):
+            itls.append(float(itl) * 1000.0)
+        elif isinstance(itl, list):
+            itls.extend(float(value) * 1000.0 for value in itl)
+    wall_value = float(wall) if isinstance(wall, (int, float)) and wall > 0 else None
+    return {
+        "workload": workload,
+        "concurrency": concurrency,
+        "requests": len(requests),
+        "output_tokens": total_output,
+        "wall_clock_s": wall_value,
+        "request_duration_s": total_duration,
+        "speeds": speeds,
+        "request_outputs": outputs,
+        "request_durations": durations,
+        "request_ids": request_ids,
+        "median_speed_tok_s": statistics.median(speeds),
+        "aggregate_speed_tok_s": (total_output / wall_value if wall_value else None),
+        "endpoint_failures": endpoint_failures,
+        "client_invalid": client_invalid,
+        "ttft_ms_p50": percentile(ttfts, 50),
+        "ttft_ms_p90": percentile(ttfts, 90),
+        "itl_ms_p50": percentile(itls, 50),
+        "itl_ms_p90": percentile(itls, 90),
+    }
+
+
+def load_sweep(sweep_dir: Path) -> tuple[dict[int, dict[str, dict]], list[str]]:
+    errors: list[str] = []
+    cells: dict[tuple[int, str], dict] = {}
+    if not sweep_dir.exists():
+        return {}, [f"missing sweep directory {sweep_dir}"]
+    for path in sorted(sweep_dir.rglob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"{path.name}: malformed JSON: {exc}")
+            continue
+        entries = data.get("cells") if isinstance(data, dict) else None
+        if entries is None:
+            entries = [data] if isinstance(data, dict) and "requests" in data else []
+        for cell in entries:
+            try:
+                stats = compute_sweep_cell(cell)
+            except MissingInput as exc:
+                errors.append(f"{path.name}: {exc}")
+                continue
+            key = (stats["concurrency"], stats["workload"])
+            if key in cells:
+                errors.append(
+                    f"duplicate sweep cell {stats['workload']}@{stats['concurrency']}"
+                )
+                continue
+            cells[key] = stats
+    by_c: dict[int, dict[str, dict]] = {}
+    for (concurrency, workload), stats in cells.items():
+        by_c.setdefault(concurrency, {})[workload] = stats
+    return by_c, errors
+
+
+def _turn_valid(turn: dict) -> bool:
+    return (
+        not turn.get("aborted", False)
+        and turn.get("error") is None
+        and turn.get("usage") is not None
+        and turn.get("shape_ok") is not False
+        and turn.get("prompt_ok") is not False
+        and turn.get("ttft_s") is not None
+        and turn.get("wall_s") is not None
+        and turn.get("cache_ok") is not False
+    )
+
+
+def compute_replay_session(session: dict) -> dict:
+    """Turn one replay session into AA's answered-request speed."""
+    answered_output = session.get("answered_output_tokens")
+    if answered_output is None:
+        answered_output = session.get("scored_output_tokens")
+    if answered_output is None:
+        answered_output = session.get("output_tokens", 0)
+    answering_time = session.get("answering_time_s")
+    if answering_time is None:
+        turns = session.get("turns")
+        if not isinstance(turns, list):
+            raise MissingInput(
+                f"{session.get('session_id')}: no answering_time_s or turns"
+            )
+        answering_time = sum(
+            float(turn.get("request_s") or 0.0) for turn in turns if _turn_valid(turn)
+        )
+    answered_output = int(answered_output or 0)
+    answering_time = float(answering_time or 0.0)
+    ok = bool(session.get("ok", session.get("valid", False)))
+    endpoint_failure = bool(
+        session.get("endpoint_failure", session.get("endpoint_failed", False))
+    )
+    client_invalid = bool(session.get("client_invalid", False))
+    if not ok and not endpoint_failure and not client_invalid:
+        client_invalid = True
+    speed = answered_output / answering_time if answering_time > 0 else 0.0
+    return {
+        "session_id": session.get("session_id"),
+        "ok": ok,
+        "endpoint_failure": endpoint_failure,
+        "client_invalid": client_invalid,
+        "answered_output_tokens": answered_output,
+        "answering_time_s": answering_time,
+        "speed_tok_s": speed,
+        "prompt_tokens": session.get("prompt_tokens"),
+        "cached_input_tokens": session.get("cached_input_tokens"),
+        "turns_attempted": session.get("turns_attempted"),
+        "turns_valid": session.get("turns_valid"),
+    }
+
+
+def compute_replay_stats(sessions: list[dict]) -> dict:
+    stats = [compute_replay_session(session) for session in sessions]
+    speeds = [item["speed_tok_s"] for item in stats]
+    total_output = sum(item["answered_output_tokens"] for item in stats)
+    total_time = sum(item["answering_time_s"] for item in stats)
+    endpoint_failures = sum(item["endpoint_failure"] for item in stats)
+    client_invalid = sum(item["client_invalid"] for item in stats)
+    prompted = sum(
+        item["prompt_tokens"] for item in stats if item["prompt_tokens"] is not None
+    )
+    cached = sum(
+        item["cached_input_tokens"]
+        for item in stats
+        if item["cached_input_tokens"] is not None
+    )
+    cache_complete = all(
+        item["prompt_tokens"] is not None and item["cached_input_tokens"] is not None
+        for item in stats
+    )
+    return {
+        "sessions": len(stats),
+        "session_stats": stats,
+        "session_ids": [item["session_id"] for item in stats],
+        "answered_output_tokens": total_output,
+        "answering_time_s": total_time,
+        "speeds": speeds,
+        "median_speed_tok_s": statistics.median(speeds) if speeds else None,
+        "aggregate_speed_tok_s": (
+            total_output / total_time if total_time > 0 else None
+        ),
+        "endpoint_failures": endpoint_failures,
+        "client_invalid": client_invalid,
+        "measured_cache_hit_fraction": (
+            cached / prompted if cache_complete and prompted > 0 else None
+        ),
+        "cache_complete": cache_complete,
+    }
+
+
+def load_replay(replay_dir: Path) -> tuple[dict[int, dict], list[str]]:
+    errors: list[str] = []
+    by_c: dict[int, dict] = {}
+    if not replay_dir.exists():
+        return {}, [f"missing replay directory {replay_dir}"]
+    for path in sorted(replay_dir.rglob("sessions.jsonl")):
+        summary_path = path.parent / "summary.json"
+        summary = {}
+        if summary_path.exists():
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                errors.append(f"{summary_path}: malformed JSON: {exc}")
+        concurrency = summary.get("concurrency")
+        if concurrency is None:
+            errors.append(f"{path}: summary.json has no concurrency")
+            continue
+        try:
+            sessions = [
+                json.loads(line)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        except json.JSONDecodeError as exc:
+            errors.append(f"{path}: malformed JSONL: {exc}")
+            continue
+        if not sessions:
+            errors.append(f"{path}: no sessions")
+            continue
+        if concurrency in by_c:
+            errors.append(f"duplicate replay concurrency {concurrency}")
+            continue
+        try:
+            by_c[int(concurrency)] = compute_replay_stats(sessions)
+        except MissingInput as exc:
+            errors.append(f"{path}: {exc}")
+    return by_c, errors
+
+
+def load_suite(suite_path: Path, manifest: dict) -> tuple[list[dict], list[str]]:
+    if not suite_path.exists():
+        return [], [f"missing suite rows {suite_path}"]
+    errors: list[str] = []
+    rows: list[dict] = []
+    required = {
+        "workload",
+        "c",
+        "task",
+        "repeat",
+        "correct",
+        "status",
+        "prompt_tokens",
+        "cached_tokens",
+        "completion_tokens",
+        "request_spans_s",
+    }
+    try:
+        lines = suite_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return [], [f"{suite_path}: {exc}"]
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            errors.append(f"{suite_path}:{index + 1}: malformed JSON: {exc}")
+            continue
+        missing = sorted(required - set(row))
+        if missing:
+            errors.append(
+                f"{suite_path}:{index + 1}: missing fields {','.join(missing)}"
+            )
+            continue
+        if row["status"] not in TASK_STATUSES:
+            errors.append(f"{suite_path}:{index + 1}: bad status {row['status']!r}")
+            continue
+        if not isinstance(row["request_spans_s"], list):
+            errors.append(f"{suite_path}:{index + 1}: request_spans_s is not a list")
+            continue
+        if row["correct"] is not None and not isinstance(row["correct"], bool):
+            errors.append(f"{suite_path}:{index + 1}: correct must be bool or null")
+            continue
+        if not isinstance(row["c"], int):
+            errors.append(f"{suite_path}:{index + 1}: c must be an integer")
+            continue
+        rows.append(row)
+    return rows, errors
+
+
+def suite_stats(rows: list[dict], concurrency: int) -> dict:
+    selected = [row for row in rows if int(row["c"]) == concurrency]
+    if not selected:
+        raise MissingInput(f"suite has no rows at c={concurrency}")
+    by_workload: dict[str, list[dict]] = {}
+    for row in selected:
+        by_workload.setdefault(row["workload"], []).append(row)
+    workloads: dict[str, dict] = {}
+    correct_by_key: dict[tuple, bool] = {}
+    tokens_by_key: dict[tuple, int | None] = {}
+    for workload, items in sorted(by_workload.items()):
+        correct = sum(row["correct"] is True for row in items)
+        never = sum(row["status"] == "NOT-DISPATCHED" for row in items)
+        truncated = sum(row["status"] == "TRUNCATED" for row in items)
+        invalid = sum(row["status"] == "INVALID" for row in items)
+        spans = [sum(float(value) for value in row["request_spans_s"]) for row in items]
+        workloads[workload] = {
+            "tasks": len(items),
+            "correct": correct,
+            "wrong": len(items) - correct,
+            "accuracy": correct / len(items) if items else None,
+            "never_dispatched": never,
+            "truncated": truncated,
+            "invalid": invalid,
+            "wall_per_task_s": statistics.mean(spans) if spans else None,
+        }
+        for row in items:
+            key = (row["workload"], row["task"], row["repeat"])
+            if key in correct_by_key:
+                raise MissingInput(f"duplicate suite task {key}")
+            correct_by_key[key] = row["correct"] is True
+            tokens_by_key[key] = (
+                int(row["completion_tokens"])
+                if row.get("completion_tokens") is not None
+                else None
+            )
+    macro = statistics.mean(
+        item["accuracy"] for item in workloads.values() if item["accuracy"] is not None
+    )
+    all_spans = [
+        sum(float(value) for value in row["request_spans_s"]) for row in selected
+    ]
+    return {
+        "rows": selected,
+        "workloads": workloads,
+        "macro_accuracy": macro,
+        "correct_by_key": correct_by_key,
+        "tokens_by_key": tokens_by_key,
+        "wall_per_task_s": statistics.mean(all_spans),
+    }
+
+
+def bootstrap_ratio(
+    candidate: dict[tuple, int | None],
+    baseline: dict[tuple, int | None],
+    samples: int,
+    seed: int,
+) -> dict:
+    pairs = [
+        (candidate[key], baseline[key])
+        for key in sorted(candidate, key=str)
+        if key in baseline
+        and candidate[key] is not None
+        and baseline[key] is not None
+        and baseline[key] > 0
+    ]
+    if not pairs:
+        return {
+            "value": None,
+            "ci_low": None,
+            "ci_high": None,
+            "flag": False,
+            "status": "NOT-COMPARABLE",
+            "reason": "no paired suite tasks with output tokens",
+        }
+    candidate_total = sum(pair[0] for pair in pairs)
+    baseline_total = sum(pair[1] for pair in pairs)
+    value = candidate_total / baseline_total
+    rng = random.Random(seed)
+    ratios = []
+    for _ in range(samples):
+        picked = [pairs[rng.randrange(len(pairs))] for _ in pairs]
+        base = sum(pair[1] for pair in picked)
+        if base > 0:
+            ratios.append(sum(pair[0] for pair in picked) / base)
+    ci_low = percentile(ratios, 2.5)
+    ci_high = percentile(ratios, 97.5)
+    flag = (
+        abs(value - 1.0) > 0.05
+        and ci_low is not None
+        and ci_high is not None
+        and (ci_high < 1.0 or ci_low > 1.0)
+    )
+    return {
+        "value": value,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "flag": flag,
+        "status": "MEASURED",
+        "pairs": len(pairs),
+        "label": LABEL_RATIO,
+    }
+
+
+def bootstrap_accuracy_delta(
+    candidate: dict[tuple, bool],
+    baseline: dict[tuple, bool],
+    samples: int,
+    seed: int,
+) -> dict:
+    keys = [key for key in sorted(candidate, key=str) if key in baseline]
+    if not keys:
+        return {
+            "value": None,
+            "lower": None,
+            "status": "NOT-COMPARABLE",
+            "reason": "no paired suite tasks",
+        }
+    deltas = [
+        (1.0 if candidate[key] else 0.0) - (1.0 if baseline[key] else 0.0)
+        for key in keys
+    ]
+    rng = random.Random(seed)
+    means = []
+    for _ in range(samples):
+        picked = [deltas[rng.randrange(len(deltas))] for _ in deltas]
+        means.append(sum(picked) / len(picked))
+    return {
+        "value": sum(deltas) / len(deltas),
+        "lower": percentile(means, 5.0),
+        "status": "MEASURED",
+        "pairs": len(keys),
+        "label": "paired suite accuracy delta; not AA-measured",
+    }
+
+
+def _workload_vectors(
+    cells: dict[str, dict] | None,
+    replay: dict | None,
+) -> dict[str, dict] | None:
+    vectors: dict[str, dict] = {}
+    if cells is not None:
+        for workload in SWEEP_WORKLOADS:
+            cell = cells.get(workload)
+            if cell is None:
+                return None
+            vectors[workload] = {
+                "speed": cell["speeds"],
+                "output": cell["request_outputs"],
+                "duration": cell["request_durations"],
+                "ids": cell["request_ids"],
+            }
+    if replay is not None:
+        vectors["agentic"] = {
+            "speed": replay["speeds"],
+            "output": [
+                item["answered_output_tokens"] for item in replay["session_stats"]
+            ],
+            "duration": [item["answering_time_s"] for item in replay["session_stats"]],
+            "ids": replay["session_ids"],
+        }
+    if set(vectors) != set(WORKLOADS):
+        return None
+    return vectors
+
+
+def _pairs_are_aligned(candidate: dict[str, dict], baseline: dict[str, dict]) -> bool:
+    for workload in WORKLOADS:
+        cand_ids = candidate[workload]["ids"]
+        base_ids = baseline[workload]["ids"]
+        if (
+            not cand_ids
+            or not base_ids
+            or any(value is None for value in cand_ids)
+            or any(value is None for value in base_ids)
+            or set(cand_ids) != set(base_ids)
+        ):
+            return False
+    return True
+
+
+def _index_by_id(vectors: dict, workload: str) -> dict:
+    data = vectors[workload]
+    return {
+        request_id: (speed, output, duration)
+        for request_id, speed, output, duration in zip(
+            data["ids"], data["speed"], data["output"], data["duration"]
+        )
+    }
+
+
+def bootstrap_primary(
+    reference: dict,
+    candidate_cells: dict[str, dict] | None,
+    candidate_replay: dict | None,
+    baseline_cells: dict[str, dict] | None,
+    baseline_replay: dict | None,
+    r_candidate: float,
+    candidate_node_usd_per_hour: float | None,
+    baseline_node_usd_per_hour: float | None,
+    samples: int,
+    seed: int,
+) -> dict:
+    candidate = _workload_vectors(candidate_cells, candidate_replay)
+    baseline = _workload_vectors(baseline_cells, baseline_replay)
+    if candidate is None or baseline is None:
+        return {
+            "status": "NOT-COMPARABLE",
+            "reason": "one or more workloads missing",
+        }
+    paired = _pairs_are_aligned(candidate, baseline)
+    if paired:
+        candidate_by_id = {
+            workload: _index_by_id(candidate, workload) for workload in WORKLOADS
+        }
+        baseline_by_id = {
+            workload: _index_by_id(baseline, workload) for workload in WORKLOADS
+        }
+    rng = random.Random(seed)
+    time_deltas: list[float] = []
+    self_deltas: list[float] = []
+    for _ in range(samples):
+        cand_medians = []
+        base_medians = []
+        cand_aggregates = []
+        base_aggregates = []
+        for workload in WORKLOADS:
+            if paired:
+                ids = sorted(candidate_by_id[workload], key=str)
+                picked = [ids[rng.randrange(len(ids))] for _ in ids]
+                cand_sample = [candidate_by_id[workload][key] for key in picked]
+                base_sample = [baseline_by_id[workload][key] for key in picked]
+            else:
+                cand_data = candidate[workload]
+                base_data = baseline[workload]
+                cand_idx = [
+                    rng.randrange(len(cand_data["speed"])) for _ in cand_data["speed"]
+                ]
+                base_idx = [
+                    rng.randrange(len(base_data["speed"])) for _ in base_data["speed"]
+                ]
+                cand_sample = list(
+                    zip(
+                        [cand_data["speed"][i] for i in cand_idx],
+                        [cand_data["output"][i] for i in cand_idx],
+                        [cand_data["duration"][i] for i in cand_idx],
+                    )
+                )
+                base_sample = list(
+                    zip(
+                        [base_data["speed"][i] for i in base_idx],
+                        [base_data["output"][i] for i in base_idx],
+                        [base_data["duration"][i] for i in base_idx],
+                    )
+                )
+            cand_medians.append(statistics.median([item[0] for item in cand_sample]))
+            base_medians.append(statistics.median([item[0] for item in base_sample]))
+            cand_out = sum(item[1] for item in cand_sample)
+            cand_time = sum(item[2] for item in cand_sample)
+            base_out = sum(item[1] for item in base_sample)
+            base_time = sum(item[2] for item in base_sample)
+            cand_aggregates.append(cand_out / cand_time if cand_time > 0 else 0.0)
+            base_aggregates.append(base_out / base_time if base_time > 0 else 0.0)
+        cand_speed = statistics.mean(cand_medians)
+        base_speed = statistics.mean(base_medians)
+        cand_x = harmonic_mean(cand_aggregates)
+        base_x = harmonic_mean(base_aggregates)
+        if cand_speed <= 0 or base_speed <= 0 or not cand_x or not base_x:
+            return {
+                "status": "NOT-COMPARABLE",
+                "reason": "a sampled workload had zero speed",
+            }
+        cand_time = reference_time_per_task(reference, r_candidate, cand_speed)
+        base_time = reference_time_per_task(reference, 1.0, base_speed)
+        cand_self = self_hosted_cost(
+            reference,
+            r_candidate,
+            cand_x,
+            candidate_node_usd_per_hour or 0.0,
+        )
+        base_self = self_hosted_cost(
+            reference, 1.0, base_x, baseline_node_usd_per_hour or 0.0
+        )
+        time_deltas.append(cand_time - base_time)
+        self_deltas.append(cand_self - base_self)
+    return {
+        "status": "MEASURED",
+        "paired": paired,
+        "time_delta_s": {
+            "value": statistics.median(time_deltas),
+            "ci_low": percentile(time_deltas, 2.5),
+            "ci_high": percentile(time_deltas, 97.5),
+            "label": "bootstrap over per-request speeds",
+        },
+        "self_hosted_delta_usd": {
+            "value": statistics.median(self_deltas),
+            "ci_low": percentile(self_deltas, 2.5),
+            "ci_high": percentile(self_deltas, 97.5),
+            "label": "bootstrap over per-request speeds and node price",
+        },
+    }
+
+
+def metric(value, label: str, status: str = "MEASURED", **extra) -> dict:
+    data = {"value": value, "label": label, "status": status}
+    data.update(extra)
+    return data
+
+
+def not_comparable(reason: str, label: str) -> dict:
+    return {
+        "value": None,
+        "label": label,
+        "status": "NOT-COMPARABLE",
+        "reason": reason,
+    }
+
+
+def score_run(
+    run_dir: Path,
+    reference: dict,
+    r_info: dict | None = None,
+    reference_path: Path | None = None,
+    sweep_override: Path | None = None,
+    replay_override: Path | None = None,
+    suite_override: Path | None = None,
+    manifest_override: Path | None = None,
+    node_override: float | None = None,
+    samples: int = 2000,
+    seed: int = 0,
+    r_by_c: dict[int, dict] | None = None,
+) -> dict:
+    r_info = r_info or {
+        "value": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "flag": False,
+        "status": "MEASURED",
+        "label": LABEL_RATIO,
+        "basis": "no baseline",
+    }
+    manifest = load_manifest(run_dir, manifest_override)
+    sweep_dir = sweep_override or run_dir / "sweep"
+    replay_dir = replay_override or run_dir / "replay"
+    suite_path = _manifest_path(run_dir, manifest, suite_override)
+    sweep, sweep_errors = load_sweep(sweep_dir)
+    replay, replay_errors = load_replay(replay_dir)
+    suite_rows, suite_errors = load_suite(suite_path, manifest)
+    node_usd_per_hour = (
+        node_override
+        if node_override is not None
+        else manifest.get("node_usd_per_hour")
+    )
+    if isinstance(node_usd_per_hour, (int, float)) and node_usd_per_hour > 0:
+        node_value = float(node_usd_per_hour)
+    else:
+        node_value = None
+    errors = sweep_errors + replay_errors + suite_errors
+    per_c: dict[str, dict] = {}
+    for concurrency in CONCURRENCIES:
+        current_r = (r_by_c or {}).get(concurrency, r_info)
+        r_value = (
+            float(current_r["value"]) if current_r.get("value") is not None else None
+        )
+        cells = sweep.get(concurrency)
+        session_stats = replay.get(concurrency)
+        suite = None
+        suite_error = None
+        try:
+            suite = suite_stats(suite_rows, concurrency)
+        except MissingInput as exc:
+            suite_error = str(exc)
+        workload_speeds: dict[str, float] = {}
+        if cells is not None:
+            for workload in SWEEP_WORKLOADS:
+                if workload in cells:
+                    workload_speeds[workload] = cells[workload]["median_speed_tok_s"]
+        if session_stats is not None:
+            workload_speeds["agentic"] = session_stats["median_speed_tok_s"]
+        if set(workload_speeds) == set(WORKLOADS):
+            s_ours = statistics.mean(workload_speeds.values())
+            time_metric = metric(
+                reference_time_per_task(reference, r_value, s_ours),
+                LABEL_TIME,
+                formula="sum_i w_i * OutTok_i * r / S_ours",
+                r=r_value,
+                s_ours_tok_s=s_ours,
+                workload_speeds_tok_s=workload_speeds,
+                source="reference profile + sweep + closed-loop replay",
+            )
+        else:
+            missing = sorted(set(WORKLOADS) - set(workload_speeds))
+            time_metric = not_comparable(
+                f"missing workload speeds: {','.join(missing)}", LABEL_TIME
+            )
+            s_ours = None
+        if r_value is not None:
+            try:
+                api_cost, api_basis, api_label = reference_api_cost(reference, r_value)
+                api_metric = metric(
+                    api_cost,
+                    api_label,
+                    basis=api_basis,
+                    r=r_value,
+                    cache_hit_rate_aa=_leaf(reference["cache_hit_rate"], "value"),
+                    cache_hit_rate_ours=(
+                        session_stats.get("measured_cache_hit_fraction")
+                        if session_stats
+                        else None
+                    ),
+                )
+            except MissingInput as exc:
+                api_metric = not_comparable(str(exc), LABEL_API_COST)
+        else:
+            api_metric = not_comparable("r is unavailable", LABEL_API_COST)
+        aggregates = {}
+        if cells is not None:
+            for workload in SWEEP_WORKLOADS:
+                if workload in cells:
+                    aggregates[workload] = cells[workload]["aggregate_speed_tok_s"]
+        if session_stats is not None:
+            aggregates["agentic"] = session_stats["aggregate_speed_tok_s"]
+        if (
+            set(aggregates) == set(WORKLOADS)
+            and all(value and value > 0 for value in aggregates.values())
+            and node_value is not None
+            and r_value is not None
+        ):
+            x_ours = harmonic_mean([aggregates[workload] for workload in WORKLOADS])
+            self_metric = metric(
+                self_hosted_cost(reference, r_value, x_ours, node_value),
+                LABEL_SELF_HOSTED,
+                formula="sum_i w_i * OutTok_i * r * node$/s / X_ours",
+                r=r_value,
+                x_ours_tok_s=x_ours,
+                workload_aggregate_tok_s=aggregates,
+                node_usd_per_hour=node_value,
+            )
+        else:
+            self_metric = not_comparable(
+                "missing aggregate throughput or node_usd_per_hour",
+                LABEL_SELF_HOSTED,
+            )
+        if suite is None:
+            accuracy_metric = not_comparable(
+                suite_error or "suite rows unavailable", LABEL_ACCURACY
+            )
+        else:
+            accuracy_metric = metric(
+                suite["macro_accuracy"],
+                LABEL_ACCURACY,
+                workloads=suite["workloads"],
+                wall_per_task_s=suite["wall_per_task_s"],
+                note="correct=True; wrong/never-dispatched/truncated count as wrong",
+            )
+        requests = 0
+        endpoint_failures = 0
+        client_invalid = 0
+        if cells is not None:
+            for workload in SWEEP_WORKLOADS:
+                cell = cells.get(workload)
+                if cell is not None:
+                    requests += cell["requests"]
+                    endpoint_failures += cell["endpoint_failures"]
+                    client_invalid += cell["client_invalid"]
+        if session_stats is not None:
+            requests += session_stats["sessions"]
+            endpoint_failures += session_stats["endpoint_failures"]
+            client_invalid += session_stats["client_invalid"]
+        if requests > 0 and cells is not None and session_stats is not None:
+            error_metric = metric(
+                endpoint_failures / requests,
+                LABEL_ERROR,
+                requests=requests,
+                endpoint_failures=endpoint_failures,
+                client_invalid=client_invalid,
+                client_invalid_rate=client_invalid / requests,
+                note="agentic session counts as one request",
+            )
+        else:
+            error_metric = not_comparable(
+                "missing sweep or replay error data", LABEL_ERROR
+            )
+        diagnostics = {
+            "workloads": {
+                workload: {
+                    "median_speed_tok_s": workload_speeds.get(workload),
+                    "aggregate_speed_tok_s": aggregates.get(workload),
+                    "source": (
+                        "sweep" if workload in SWEEP_WORKLOADS else "closed-loop replay"
+                    ),
+                }
+                for workload in WORKLOADS
+            },
+            "sweep": {
+                workload: {
+                    "requests": cells[workload]["requests"],
+                    "ttft_ms_p50": cells[workload]["ttft_ms_p50"],
+                    "ttft_ms_p90": cells[workload]["ttft_ms_p90"],
+                    "itl_ms_p50": cells[workload]["itl_ms_p50"],
+                    "itl_ms_p90": cells[workload]["itl_ms_p90"],
+                }
+                for workload in SWEEP_WORKLOADS
+                if cells is not None and workload in cells
+            },
+            "replay": (
+                {
+                    "sessions": session_stats["sessions"],
+                    "measured_cache_hit_fraction": session_stats[
+                        "measured_cache_hit_fraction"
+                    ],
+                }
+                if session_stats
+                else None
+            ),
+            "suite_wall_per_task_s": (
+                suite["wall_per_task_s"] if suite is not None else None
+            ),
+            "gpu_util": manifest.get("gpu_util"),
+            "five_day_caveat": FIVE_DAY_CAVEAT,
+        }
+        statuses = [
+            time_metric["status"],
+            api_metric["status"],
+            self_metric["status"],
+            accuracy_metric["status"],
+            error_metric["status"],
+        ]
+        if all(status == "MEASURED" for status in statuses):
+            status = "MEASURED"
+        elif time_metric["status"] != "MEASURED":
+            status = "NOT-COMPARABLE"
+        else:
+            status = "PARTIAL"
+        per_c[str(concurrency)] = {
+            "status": status,
+            "r": current_r,
+            "primary": {
+                "time_per_index_task_s": time_metric,
+                "cost_per_index_task_usd": {
+                    "api_price": api_metric,
+                    "self_hosted": self_metric,
+                },
+            },
+            "constraints": {
+                "accuracy": accuracy_metric,
+                "error_rate": error_metric,
+            },
+            "diagnostics": diagnostics,
+        }
+    return {
+        "schema_version": 1,
+        "kind": "aa-scorecard",
+        "run": {
+            "run_dir": str(run_dir),
+            "manifest": manifest,
+            "node_usd_per_hour": node_value,
+            "r": r_info,
+        },
+        "reference": {
+            "path": str(reference_path or DEFAULT_REFERENCE),
+            "model": _leaf(reference["model"], "value"),
+            "index_version": _leaf(reference["index_version"], "value"),
+            "output_speed_tok_s": _leaf(
+                reference["reference"]["output_speed_tok_s"], "value"
+            ),
+            "time_per_task_s": _leaf(
+                reference["reference"]["time_per_task_s"], "value"
+            ),
+            "cost_per_task_usd": _leaf(
+                reference["reference"]["cost_per_task_usd"], "value"
+            ),
+            "cache_hit_rate": _leaf(reference["cache_hit_rate"], "value"),
+        },
+        "caveats": [
+            FIVE_DAY_CAVEAT,
+            "AA concurrency is unpublished; c=1 and c=10 are ours.",
+            (
+                "API-price cost is AA's token profile and prices, not our serving "
+                "cost; self-hosted cost is ours."
+            ),
+            "Accuracy is our suite, not the AA Intelligence Index.",
+        ],
+        "errors": errors,
+        "per_concurrency": per_c,
+    }
+
+
+def _fmt(value, digits: int = 3) -> str:
+    return "n/a" if value is None else f"{value:.{digits}f}"
+
+
+def render_scorecard_markdown(scorecard: dict) -> str:
+    lines = [
+        "# AA-shaped scorecard: time and cost per Intelligence Index task",
+        "",
+        (
+            f"Reference profile: `{scorecard['reference']['path']}` "
+            f"({scorecard['reference']['model']}, Index "
+            f"{scorecard['reference']['index_version']})."
+        ),
+        "",
+        f"**Caveat:** {FIVE_DAY_CAVEAT}",
+        "",
+    ]
+    for concurrency in sorted(scorecard["per_concurrency"], key=int):
+        block = scorecard["per_concurrency"][concurrency]
+        lines.append(f"## c={concurrency} (status: {block['status']})")
+        lines.append("")
+        lines.append("### PRIMARY")
+        lines.append("")
+        lines.append("| metric | value | label |")
+        lines.append("| --- | ---: | --- |")
+        primary = block["primary"]
+        time_metric = primary["time_per_index_task_s"]
+        lines.append(
+            f"| Time per Index task (s) | {_fmt(time_metric['value'])} | "
+            f"{time_metric['label']} |"
+        )
+        for name, key in (
+            ("Cost per Index task, API price ($)", "api_price"),
+            ("Cost per Index task, self-hosted ($)", "self_hosted"),
+        ):
+            metric_data = primary["cost_per_index_task_usd"][key]
+            lines.append(
+                f"| {name} | {_fmt(metric_data['value'], 9)} | {metric_data['label']} |"
+            )
+        lines.append("")
+        lines.append("### CONSTRAINTS")
+        lines.append("")
+        lines.append("| constraint | value | label |")
+        lines.append("| --- | ---: | --- |")
+        accuracy = block["constraints"]["accuracy"]
+        error = block["constraints"]["error_rate"]
+        lines.append(
+            f"| Accuracy (macro) | {_fmt(accuracy['value'], 4)} | {accuracy['label']} |"
+        )
+        lines.append(
+            f"| Endpoint error rate | {_fmt(error['value'], 4)} | {error['label']} |"
+        )
+        lines.append("")
+        lines.append("### DIAGNOSTICS")
+        lines.append("")
+        lines.append("| workload | median speed (tok/s) | aggregate (tok/s) |")
+        lines.append("| --- | ---: | ---: |")
+        for workload in WORKLOADS:
+            item = block["diagnostics"]["workloads"][workload]
+            lines.append(
+                f"| {workload} | {_fmt(item['median_speed_tok_s'])} | "
+                f"{_fmt(item['aggregate_speed_tok_s'])} |"
+            )
+        lines.append("")
+        lines.append(f"5-day caveat: {FIVE_DAY_CAVEAT}")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def _gate(status: str, reason: str | None = None, **extra) -> dict:
+    data = {"status": status}
+    if reason:
+        data["reason"] = reason
+    data.update(extra)
+    return data
+
+
+def compare_runs(
+    candidate_dir: Path,
+    baseline_dir: Path,
+    reference: dict,
+    reference_path: Path | None = None,
+    samples: int = 2000,
+    seed: int = 0,
+    node_candidate: float | None = None,
+    node_baseline: float | None = None,
+    sweep_candidate: Path | None = None,
+    replay_candidate: Path | None = None,
+    suite_candidate: Path | None = None,
+    manifest_candidate: Path | None = None,
+    sweep_baseline: Path | None = None,
+    replay_baseline: Path | None = None,
+    suite_baseline: Path | None = None,
+    manifest_baseline: Path | None = None,
+) -> dict:
+    cand_manifest = load_manifest(candidate_dir, manifest_candidate)
+    base_manifest = load_manifest(baseline_dir, manifest_baseline)
+    cand_suite_rows, cand_suite_errors = load_suite(
+        _manifest_path(candidate_dir, cand_manifest, suite_candidate),
+        cand_manifest,
+    )
+    base_suite_rows, base_suite_errors = load_suite(
+        _manifest_path(baseline_dir, base_manifest, suite_baseline),
+        base_manifest,
+    )
+    metadata_keys = (
+        "reference_profile",
+        "model",
+        "model_revision",
+        "sampling_profile",
+        "suite_hash",
+    )
+    metadata_problems = []
+    for key in metadata_keys:
+        if cand_manifest.get(key) is None or base_manifest.get(key) is None:
+            metadata_problems.append(f"{key} missing")
+        elif cand_manifest.get(key) != base_manifest.get(key):
+            metadata_problems.append(f"{key} differs")
+    if cand_suite_errors or base_suite_errors:
+        metadata_problems.extend(cand_suite_errors + base_suite_errors)
+    r_info = {
+        "value": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "flag": False,
+        "status": "MEASURED",
+        "label": LABEL_RATIO,
+        "basis": "no baseline",
+    }
+    r_by_c: dict[int, dict] = {}
+    if not metadata_problems:
+        for concurrency in CONCURRENCIES:
+            cand_tokens = {}
+            base_tokens = {}
+            for rows, target in (
+                (cand_suite_rows, cand_tokens),
+                (base_suite_rows, base_tokens),
+            ):
+                for row in rows:
+                    if int(row["c"]) != concurrency:
+                        continue
+                    key = (row["workload"], row["task"], row["repeat"])
+                    target[key] = (
+                        int(row["completion_tokens"])
+                        if row.get("completion_tokens") is not None
+                        else None
+                    )
+            r_by_c[concurrency] = bootstrap_ratio(
+                cand_tokens, base_tokens, samples, seed
+            )
+        r_info = r_by_c.get(1, r_info)
+    candidate = score_run(
+        candidate_dir,
+        reference,
+        r_info=r_info,
+        reference_path=reference_path,
+        sweep_override=sweep_candidate,
+        replay_override=replay_candidate,
+        suite_override=suite_candidate,
+        manifest_override=manifest_candidate,
+        node_override=node_candidate,
+        samples=samples,
+        seed=seed,
+        r_by_c=r_by_c,
+    )
+    baseline = score_run(
+        baseline_dir,
+        reference,
+        reference_path=reference_path,
+        sweep_override=sweep_baseline,
+        replay_override=replay_baseline,
+        suite_override=suite_baseline,
+        manifest_override=manifest_baseline,
+        node_override=node_baseline,
+        samples=samples,
+        seed=seed,
+    )
+    cand_sweep, cand_sweep_errors = load_sweep(
+        sweep_candidate or candidate_dir / "sweep"
+    )
+    base_sweep, base_sweep_errors = load_sweep(sweep_baseline or baseline_dir / "sweep")
+    cand_replay, cand_replay_errors = load_replay(
+        replay_candidate or candidate_dir / "replay"
+    )
+    base_replay, base_replay_errors = load_replay(
+        replay_baseline or baseline_dir / "replay"
+    )
+    comparison = {
+        "schema_version": 1,
+        "kind": "aa-scorecard-compare",
+        "candidate": {"run_dir": str(candidate_dir), "manifest": cand_manifest},
+        "baseline": {"run_dir": str(baseline_dir), "manifest": base_manifest},
+        "metadata_gate": _gate(
+            "PASS" if not metadata_problems else "FAIL",
+            ",".join(metadata_problems) or None,
+        ),
+        "candidate_scorecard": candidate,
+        "baseline_scorecard": baseline,
+        "caveats": [FIVE_DAY_CAVEAT],
+        "per_concurrency": {},
+        "errors": (
+            cand_sweep_errors
+            + base_sweep_errors
+            + cand_replay_errors
+            + base_replay_errors
+        ),
+    }
+    for concurrency in CONCURRENCIES:
+        gate_results = {"metadata": comparison["metadata_gate"]}
+        if metadata_problems:
+            gate_results["accuracy"] = _gate("NOT-COMPARABLE", "metadata mismatch")
+            gate_results["error_rate"] = _gate("NOT-COMPARABLE", "metadata mismatch")
+            gate_results["token_profile"] = _gate("NOT-COMPARABLE", "metadata mismatch")
+            comparison["per_concurrency"][str(concurrency)] = {
+                "verdict": "NOT-COMPARABLE",
+                "gates": gate_results,
+            }
+            continue
+        try:
+            cand_suite = suite_stats(cand_suite_rows, concurrency)
+            base_suite = suite_stats(base_suite_rows, concurrency)
+        except MissingInput as exc:
+            gate_results["accuracy"] = _gate("NOT-COMPARABLE", str(exc))
+            gate_results["error_rate"] = _gate("NOT-COMPARABLE", str(exc))
+            gate_results["token_profile"] = _gate("NOT-COMPARABLE", str(exc))
+            comparison["per_concurrency"][str(concurrency)] = {
+                "verdict": "NOT-COMPARABLE",
+                "gates": gate_results,
+            }
+            continue
+        accuracy = bootstrap_accuracy_delta(
+            cand_suite["correct_by_key"],
+            base_suite["correct_by_key"],
+            samples,
+            seed,
+        )
+        if accuracy["status"] == "MEASURED":
+            gate_results["accuracy"] = _gate(
+                "PASS" if accuracy["lower"] >= -0.02 else "FAIL",
+                None if accuracy["lower"] >= -0.02 else "lower bound < -2 pts",
+                delta=accuracy["value"],
+                lower=accuracy["lower"],
+                pairs=accuracy["pairs"],
+            )
+        else:
+            gate_results["accuracy"] = _gate("NOT-COMPARABLE", accuracy.get("reason"))
+        token_info = r_by_c.get(concurrency, r_info)
+        if token_info["status"] == "MEASURED":
+            gate_results["token_profile"] = _gate(
+                "FAIL" if token_info["flag"] else "PASS",
+                "TOKEN-PROFILE-CHANGED" if token_info["flag"] else None,
+                r=token_info["value"],
+                ci=[token_info["ci_low"], token_info["ci_high"]],
+            )
+        else:
+            gate_results["token_profile"] = _gate(
+                "NOT-COMPARABLE", token_info.get("reason")
+            )
+        cand_cells = cand_sweep.get(concurrency)
+        base_cells = base_sweep.get(concurrency)
+        cand_replay_stats = cand_replay.get(concurrency)
+        base_replay_stats = base_replay.get(concurrency)
+        requests = 0
+        cand_endpoint = 0
+        base_endpoint = 0
+        if cand_cells is not None:
+            for workload in SWEEP_WORKLOADS:
+                cell = cand_cells.get(workload)
+                if cell is not None:
+                    requests += cell["requests"]
+                    cand_endpoint += cell["endpoint_failures"]
+        if cand_replay_stats is not None:
+            requests += cand_replay_stats["sessions"]
+            cand_endpoint += cand_replay_stats["endpoint_failures"]
+        base_requests = 0
+        if base_cells is not None:
+            for workload in SWEEP_WORKLOADS:
+                cell = base_cells.get(workload)
+                if cell is not None:
+                    base_requests += cell["requests"]
+                    base_endpoint += cell["endpoint_failures"]
+        if base_replay_stats is not None:
+            base_requests += base_replay_stats["sessions"]
+            base_endpoint += base_replay_stats["endpoint_failures"]
+        if requests and base_requests:
+            cand_error = cand_endpoint / requests
+            base_error = base_endpoint / base_requests
+            error_ok = cand_error <= base_error + 0.005 and cand_error <= 0.01
+            gate_results["error_rate"] = _gate(
+                "PASS" if error_ok else "FAIL",
+                None if error_ok else "error rate gate",
+                candidate=cand_error,
+                baseline=base_error,
+            )
+        else:
+            cand_error = base_error = None
+            gate_results["error_rate"] = _gate(
+                "NOT-COMPARABLE", "missing sweep or replay error data"
+            )
+        try:
+            primary = bootstrap_primary(
+                reference,
+                cand_cells,
+                cand_replay_stats,
+                base_cells,
+                base_replay_stats,
+                token_info["value"] if token_info["value"] is not None else 1.0,
+                candidate["run"]["node_usd_per_hour"],
+                baseline["run"]["node_usd_per_hour"],
+                samples,
+                seed,
+            )
+        except MissingInput as exc:
+            primary = {"status": "NOT-COMPARABLE", "reason": str(exc)}
+        failed = [
+            name for name, gate in gate_results.items() if gate["status"] == "FAIL"
+        ]
+        nc = [
+            name
+            for name, gate in gate_results.items()
+            if gate["status"] == "NOT-COMPARABLE"
+        ]
+        if failed:
+            verdict = f"WORSE(gate:{','.join(failed)})"
+        elif nc or primary["status"] != "MEASURED":
+            verdict = "NOT-COMPARABLE"
+        else:
+            time_delta = primary["time_delta_s"]
+            self_delta = primary["self_hosted_delta_usd"]
+            better = (
+                time_delta["ci_high"] is not None
+                and self_delta["ci_high"] is not None
+                and (time_delta["ci_high"] < 0 or self_delta["ci_high"] < 0)
+                and time_delta["ci_low"] is not None
+                and self_delta["ci_low"] is not None
+                and time_delta["ci_low"] <= 0
+                and self_delta["ci_low"] <= 0
+            )
+            verdict = "BETTER" if better else "NOT-COMPARABLE"
+        comparison["per_concurrency"][str(concurrency)] = {
+            "verdict": verdict,
+            "gates": gate_results,
+            "primary_delta": primary,
+            "candidate_error_rate": cand_error,
+            "baseline_error_rate": base_error,
+        }
+    return comparison
+
+
+def render_compare_markdown(comparison: dict) -> str:
+    lines = [
+        "# AA-shaped scorecard comparison",
+        "",
+        f"Candidate: `{comparison['candidate']['run_dir']}`",
+        f"Baseline: `{comparison['baseline']['run_dir']}`",
+        "",
+        f"**Caveat:** {FIVE_DAY_CAVEAT}",
+        "",
+    ]
+    for concurrency in sorted(comparison["per_concurrency"], key=int):
+        block = comparison["per_concurrency"][concurrency]
+        lines.append(f"## c={concurrency}: {block['verdict']}")
+        lines.append("")
+        lines.append("| gate | status | detail |")
+        lines.append("| --- | --- | --- |")
+        for name, gate in block["gates"].items():
+            detail = gate.get("reason") or ""
+            if name == "accuracy" and "lower" in gate:
+                detail = f"delta={gate['delta']:+.4f}, lower={gate['lower']:+.4f}"
+            if name == "token_profile" and "r" in gate:
+                detail = f"r={gate['r']:.4f}, ci={gate['ci']}"
+            if name == "error_rate" and "candidate" in gate:
+                detail = (
+                    f"candidate={gate['candidate']:.4f}, "
+                    f"baseline={gate['baseline']:.4f}"
+                )
+            lines.append(f"| {name} | {gate['status']} | {detail} |")
+        primary = block.get("primary_delta")
+        if primary and primary.get("status") == "MEASURED":
+            time_delta = primary["time_delta_s"]
+            self_delta = primary["self_hosted_delta_usd"]
+            lines.append("")
+            lines.append(
+                f"Delta time: {time_delta['value']:+.3f} s "
+                f"(95% CI {time_delta['ci_low']:+.3f}..{time_delta['ci_high']:+.3f})"
+            )
+            lines.append(
+                f"Delta self-hosted cost: {self_delta['value']:+.9f} $ "
+                f"(95% CI {self_delta['ci_low']:+.9f}..{self_delta['ci_high']:+.9f})"
+            )
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def _write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    score = sub.add_parser("score")
+    score.add_argument("--run-dir", type=Path, required=True)
+    score.add_argument("--reference", type=Path, default=DEFAULT_REFERENCE)
+    score.add_argument("--out", type=Path, default=None)
+    score.add_argument("--sweep-dir", type=Path, default=None)
+    score.add_argument("--replay-dir", type=Path, default=None)
+    score.add_argument("--suite", type=Path, default=None)
+    score.add_argument("--manifest", type=Path, default=None)
+    score.add_argument("--node-usd-per-hour", type=float, default=None)
+    score.add_argument("--bootstrap-samples", type=int, default=2000)
+    score.add_argument("--bootstrap-seed", type=int, default=0)
+    compare = sub.add_parser("compare")
+    compare.add_argument("--candidate", type=Path, required=True)
+    compare.add_argument("--baseline", type=Path, required=True)
+    compare.add_argument("--reference", type=Path, default=DEFAULT_REFERENCE)
+    compare.add_argument("--out", type=Path, default=None)
+    compare.add_argument("--bootstrap-samples", type=int, default=2000)
+    compare.add_argument("--bootstrap-seed", type=int, default=0)
+    compare.add_argument("--node-usd-per-hour-candidate", type=float, default=None)
+    compare.add_argument("--node-usd-per-hour-baseline", type=float, default=None)
+    args = parser.parse_args(argv)
+    reference = load_reference(args.reference)
+    if args.command == "score":
+        result = score_run(
+            args.run_dir,
+            reference,
+            reference_path=args.reference,
+            sweep_override=args.sweep_dir,
+            replay_override=args.replay_dir,
+            suite_override=args.suite,
+            manifest_override=args.manifest,
+            node_override=args.node_usd_per_hour,
+            samples=args.bootstrap_samples,
+            seed=args.bootstrap_seed,
+        )
+        out = args.out or args.run_dir / "scorecard"
+        _write(out / "scorecard.json", result)
+        (out / "scorecard.md").write_text(
+            render_scorecard_markdown(result), encoding="utf-8"
+        )
+        print(f"SCORECARD: out={out} status={result['per_concurrency']}")
+        return 0
+    result = compare_runs(
+        args.candidate,
+        args.baseline,
+        reference,
+        reference_path=args.reference,
+        samples=args.bootstrap_samples,
+        seed=args.bootstrap_seed,
+        node_candidate=args.node_usd_per_hour_candidate,
+        node_baseline=args.node_usd_per_hour_baseline,
+    )
+    out = args.out or Path("scorecard-compare")
+    _write(out / "compare.json", result)
+    (out / "compare.md").write_text(render_compare_markdown(result), encoding="utf-8")
+    print(f"SCORECARD: compare out={out}")
+    for concurrency, block in result["per_concurrency"].items():
+        print(f"SCORECARD: c={concurrency} verdict={block['verdict']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
