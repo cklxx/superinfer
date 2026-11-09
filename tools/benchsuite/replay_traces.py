@@ -13,11 +13,14 @@ sweep's NOT-AA rule. A turn whose `prompt_tokens` differs from the trace's
 `input_tokens` means the server rendered a different prefix and is also invalid.
 
 The replay prints AA-v3 lines. `MEASURED(run=<id>)` means every contributing turn was
-valid. A metric that depends on the work amount (output speed, time per session) prints
-`NOT-AA` with the reason when any turn is a shape miss, has missing usage, or errored.
-TTFT stays measured when only the output shape is wrong, because it does not depend on
-the output length. The cache-hit fraction prints `NOT-AA` when the server reports no
-cached prompt tokens.
+valid. If any turn is a shape miss, has missing usage, has missing TTFT, errored, or
+mismatched its prompt, every aggregate metric — output speed, time per session, TTFT and
+cache-hit fraction — prints `NOT-AA` with the reason, because the aggregate would mix
+turns that answered a different output length. Per-turn rows keep their own TTFT and
+wall value for inspection. A malformed stream or an incomplete read is recorded as that
+turn's error and the session continues, so one bad turn does not abort the run or lose
+the outputs. The cache-hit fraction prints `NOT-AA` when the server reports no cached
+prompt tokens.
 
 Input verification: by default every turn is re-rendered with the pinned native encoder
 and tokenizer, and `input_tokens` / `input_sha256` are checked before any request is
@@ -44,8 +47,12 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from http.client import IncompleteRead
 from pathlib import Path
 from types import ModuleType
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sse_delta import delta_has_output  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRACES = REPO_ROOT / "tools/benchsuite/data/agentic-traces.jsonl"
@@ -168,16 +175,6 @@ def verify_turns(
     print(f"VERIFY PASS: turns={total}", flush=True)
 
 
-def _delta_tokens(delta: dict) -> bool:
-    if not isinstance(delta, dict):
-        return False
-    for key in ("content", "reasoning_content", "reasoning", "tool_calls"):
-        value = delta.get(key)
-        if value:
-            return True
-    return False
-
-
 def stream_turn(
     url: str, model: str, messages: list[dict], max_tokens: int, timeout_s: int
 ) -> dict:
@@ -223,7 +220,7 @@ def stream_turn(
                 for choice in chunk.get("choices") or []:
                     if choice.get("finish_reason"):
                         finish_reason = choice["finish_reason"]
-                    if _delta_tokens(choice.get("delta") or {}):
+                    if delta_has_output(choice.get("delta") or {}):
                         now = time.monotonic()
                         if first_token is None:
                             first_token = now
@@ -269,13 +266,44 @@ def replay_session(
     messages = histories[session["traj_id"]]
     rows = []
     for turn in session["turns"]:
-        measured = stream_turn(
-            url,
-            model,
-            messages[: turn["message_index"]],
-            turn["replay_max_tokens"],
-            timeout_s,
-        )
+        try:
+            measured = stream_turn(
+                url,
+                model,
+                messages[: turn["message_index"]],
+                turn["replay_max_tokens"],
+                timeout_s,
+            )
+        except (ReplayError, IncompleteRead) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            rows.append(
+                {
+                    "session_id": session["session_id"],
+                    "session_index": session_index,
+                    "traj_id": session["traj_id"],
+                    "turn": turn["turn"],
+                    "message_index": turn["message_index"],
+                    "input_tokens": turn["input_tokens"],
+                    "replay_max_tokens": turn["replay_max_tokens"],
+                    "ttft_s": None,
+                    "wall_s": None,
+                    "request_s": None,
+                    "usage": None,
+                    "prompt_tokens": None,
+                    "completion_tokens": None,
+                    "cached_tokens": None,
+                    "finish_reason": None,
+                    "shape_ok": None,
+                    "prompt_ok": None,
+                    "error": error,
+                }
+            )
+            print(
+                f"REPLAY-ERROR: session={session['session_id']} "
+                f"turn={turn['turn']} {error}",
+                flush=True,
+            )
+            continue
         completion_tokens = measured["completion_tokens"]
         prompt_tokens = measured["prompt_tokens"]
         shape_ok = (
@@ -609,7 +637,23 @@ def main(argv: list[str] | None = None) -> int:
             for index, session in enumerate(sessions)
         }
         for future in as_completed(futures):
-            results.append(future.result())
+            index = futures[future]
+            try:
+                results.append(future.result())
+            except Exception as exc:  # one broken session must not lose the outputs
+                session = sessions[index]
+                results.append(
+                    {
+                        "session_id": session["session_id"],
+                        "session_index": index,
+                        "traj_id": session["traj_id"],
+                        "turns": [],
+                        "wall_s": 0.0,
+                        "output_tokens": 0,
+                        "valid": False,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
     results.sort(key=lambda session: session["session_index"])
     summary = summarize(results, run_id, verification, args.concurrency)
     summary.update(

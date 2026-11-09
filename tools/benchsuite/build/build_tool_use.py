@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Build the synthetic multi-step tool-use slice. All data is our own, Apache-2.0.
 
 Every task is generated together with a scripted reference policy. The builder runs that
@@ -58,7 +59,6 @@ def _task(
     state: dict,
     policy,
     prompt: str,
-    extra_turns: int = 2,
 ) -> dict:
     initial = rs.new_environment(kind, deepcopy(state))
     environment = _RecordingEnv(initial)
@@ -84,7 +84,7 @@ def _task(
         "environment": {"kind": kind, "state": deepcopy(state)},
         "expected_state": expected,
         "reference_calls": calls,
-        "max_turns": calls + extra_turns,
+        "max_turns": 2 * calls + 2,
     }
 
 
@@ -317,14 +317,16 @@ def _inventory_tasks() -> list[dict]:
 def _calendar_tasks() -> list[dict]:
     prompt = (
         "You are working in the calendar tool. Use the provided tools to change the "
-        "calendar exactly as described. When you are done, reply with a short summary "
-        "and do not call any more tools."
+        "calendar exactly as described. Event titles are compared case-insensitively. "
+        "When you are done, reply with a short summary and do not call any more tools."
     )
     tasks = []
 
     def move_by_title(env):
         events = env.execute("list_events", {"date": "2026-01-05"})["events"]
-        event_id = next(e["event_id"] for e in events if e["title"] == "standup")
+        event_id = next(
+            e["event_id"] for e in events if e["title"].lower() == "standup"
+        )
         env.execute("get_event", {"event_id": event_id})
         env.execute(
             "move_event", {"event_id": event_id, "date": "2026-01-05", "time": "11:00"}
@@ -348,7 +350,7 @@ def _calendar_tasks() -> list[dict]:
 
     def delete_by_title(env):
         events = env.execute("list_events", {"date": "2026-02-03"})["events"]
-        event_id = next(e["event_id"] for e in events if e["title"] == "retro")
+        event_id = next(e["event_id"] for e in events if e["title"].lower() == "retro")
         env.execute("get_event", {"event_id": event_id})
         env.execute("delete_event", {"event_id": event_id})
         env.execute("list_events", {"date": "2026-02-03"})
@@ -459,7 +461,7 @@ def _calendar_tasks() -> list[dict]:
 
     def delete_two(env):
         events = env.execute("list_events", {"date": "2026-06-08"})["events"]
-        doomed = [e for e in events if e["title"] in ("x", "y")]
+        doomed = [e for e in events if e["title"].lower() in ("x", "y")]
         for event in doomed:
             env.execute("get_event", {"event_id": event["event_id"]})
         for event in doomed:
@@ -613,7 +615,7 @@ def _calendar_tasks() -> list[dict]:
 
     def move_sync(env):
         events = env.execute("list_events", {"date": "2026-11-11"})["events"]
-        event_id = next(e["event_id"] for e in events if "sync" in e["title"])
+        event_id = next(e["event_id"] for e in events if "sync" in e["title"].lower())
         env.execute("get_event", {"event_id": event_id})
         env.execute(
             "move_event", {"event_id": event_id, "date": "2026-11-11", "time": "10:00"}
@@ -631,7 +633,8 @@ def _calendar_tasks() -> list[dict]:
                 }
             },
             move_sync,
-            prompt + ' Move the event whose title contains "sync" to 10:00.',
+            prompt
+            + ' On 2026-11-11 move the event whose title contains "sync" to 10:00.',
         )
     )
 
@@ -824,7 +827,7 @@ def _filetree_tasks() -> list[dict]:
     def write_move_read(env):
         env.execute("read", {"path": "seed.txt"})
         env.execute("write", {"path": "staging.txt", "content": "ready"})
-        env.execute("move", {"src": "staging.txt", "dst": "final/staging.txt"})
+        env.execute("move", {"src": "staging.txt", "dst": "final/"})
         env.execute("read", {"path": "final/staging.txt"})
 
     tasks.append(
@@ -833,7 +836,7 @@ def _filetree_tasks() -> list[dict]:
             "filetree",
             {"tree": {"seed.txt": "seed"}},
             write_move_read,
-            prompt + " Create staging.txt with content ready, move it to final/ and "
+            prompt + " Create staging.txt with content ready, move it into final/ and "
             "read the result.",
         )
     )

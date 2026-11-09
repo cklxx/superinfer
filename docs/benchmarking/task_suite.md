@@ -30,8 +30,11 @@ answers measure nondeterminism rather than adding independent accuracy evidence.
 The separate fixed-shape AA timing cells use **three repeats** to measure timing
 variation; they are not the accuracy suite. Workload generation caps are 32,768
 tokens; code tasks explicitly override this to 2,048. No GPU is required on the
-client. Configure actual input/output prices in a copied suite file to report
-cost; zero prices mean `UNPRICED`, not zero cost.
+client. Set `price_node_per_hour` from the node invoice to report compute cost;
+zero means `UNPRICED`, not zero cost. Cost per task is the workload's elapsed
+wall time times `$/h` divided by attempted tasks, so it stays correct under
+concurrency; it is labelled `NOT-AA(compute cost)`. Token prices are optional and
+only add a separately labelled `$/Mtok` line.
 
 | Workload | Tasks | AA v5 category proxy | Check |
 | --- | ---: | --- | --- |
@@ -55,18 +58,28 @@ default is **1**, and values below 1 are rejected. For example,
 tool task's own turns remain sequential. Each request retains its own measured
 wall time and TTFT; concurrency does not divide or synthesize those timings.
 
-Results in `tasks.json` remain ordered by repeat and task, independent of
-completion order. `SUITE-LOAD` and `summary.json` record concurrency. Always
-compare baseline and candidate with the **same concurrency**: request latency
-and time per task at concurrency 8 are not directly comparable to concurrency 1.
+Results are appended to `tasks.jsonl` as each attempt finishes, so an
+interrupted run keeps what it already measured; the in-memory rows and
+`summary.json` are ordered by repeat and task. `SUITE-LOAD` and `summary.json`
+record concurrency. Always compare baseline and candidate with the **same
+concurrency**: request latency and time per task at concurrency 8 are not
+directly comparable to concurrency 1.
 
-A model's incorrect answer counts as a failed task. For coding, missing
-functions and syntactically invalid Python are test failures, not collection
-errors excluded from accuracy. A check that genuinely cannot run (for example,
-a missing client dependency) is `INVALID`; inspect invalid counts rather than
-reporting the valid-only accuracy by itself. Missing datasets are `NOT-RUN`,
-never a fabricated zero score. Missing usage leaves derived timing and priced
-cost unavailable rather than guessing token counts.
+The SUITE line leads with `accuracy_all` (passed / attempted): endpoint failures
+and timeouts count against the endpoint, as AA does. `accuracy_valid` excludes
+`INVALID` attempts and is reported next to it, not instead of it. A timed-out
+task enters the time sample at the timeout value and is counted as `censored=N`.
+For coding, missing functions and syntactically invalid Python are test failures,
+not collection errors excluded from accuracy. A check that genuinely cannot run
+(for example, a missing client dependency) is `INVALID`; inspect invalid counts
+rather than reporting the valid-only accuracy by itself. Missing datasets are
+`NOT-RUN`, never a fabricated zero score. Missing usage leaves derived timing and
+token-based cost unavailable rather than guessing token counts.
+
+Derived time is AA-v3 only when `--aa-output-speed TOK_S` supplies an output
+speed measured on the sweep's c=1 cells; without it the line reports a
+ratio-of-sums task-level speed and is labelled `NOT-AA`. TTFT is the first
+output token of any kind, including `delta.reasoning`, which is AA's definition.
 
 ## Progress notifications
 

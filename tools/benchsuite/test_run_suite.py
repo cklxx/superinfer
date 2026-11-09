@@ -67,11 +67,16 @@ class _Handler(BaseHTTPRequestHandler):
         time.sleep(script.get("ttft_delay", 0.0))
         last = len(script["chunks"]) - 1
         for index, delta in enumerate(script["chunks"]):
-            choice = {"delta": delta}
-            if script.get("finish_reason") and index == last:
-                choice["finish_reason"] = script["finish_reason"]
-            payload = {"choices": [choice]}
-            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+            if isinstance(delta, str):  # raw SSE line, e.g. a comment
+                body = delta
+            elif isinstance(delta, dict) and "raw" in delta:
+                body = f"data: {json.dumps(delta['raw'])}"
+            else:
+                choice = {"delta": delta}
+                if script.get("finish_reason") and index == last:
+                    choice["finish_reason"] = script["finish_reason"]
+                body = f"data: {json.dumps({'choices': [choice]})}"
+            self.wfile.write((body + "\n\n").encode())
             self.wfile.flush()
             time.sleep(script.get("chunk_delay", 0.0))
         if script.get("usage") is not None:
@@ -112,6 +117,10 @@ def endpoint():
     fake = FakeEndpoint()
     yield fake
     fake.close()
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
 def _text_script(
@@ -263,6 +272,61 @@ def test_a_scorer_that_is_not_implemented_fails_loudly():
         rs.SCORERS["does-not-exist"]()
 
 
+@pytest.mark.parametrize(
+    ("answer", "reference", "rel_tol", "expected"),
+    [
+        ("ANSWER: 901.5", "902", None, False),
+        ("ANSWER: 902.49", "902", None, False),
+        ("ANSWER: −3", "3", None, False),
+        ("ANSWER: −3", "-3", None, True),
+        ("ANSWER: .5", "0.5", 0.05, True),
+        ("ANSWER: 3/4", "0.75", None, True),
+        ("**ANSWER:** 113\nCheck: 113 = 7*16+1", "113", None, True),
+        ("Final answer: \\boxed{113}. (Sanity: 113 mod 8 = 1)", "113", None, True),
+        ("ANSWER: 1,2", "12", None, False),
+        ("ANSWER: x = 12 - 5 = 7", "7", None, True),
+        ("so the answer lies in 10-15", "15", None, True),
+        ("ANSWER: 1.5 \\times 10^{3}", "1500", 0.05, True),
+        ("ANSWER: 1.27 × 10^6", "1270000", None, True),
+        ("ANSWER: 1.27e6", "1270000", None, True),
+        ("ANSWER: 1e-5", 1e-05, None, True),
+        ("ANSWER: 0.4", 1e-05, None, False),
+        ("ANSWER: -1368.", "-1368", 0.05, True),
+    ],
+)
+def test_numeric_scoring_regressions(answer, reference, rel_tol, expected):
+    assert rs.score_numeric(answer, reference, rel_tol) is expected
+
+
+def test_a_truncated_answer_without_an_answer_line_never_guesses():
+    assert not rs.score_numeric("so the answer is 42", 42, finish_reason="length")
+    assert rs.score_numeric("so the answer is 42", 42, finish_reason="stop")
+
+
+def test_exact_match_strips_markdown_quotes_and_trailing_punctuation():
+    assert rs.score_exact_match("Paris.", ["paris"])
+    assert rs.score_exact_match("**ANSWER:** `Paris`.", ["paris"])
+    assert rs.score_exact_match('ANSWER: "Paris"', ["paris"])
+    assert not rs.score_exact_match("Paris, France", "Paris")
+
+
+def test_state_match_requires_an_expected_null_key_to_exist():
+    assert rs.score_state_match('{"a": 1, "b": 2}', {"a": 1})
+    assert not rs.score_state_match('{"a": {"x": 1, "y": 2}}', {"a": {"x": 1}})
+    assert not rs.score_state_match("{}", {"owner": None})
+    assert rs.score_state_match('{"owner": null}', {"owner": None})
+
+
+def test_a_fence_is_found_anywhere_and_blocks_are_never_concatenated():
+    body = "def g():\n    return 1"
+    assert rs.strip_code_fence(f"Here you go:\n```python\n{body}\n```") == body
+    assert rs.strip_code_fence(f"```python3\n{body}\n```") == body
+    assert rs.strip_code_fence(f"```Python\n{body}\n```") == body
+    two = f"```python\n{body}\n```\n```python\nassert g() is None\n```"
+    assert rs.strip_code_fence(two) == "assert g() is None"
+    assert rs.strip_code_fence(two, entry_point="g") == body
+
+
 # ---------------------------------------------------------------- code-edit
 def test_a_python_fence_is_stripped_from_the_answer():
     assert rs.strip_code_fence("```python\nx = 1\n```") == "x = 1"
@@ -359,7 +423,8 @@ def test_code_edit_guard_blocks_writes_outside_the_workspace(tmp_path):
     assert not escaped.exists()
 
 
-def test_code_edit_guard_bounds_each_test(tmp_path):
+def test_code_edit_guard_bounds_each_test(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUPERINFER_GUARD_TEST_TIMEOUT_S", "1")
     workspace = tmp_path / "ws"
     workspace.mkdir()
     (workspace / "conftest.py").write_text(rs.WORKSPACE_GUARD)
@@ -392,6 +457,55 @@ def test_code_edit_guard_keeps_task_conftest_fixtures(endpoint):
     rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
     assert rows[0]["status"] == "VALID"
     assert rows[0]["passed"] is True
+
+
+def test_os_exit_zero_without_a_guard_result_is_a_failure(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "solution.py").write_text("")
+    (workspace / "test_solution.py").write_text(
+        "import os\n\n\ndef test_exit():\n    os._exit(0)\n"
+    )
+    ran, passed, detail = rs.score_test_pass(
+        workspace, "test_solution.py", timeout_s=30
+    )
+    assert ran and not passed
+    assert "no guard result" in detail
+
+
+def test_the_guard_blocks_os_exit_inside_the_answer(endpoint):
+    endpoint.push(_text_script("import os\n\n\nos._exit(0)\n"))
+    task = {
+        "prompt": "exit zero",
+        "files": {
+            "test_solution.py": (
+                "def test_import():\n    import solution\n\n    assert solution\n"
+            ),
+        },
+        "reference": "test_solution.py",
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0]["passed"] is False
+
+
+def test_a_test_that_swallows_the_alarm_is_killed_and_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUPERINFER_GUARD_TEST_TIMEOUT_S", "1")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "conftest.py").write_text(rs.WORKSPACE_GUARD)
+    (workspace / "solution.py").write_text(
+        "import time\n\n\ndef spin():\n    while True:\n"
+        "        try:\n            time.sleep(100)\n"
+        "        except BaseException:\n            pass\n"
+    )
+    (workspace / "test_solution.py").write_text(
+        "import solution\n\n\ndef test_spin():\n    solution.spin()\n"
+    )
+    ran, passed, detail = rs.score_test_pass(workspace, "test_solution.py", timeout_s=5)
+    assert ran and not passed
+    assert "timeout after 5s" in detail
 
 
 # ---------------------------------------------------------------- request shape
@@ -567,21 +681,32 @@ def test_several_tool_calls_in_one_turn_are_all_executed(endpoint):
     ]
 
 
-def test_a_malformed_tool_call_fails_the_task_not_invalidates_it(endpoint):
-    endpoint.push(_stream_tool_script("c1", "set_item", '{"key": "a", "qty": '))
+def test_a_rejected_tool_call_returns_an_error_observation_and_continues(endpoint):
+    endpoint.push(
+        _stream_tool_script("c1", "set_item", '{"key": "a", "qty": '),
+        _text_script("done"),
+    )
     row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
     assert row["status"] == "VALID"
     assert row["passed"] is False
-    assert "malformed tool call" in row["detail"]
-    assert len(endpoint.requests) == 1
+    assert "state mismatch" in row["detail"]
+    assert len(endpoint.requests) == 2
+    observation = endpoint.requests[1]["messages"][-1]
+    assert observation["role"] == "tool"
+    assert "error" in json.loads(observation["content"])
 
 
-def test_an_unknown_tool_fails_the_task(endpoint):
-    endpoint.push(_stream_tool_script("c1", "explode", "{}"))
+def test_an_unknown_tool_is_observed_and_the_loop_continues(endpoint):
+    endpoint.push(
+        _stream_tool_script("c1", "explode", "{}"),
+        _stream_tool_script("c2", "set_item", '{"key": "a", "qty": 5}'),
+        _text_script("done"),
+    )
     row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
     assert row["status"] == "VALID"
-    assert row["passed"] is False
-    assert "unknown tool" in row["detail"]
+    assert row["passed"] is True
+    assert row["turns"] == 3
+    assert "unknown tool" in endpoint.requests[1]["messages"][-1]["content"]
 
 
 def test_hitting_max_turns_fails_the_task(endpoint):
@@ -707,6 +832,96 @@ def test_streaming_captures_ttft_and_the_reported_token_count(endpoint):
     assert completion.wall_s > completion.ttft_s
 
 
+def test_reasoning_deltas_count_as_ttft_and_are_not_decode_speed(endpoint):
+    endpoint.push(
+        {
+            "ttft_delay": 0.05,
+            "chunk_delay": 0.05,
+            "chunks": [
+                {"role": "assistant"},
+                {"reasoning": "think"},
+                {"reasoning": "more"},
+                {"content": "ANSWER: 7"},
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1000},
+            "finish_reason": "stop",
+        }
+    )
+    completion = rs.chat_completion(
+        endpoint.url, "m", [{"role": "user", "content": "q"}], 128, 10
+    )
+    assert completion.text == "ANSWER: 7"
+    assert completion.ttft_s is not None
+    assert completion.ttft_s < completion.wall_s - 0.05
+    row = {
+        "workload": "math",
+        "task": 0,
+        "repeat": 0,
+        "status": "VALID",
+        "passed": True,
+        "wall_s": completion.wall_s,
+        "ttft_s": completion.ttft_s,
+        "tokens_in": 10,
+        "tokens_out": 1000,
+        "finish_reason": "stop",
+    }
+    decode = rs.aggregate([row], 0, 0, 1)["rows"][0]["decode_tok_s"]
+    assert decode == pytest.approx(1000 / (completion.wall_s - completion.ttft_s))
+    assert decode < 100_000  # the 11M tok/s artefact came from TTFT after thinking
+
+
+def test_sse_comments_are_ignored_and_a_truncated_reasoning_reply_fails(endpoint):
+    endpoint.push(
+        {
+            "chunks": [
+                ": keep-alive",
+                {"reasoning_content": "thinking"},
+                {"reasoning": "more"},
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 100},
+            "finish_reason": "length",
+        }
+    )
+    task = {"prompt": "q", "reference": "7"}
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0].get("invalid_reason") is None
+    assert rows[0]["passed"] is False
+    assert rows[0]["finish_reason"] == "length"
+
+
+def test_a_mid_stream_error_chunk_is_an_endpoint_failure(endpoint):
+    endpoint.push(
+        {
+            "chunks": [
+                {"content": "ANSWER: 7"},
+                {"raw": {"error": {"message": "engine dead", "code": 500}}},
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+            "finish_reason": "stop",
+        }
+    )
+    task = {"prompt": "q", "reference": "7"}
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "INVALID"
+    assert rows[0]["invalid_reason"] == "endpoint"
+    assert "engine dead" in rows[0]["error"]
+
+
+def test_a_correct_state_reached_at_max_turns_passes(endpoint):
+    endpoint.push(
+        _stream_tool_script("c1", "set_item", '{"key": "a", "qty": 1}'),
+        _stream_tool_script("c2", "list_items", "{}"),
+    )
+    task = _tool_task({"items": {"a": 1}}, {"items": {"a": 0}}, max_turns=2)
+    row = _run_tool(endpoint, task, max_turns=2)
+    assert row["status"] == "VALID"
+    assert row["passed"] is True
+    assert row["turns"] == 2
+
+
 # ---------------------------------------------------------------- aggregation
 def _row(
     workload,
@@ -746,15 +961,45 @@ def test_aggregate_reports_accuracy_time_cost_and_counts_invalid_as_not_passed()
         _row("math", False, 3.0),
         _row("math", True, 2.0, status="INVALID"),
     ]
-    summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
+    summary = rs.aggregate(
+        rows,
+        repeats=1,
+        price_node_per_hour=1.0,
+        workload_elapsed_s={"math": 3600.0},
+    )
     row = summary["rows"][0]
     assert row["valid"] == 2
-    assert (
-        row["accuracy"] == 0.5
-    )  # the INVALID task neither passes nor enters the denominator
+    assert row["accuracy_valid"] == 0.5
+    assert row["accuracy_all"] == round(1 / 3, 4)  # the INVALID attempt counts
     assert row["time_per_task_s"] == 2.0  # median of the two valid walls
-    expected = ((100 * 3 + 50 * 15) / 1e6) * 2 / 2
-    assert row["cost_per_task_usd"] == round(expected, 6)
+    assert row["cost_per_task_usd"] == round(1.0 / 3, 6)
+    assert row["cost_label"] == "NOT-AA(compute cost)"
+
+
+def test_cost_per_task_uses_node_wall_time_and_survives_concurrency():
+    rows = [_row("math", True, 1.0, task=task) for task in range(4)]
+    summary = rs.aggregate(
+        rows,
+        repeats=1,
+        concurrency=4,
+        price_node_per_hour=2.0,
+        workload_elapsed_s={"math": 1800.0},
+    )
+    row = summary["rows"][0]
+    assert row["cost_per_task_usd"] == round(0.5 * 2.0 / 4, 6)
+
+
+def test_token_prices_only_produce_the_separately_labelled_per_mtok_line():
+    rows = [_row("math", True, 1.0, tin=100, tout=50)]
+    summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
+    row = summary["rows"][0]
+    assert row["priced"] is False and row["cost_per_task_usd"] is None
+    assert row["token_priced"] is True
+    assert row["cost_per_mtok_usd"] == round((100 * 3 + 50 * 15) / 150, 6)
+    lines = rs.verdict_lines(summary)
+    assert any(
+        "SUITE-COST:" in line and "NOT-AA(token prices)" in line for line in lines
+    )
 
 
 def test_without_a_price_cost_is_none_rather_than_a_plausible_rate():
@@ -776,7 +1021,11 @@ def test_verdict_line_carries_provenance_and_the_valid_counts():
         [_row("math", True, 1.5), _row("math", False, 2.5)], 1.0, 1.0, 3
     )
     line = rs.verdict_lines(summary)[0]
-    assert "accuracy=0.5000" in line and "valid=2/2" in line and "MEASURED(" in line
+    assert "accuracy_all=0.5000" in line
+    assert "accuracy_valid=0.5000" in line
+    assert "valid=2/2" in line and "MEASURED(" in line
+    assert "concurrency=1" in line
+    assert line.index("accuracy_all") < line.index("accuracy_valid")
 
 
 def test_report_includes_the_spread_across_repeats():
@@ -788,7 +1037,8 @@ def test_report_includes_the_spread_across_repeats():
     ]
     summary = rs.aggregate(rows, 0, 0, repeats=2)
     row = summary["rows"][0]
-    assert row["accuracy"] == 0.75
+    assert row["accuracy_valid"] == 0.75
+    assert row["accuracy_all"] == 0.75
     assert row["accuracy_spread"] == 0.5
     assert row["time_per_task_spread_s"] == 1.0
     assert row["repeats"] == 2
@@ -796,21 +1046,56 @@ def test_report_includes_the_spread_across_repeats():
     assert "acc_spread=0.5000" in line and "time_spread=1.000s" in line
 
 
-def test_derived_time_uses_the_whole_request_speed_not_decode_speed():
+def test_derived_time_needs_an_aa_speed_and_never_mixes_medians():
     rows = [
-        _row("math", True, 2.0, tout=100, ttft=0.5),  # AA: 100 / 2.0 = 50 tok/s
-        _row("math", True, 8.0, tout=200, ttft=0.5),  # AA: 200 / 8.0 = 25 tok/s
+        _row("math", True, 2.0, tout=100, ttft=0.5),
+        _row("math", True, 8.0, tout=200, ttft=0.5),
+    ]
+    summary = rs.aggregate(rows, 0, 0, repeats=1, aa_output_speed=40.0)
+    row = summary["rows"][0]
+    assert row["derived_time_per_task_s"] == round(150 / 40.0, 3)
+    assert row["derived_label"] == "DERIVED(AA-v3, speed=40tok/s)"
+    decode_speed = statistics.median([100 / 1.5, 200 / 7.5])
+    assert row["decode_tok_s"] == round(decode_speed, 3)
+    line = rs.verdict_lines(summary)[0]
+    assert "MEASURED(wall-clock)" in line
+    assert "DERIVED(AA-v3, speed=40tok/s)" in line
+
+
+def test_without_an_aa_speed_the_derived_time_is_labelled_not_aa():
+    rows = [
+        _row("math", True, 2.0, tout=100, ttft=0.5),
+        _row("math", True, 8.0, tout=200, ttft=0.5),
     ]
     summary = rs.aggregate(rows, 0, 0, repeats=1)
     row = summary["rows"][0]
-    aa_speed = statistics.median([100 / 2.0, 200 / 8.0])
-    decode_speed = statistics.median([100 / 1.5, 200 / 7.5])
-    assert row["derived_time_per_task_s"] == round(150 / aa_speed, 3)
-    assert row["decode_tok_s"] == round(decode_speed, 3)
-    assert row["derived_time_per_task_s"] != round(150 / decode_speed, 3)
+    pooled = (100 + 200) / (2.0 + 8.0)
+    assert row["task_level_output_speed_tok_s"] == round(pooled, 3)
+    assert row["derived_time_per_task_s"] == round((150 / pooled), 3)
+    assert row["derived_label"].startswith("NOT-AA(ratio-of-sums")
     line = rs.verdict_lines(summary)[0]
-    assert "MEASURED(wall-clock)" in line and "DERIVED(AA-v3)" in line
-    assert "decode_tok_s=" in line
+    assert "DERIVED(AA-v3)" not in line
+    assert "NOT-AA(ratio-of-sums" in line
+
+
+def test_multi_step_decode_subtracts_every_turns_ttft():
+    row = {
+        "workload": "tool-use",
+        "task": 0,
+        "repeat": 0,
+        "status": "VALID",
+        "passed": True,
+        "wall_s": 10.0,
+        "ttft_s": 1.0,
+        "turn_ttft_s": [1.0, 2.0],
+        "tokens_in": 10,
+        "tokens_out": 100,
+        "turns": 2,
+        "finish_reason": "stop",
+    }
+    summary = rs.aggregate([row], 0, 0, repeats=1)
+    assert summary["rows"][0]["decode_tok_s"] == round(100 / 7.0, 3)
+    assert summary["rows"][0]["decode_tok_s"] != round(100 / 9.0, 3)
 
 
 def test_missing_usage_is_not_guessed_and_is_excluded_from_cost(endpoint):
@@ -824,12 +1109,13 @@ def test_missing_usage_is_not_guessed_and_is_excluded_from_cost(endpoint):
     row = summary["rows"][0]
     assert row["usage_missing"] == 1
     assert row["derived_time_per_task_s"] is None
+    assert row["derived_label"] == "NOT-AA(no usage)"
     assert row["cost_per_task_usd"] is None
     line = rs.verdict_lines(summary)[0]
-    assert "usage_missing=1" in line and "NO-USAGE" in line
+    assert "usage_missing=1" in line and "UNPRICED" in line
 
 
-def test_cost_and_derived_time_skip_rows_without_usage():
+def test_token_cost_and_derived_time_skip_rows_without_usage():
     rows = [
         _row("math", True, 2.0, tin=100, tout=50),
         _row("math", True, 2.0, tin=None, tout=None),
@@ -837,8 +1123,8 @@ def test_cost_and_derived_time_skip_rows_without_usage():
     summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
     row = summary["rows"][0]
     assert row["usage_missing"] == 1
-    expected = (100 * 3 + 50 * 15) / 1e6
-    assert row["cost_per_task_usd"] == round(expected, 6)  # divided by one, not two
+    assert row["derived_time_per_task_s"] is not None
+    assert row["cost_per_mtok_usd"] == round((100 * 3 + 50 * 15) / 150, 6)
 
 
 def test_truncated_answers_are_counted_on_the_suite_line(endpoint):
@@ -866,6 +1152,22 @@ def test_endpoint_failures_count_toward_the_endpoint_error_rate(endpoint):
     summary = rs.aggregate(rows, 0, 0, repeats=1)
     assert summary["rows"][0]["endpoint_error_rate"] == 1.0
     assert "error_rate=1.0000" in rs.verdict_lines(summary)[0]
+
+
+def test_timed_out_tasks_count_against_accuracy_all_and_enter_time_censored():
+    passed = _row("math", True, 1.0, task=0)
+    timed = _row(
+        "math", False, 10.0, status="INVALID", invalid_reason="endpoint", task=1
+    )
+    timed["timed_out"] = True
+    summary = rs.aggregate([passed, timed], 0, 0, repeats=1)
+    row = summary["rows"][0]
+    assert row["accuracy_all"] == 0.5
+    assert row["accuracy_valid"] == 1.0
+    assert row["censored"] == 1
+    assert row["time_per_task_s"] == 5.5  # the timeout value is in the sample
+    line = rs.verdict_lines(summary)[0]
+    assert "censored=1" in line
 
 
 def test_check_failures_do_not_count_as_endpoint_errors():
@@ -941,6 +1243,121 @@ def test_a_matching_requirement_lets_the_task_run(endpoint):
     assert rows[0]["passed"] is True
 
 
+def test_a_scorer_exception_is_invalid_check_and_does_not_kill_the_run(
+    endpoint, monkeypatch
+):
+    endpoint.push(_text_script("42"))
+
+    def boom(*args, **kwargs):
+        raise ZeroDivisionError("scorer bug")
+
+    monkeypatch.setitem(rs.SCORERS, "boom", boom)
+    workload = {"name": "math", "dataset": "x", "scorer": "boom"}
+    rows = rs.run_workload(
+        workload,
+        [{"prompt": "q", "reference": "42"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        10,
+        1,
+    )
+    assert rows[0]["status"] == "INVALID"
+    assert rows[0]["invalid_reason"] == "check"
+    assert "scorer error: ZeroDivisionError" in rows[0]["detail"]
+
+
+def test_run_workload_reports_finished_rows_to_the_callback(endpoint):
+    for answer in "1234":
+        endpoint.push(_text_script(answer))
+    tasks = [
+        {"prompt": "q", "reference": "1"},
+        {"prompt": "q", "reference": "2"},
+        {"prompt": "q", "reference": "3"},
+        {"prompt": "q", "reference": "4"},
+    ]
+    seen = []
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(
+        workload,
+        tasks,
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        10,
+        1,
+        concurrency=2,
+        on_row=seen.append,
+    )
+    assert len(seen) == 4 and {row["task"] for row in seen} == {0, 1, 2, 3}
+    assert [row["task"] for row in rows] == [0, 1, 2, 3]
+
+
+def test_load_workload_reads_gzip(tmp_path):
+    import gzip
+    import hashlib
+
+    path = tmp_path / "tasks.jsonl.gz"
+    payload = json.dumps({"prompt": "q"}) + "\n"
+    with gzip.open(path, "wt", encoding="utf-8") as handle:
+        handle.write(payload)
+    workload = {"dataset": "tasks.jsonl.gz"}
+    assert rs.load_workload(workload, tmp_path) == [{"prompt": "q"}]
+    assert (
+        rs.sha256_gzip_content(path)
+        == hashlib.sha256(payload.encode()).hexdigest()[:16]
+    )
+
+
+def test_main_records_the_uncompressed_hash_for_a_gzip_dataset(
+    endpoint, tmp_path, monkeypatch, capsys
+):
+    import gzip
+    import hashlib
+
+    payload = json.dumps({"prompt": "1+1?", "reference": "2"}) + "\n"
+    with gzip.open(tmp_path / "math.jsonl.gz", "wt", encoding="utf-8") as handle:
+        handle.write(payload)
+    suite = {
+        "workloads": [
+            {
+                "name": "math",
+                "dataset": "math.jsonl.gz",
+                "scorer": "numeric-match",
+                "tasks": 1,
+            }
+        ]
+    }
+    (tmp_path / "suite.json").write_text(json.dumps(suite))
+    endpoint.push(_text_script("2"))
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        [
+            "run_suite.py",
+            "--suite",
+            str(tmp_path / "suite.json"),
+            "--root",
+            str(tmp_path),
+            "--url",
+            endpoint.url,
+            "--model",
+            "m",
+            "--out",
+            str(tmp_path / "out"),
+        ],
+    )
+    assert rs.main() == 0
+    out = capsys.readouterr().out
+    assert (
+        "uncompressed_sha256=" + hashlib.sha256(payload.encode()).hexdigest()[:16]
+        in out
+    )
+    assert read_jsonl(tmp_path / "out" / "tasks.jsonl")[0]["passed"] is True
+
+
 # ---------------------------------------------------------------- end to end
 @pytest.mark.parametrize("concurrency", [None, 3])
 def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
@@ -992,7 +1409,8 @@ def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
         "SUITE-LOAD: workload=math tasks=1 repeats=2 "
         f"concurrency={expected_concurrency}" in output
     )
-    rows = json.loads((tmp_path / "out" / "tasks.json").read_text())
+    rows = read_jsonl(tmp_path / "out" / "tasks.jsonl")
+    rows.sort(key=lambda row: (row["repeat"], row["task"]))
     assert [row["repeat"] for row in rows] == [0, 1]
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
     assert summary["rows"][0]["repeats"] == 2
@@ -1067,10 +1485,11 @@ def test_concurrency_reduces_suite_elapsed_time_without_changing_results(
         started = time.monotonic()
         assert rs.main() == 0
         elapsed[concurrency] = time.monotonic() - started
-        rows = json.loads((out / "tasks.json").read_text())
-        assert [(row["repeat"], row["task"]) for row in rows] == [
+        rows = read_jsonl(out / "tasks.jsonl")
+        rows.sort(key=lambda row: (row["repeat"], row["task"]))
+        assert {(row["repeat"], row["task"]) for row in rows} == {
             (repeat, index) for repeat in range(2) for index in range(4)
-        ]
+        }
         assert [row["status"] for row in rows] == [
             "VALID",
             "VALID",
@@ -1168,7 +1587,7 @@ def test_main_reports_a_missing_requirement_and_invalidates_the_task(
     out = capsys.readouterr().out
     assert "SUITE-REQUIRES: workload=code-edit ok=0/1" in out
     assert "not installed" in out
-    rows = json.loads((tmp_path / "out" / "tasks.json").read_text())
+    rows = read_jsonl(tmp_path / "out" / "tasks.jsonl")
     assert rows[0]["status"] == "INVALID"
     assert rows[0]["detail"].startswith("requires: ")
     assert endpoint.requests == []
