@@ -1,5 +1,8 @@
 # Agentic replay: root cause notes
 
+**Resolved in `0843e46f5`** (on top of the initial closed-loop work in
+`e19b0632b`/`12b572fd2`/`2ab516df9`).
+
 Short notes on the gaps found while adding closed-loop replay. Line numbers are
 for `tools/benchsuite/replay_traces.py` at `c6a7d08e4` (the branch base).
 

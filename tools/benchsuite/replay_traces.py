@@ -14,20 +14,31 @@ Sessions run concurrently; turns inside a session run strictly in order. Two mod
 
 Every request uses ``max_tokens=replay_max_tokens``, ``ignore_eos=true``, streaming and
 temperature 0. Per turn the client records TTFT, wall time, usage, cached prompt tokens,
-finish reason and the assistant content length. Usage is never guessed: a missing field
-stays ``None``.
+finish reason and the assistant content/reasoning length. Usage is never guessed: a
+missing field stays ``None``. Closed-loop history keeps the server's reasoning and tool
+calls.
 
-Metrics follow AA v3. A failed turn (error, 429, timeout, missing usage, shape miss,
-prompt mismatch, missing TTFT) contributes zero output tokens and its request time stays
-in the session denominator. A session with any failed turn is a failed session. The
-cache hit rate is ``cached_tokens / prompt_tokens`` over the session, from usage, and is
-``None`` when any turn omits it. Cost uses the suite price profile (input, cached input,
-output USD per Mtok); it prints ``UNPRICED`` when every price is zero.
+Metrics follow AA v3 where stated. A failed turn contributes zero output tokens; a
+session with any failed turn is failed and has zero output speed, and it stays in the
+denominator. Failures are split into endpoint failures (HTTP 5xx, 429, timeout,
+network/broken stream) and client-invalid failures (shape miss, prompt mismatch,
+missing usage/TTFT, cache inconsistency, HTTP 4xx). ``--max-error-rate`` (default 0.0)
+bounds the endpoint rate; exceeding it or having zero valid sessions prints
+``status=FAILED`` and exits 3, any other failed session prints ``PARTIAL`` and exits 0.
+The cache hit rate is ``cached_tokens / prompt_tokens`` over the session, from usage,
+and is ``None`` when any turn omits it. Cost prices every session's reported usage with
+the suite profile, prices a failed turn with no usage at $0 with a label, uses an upper
+bound when cached tokens are missing, and divides by all sessions.
 
-``--timeout`` is a real per-request deadline, not just a socket timeout.
-``--deadline-min`` is a whole-run deadline. On deadline or SIGINT the client stops
-sending, lets in-flight turns abort, writes ``turns.jsonl``, ``sessions.jsonl`` and
-``summary.json``, and exits nonzero.
+Output lines are prefixed ``AA-SHAPED`` because the replay uses temperature 0,
+``ignore_eos``, fixed trace output lengths, an unpublished concurrency and the trace's
+``reasoning_effort=high`` (the suite's AA profile uses max). A single header line states
+those deviations.
+
+``--timeout`` is a real per-request deadline, not just a socket timeout; the watchdog
+closes the response and joins the request thread. ``--deadline-min`` is a whole-run
+deadline. On deadline or SIGINT the client stops sending, lets in-flight turns abort,
+writes ``turns.jsonl``, ``sessions.jsonl`` and ``summary.json``, and exits nonzero.
 
 Input verification: in open loop every turn is re-rendered with the pinned encoder and
 tokenizer and checked against the trace. In closed loop only turn 1 has a frozen prefix;
@@ -43,6 +54,7 @@ skips the render check (archive and trace SHA256 pins are still checked).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import importlib.util
@@ -87,10 +99,21 @@ PRICE_PROFILES = {
 }
 
 MODES = ("closed-loop", "open-loop")
+TRACE_REASONING_EFFORT = "high"
+ENDPOINT_ERROR_KINDS = {
+    "timeout",
+    "network",
+    "incomplete_read",
+    "malformed_stream",
+}
 
 
 class ReplayError(RuntimeError):
     """The trace, archive, tokenizer or endpoint contract does not hold."""
+
+
+class _RequestCancelled(Exception):
+    """The watchdog closed the response before the stream ended."""
 
 
 def sha256_file(path: Path) -> str:
@@ -231,13 +254,20 @@ def _merge_tool_call(accumulator: dict[int, dict], delta: dict) -> None:
     if delta.get("type"):
         slot["type"] = delta["type"]
     function = delta.get("function") or {}
-    if isinstance(function.get("name"), str):
-        slot["function"]["name"] += function["name"]
+    name = function.get("name")
+    if isinstance(name, str) and name:
+        current = slot["function"]["name"]
+        if not current or name.startswith(current):
+            slot["function"]["name"] = name
+        elif not current.startswith(name):
+            slot["function"]["name"] = current + name
     if isinstance(function.get("arguments"), str):
         slot["function"]["arguments"] += function["arguments"]
 
 
 def _error_kind(exc: Exception) -> str:
+    if isinstance(exc, _RequestCancelled):
+        return "cancelled"
     if isinstance(exc, urllib.error.HTTPError):
         return f"http_{exc.code}"
     if isinstance(exc, TimeoutError):
@@ -278,7 +308,13 @@ def _failed_result(
 
 
 def _stream_once(
-    url: str, model: str, messages: list[dict], max_tokens: int, timeout_s: int
+    url: str,
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    timeout_s: int,
+    cancel_event: threading.Event | None = None,
+    response_holder: dict | None = None,
 ) -> dict:
     """Send one request and return measured fields; never guess usage."""
     body = json.dumps(
@@ -307,10 +343,15 @@ def _stream_once(
     error_kind = None
     http_status = None
     content_parts: list[str] = []
+    reasoning_parts: list[str] = []
     tool_calls: dict[int, dict] = {}
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            if response_holder is not None:
+                response_holder["response"] = response
             for raw in response:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _RequestCancelled("request cancelled by the watchdog")
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -334,6 +375,10 @@ def _stream_once(
                         last_token = now
                     if isinstance(delta.get("content"), str):
                         content_parts.append(delta["content"])
+                    for key in ("reasoning_content", "reasoning"):
+                        piece = delta.get(key)
+                        if isinstance(piece, str) and piece:
+                            reasoning_parts.append(piece)
                     for call in delta.get("tool_calls") or []:
                         _merge_tool_call(tool_calls, call)
     except Exception as exc:  # every failure is a turn result
@@ -341,6 +386,9 @@ def _stream_once(
         error_kind = _error_kind(exc)
         if isinstance(exc, urllib.error.HTTPError):
             http_status = exc.code
+    finally:
+        if response_holder is not None:
+            response_holder.pop("response", None)
     ended = time.monotonic()
 
     prompt_tokens = completion_tokens = cached_tokens = None
@@ -351,6 +399,9 @@ def _stream_once(
         if isinstance(details, dict):
             cached_tokens = details.get("cached_tokens")
     assistant_message = {"role": "assistant", "content": "".join(content_parts)}
+    reasoning = "".join(reasoning_parts)
+    if reasoning:
+        assistant_message["reasoning_content"] = reasoning
     if tool_calls:
         assistant_message["tool_calls"] = [
             tool_calls[index] for index in sorted(tool_calls)
@@ -384,10 +435,20 @@ def stream_turn(
     """Send one turn behind a real request deadline and a whole-run stop flag."""
     started = time.monotonic()
     box: dict = {}
+    cancel_event = threading.Event()
+    response_holder: dict = {}
 
     def send() -> None:
         try:
-            box["result"] = _stream_once(url, model, messages, max_tokens, timeout_s)
+            box["result"] = _stream_once(
+                url,
+                model,
+                messages,
+                max_tokens,
+                timeout_s,
+                cancel_event,
+                response_holder,
+            )
         except Exception as exc:  # pragma: no cover - defensive
             box["result"] = _failed_result(
                 started,
@@ -396,12 +457,30 @@ def stream_turn(
                 "error",
             )
 
+    def cancel_request() -> None:
+        cancel_event.set()
+        response = response_holder.get("response")
+        if response is not None:
+            with contextlib.suppress(Exception):
+                response.close()
+
     worker = threading.Thread(target=send, name="replay-request", daemon=True)
     worker.start()
     request_deadline = started + timeout_s
+
+    def cancel_and_join() -> None:
+        cancel_request()
+        worker.join(1.0)
+        if worker.is_alive():
+            print(
+                "REPLAY-WATCHDOG: request thread still alive after cancel",
+                flush=True,
+            )
+
     while worker.is_alive():
         now = time.monotonic()
         if stop_event is not None and stop_event.is_set():
+            cancel_and_join()
             return _failed_result(
                 started,
                 now,
@@ -410,6 +489,7 @@ def stream_turn(
                 aborted=True,
             )
         if hard_deadline is not None and now >= hard_deadline:
+            cancel_and_join()
             return _failed_result(
                 started,
                 now,
@@ -418,6 +498,7 @@ def stream_turn(
                 aborted=True,
             )
         if now >= request_deadline:
+            cancel_and_join()
             return _failed_result(
                 started,
                 request_deadline,
@@ -461,7 +542,7 @@ def _turn_row(
         else 0 <= cached_tokens <= prompt_tokens
     )
     assistant_message = measured["assistant_message"]
-    return {
+    row = {
         "session_id": session["session_id"],
         "session_index": session_index,
         "traj_id": session["traj_id"],
@@ -493,7 +574,10 @@ def _turn_row(
         "cache_ok": cache_ok,
         "assistant_chars": len(assistant_message.get("content") or ""),
         "tool_call_count": len(assistant_message.get("tool_calls") or []),
+        "reasoning_chars": len(assistant_message.get("reasoning_content") or ""),
     }
+    row["failure_class"] = _failure_class(row)
+    return row
 
 
 def _turn_valid(row: dict) -> bool:
@@ -509,6 +593,37 @@ def _turn_valid(row: dict) -> bool:
     )
 
 
+def _endpoint_failure(row: dict) -> bool:
+    """AA endpoint-side failure: server error, 429, timeout or broken stream."""
+    if row["aborted"]:
+        return False
+    kind = row["error_kind"]
+    if kind in ENDPOINT_ERROR_KINDS:
+        return True
+    if isinstance(kind, str) and kind.startswith("http_"):
+        try:
+            status = int(kind.split("_", 1)[1])
+        except ValueError:
+            return True
+        return status == 429 or status >= 500
+    return False
+
+
+def _client_invalid(row: dict) -> bool:
+    """A failed turn that is not an endpoint failure (shape, prompt, usage...)."""
+    if row["aborted"]:
+        return False
+    return not _turn_valid(row) and not _endpoint_failure(row)
+
+
+def _failure_class(row: dict) -> str | None:
+    if _endpoint_failure(row):
+        return "endpoint"
+    if _client_invalid(row):
+        return "client"
+    return None
+
+
 def _prices_unset(prices: dict) -> bool:
     return all(
         prices.get(name) in (None, 0) for name in ("input", "cached_input", "output")
@@ -516,28 +631,59 @@ def _prices_unset(prices: dict) -> bool:
 
 
 def _session_cost(
-    prompt_tokens: int,
-    cached_input_tokens: int,
-    output_tokens: int,
-    prices: dict,
-    usage_complete: bool,
-    cache_complete: bool,
-) -> tuple[float | None, str]:
+    rows: list[dict], prices: dict, turns_total: int
+) -> tuple[float | None, str, list[str]]:
+    """Price reported usage; failed turns without usage are priced at $0."""
     if _prices_unset(prices):
-        return None, "UNPRICED"
-    if not usage_complete:
-        return None, "UNKNOWN(missing_usage)"
-    if not cache_complete:
-        return None, "UNKNOWN(missing_cached_tokens)"
-    uncached = prompt_tokens - cached_input_tokens
-    if uncached < 0:
-        return None, "UNKNOWN(cached_tokens_exceed_prompt)"
-    cost = (
-        uncached * prices["input"]
-        + cached_input_tokens * prices["cached_input"]
-        + output_tokens * prices["output"]
-    ) / 1_000_000
-    return cost, "MEASURED"
+        return None, "UNPRICED", []
+    cost = 0.0
+    assumptions: list[str] = []
+    for row in rows:
+        if row["usage"] is None:
+            assumptions.append(
+                "aborted_turn_priced_at_0"
+                if row["aborted"]
+                else "missing_usage_priced_at_0"
+            )
+            continue
+        prompt = row["prompt_tokens"]
+        output = row["completion_tokens"]
+        cached = row["cached_tokens"]
+        if prompt is None or output is None:
+            assumptions.append("missing_usage_fields_priced_at_0")
+            prompt = prompt or 0
+            output = output or 0
+        if cached is None:
+            cost += (prompt * prices["input"] + output * prices["output"]) / 1e6
+            assumptions.append("missing_cached_tokens_priced_at_input")
+        else:
+            uncached = prompt - cached
+            if uncached < 0:
+                cost += (prompt * prices["input"] + output * prices["output"]) / 1e6
+                assumptions.append("cached_tokens_exceed_prompt_priced_at_input")
+            else:
+                cost += (
+                    uncached * prices["input"]
+                    + cached * prices["cached_input"]
+                    + output * prices["output"]
+                ) / 1e6
+    if len(rows) < turns_total:
+        assumptions.append("stopped_early_attempted_turns_only")
+    upper_bound = any(
+        assumption.startswith(("missing_cached", "cached_tokens_exceed"))
+        for assumption in assumptions
+    )
+    partial = any(
+        assumption.startswith(("missing_usage", "aborted_turn", "stopped_early"))
+        for assumption in assumptions
+    )
+    if not assumptions:
+        status = "MEASURED"
+    elif upper_bound and not partial:
+        status = "UPPER_BOUND"
+    else:
+        status = "PARTIAL"
+    return cost, status, assumptions
 
 
 def replay_session(
@@ -607,7 +753,11 @@ def replay_session(
             if position + 1 < len(turns):
                 start = turn["message_index"] + 1
                 end = turns[position + 1]["message_index"]
-                conversation.extend(source[start:end])
+                between = source[start:end]
+                if any(message.get("role") == "tool" for message in between):
+                    stopped_reason = "tool_history_mismatch"
+                    break
+                conversation.extend(between)
 
     attempted = len(rows)
     valid_rows = [row for row in rows if _turn_valid(row)]
@@ -629,12 +779,13 @@ def replay_session(
         if usage_complete and cache_complete
         else None
     )
-    wall = 0.0
-    for row in rows:
-        if _turn_valid(row):
-            wall += row["wall_s"]
-        else:
-            wall += row["request_s"] or 0.0
+    wall = sum(row["request_s"] or 0.0 for row in rows)
+    endpoint_failed_turns = sum(_endpoint_failure(row) for row in rows)
+    client_invalid_turns = sum(_client_invalid(row) for row in rows)
+    endpoint_failed = endpoint_failed_turns > 0
+    client_invalid = (
+        client_invalid_turns > 0 or stopped_reason == "tool_history_mismatch"
+    )
     aborted = stopped_reason in ("stopped", "deadline")
     valid = bool(turns) and attempted == len(turns) and not failed_rows
     # AA counts a multi-turn session as one request: if any turn fails, the
@@ -645,20 +796,14 @@ def replay_session(
         if cache_complete and prompt_tokens > 0
         else None
     )
-    cost, cost_status = _session_cost(
-        prompt_tokens,
-        cached_input_tokens,
-        output_tokens,
-        prices,
-        usage_complete,
-        cache_complete,
-    )
+    cost, cost_status, cost_assumptions = _session_cost(rows, prices, len(turns))
     print(
         f"REPLAY-SESSION: session={session['session_id']} "
         f"turns={attempted}/{len(turns)} valid={valid} failed={len(failed_rows)} "
         f"wall_s={wall:.3f} out={scored_output} speed={output_speed:.3f} "
         f"cache={_fmt(cache_hit_fraction, 4)} cost={_fmt(cost, 9)} "
-        f"cost_status={cost_status} stop_reason={stopped_reason}",
+        f"cost_status={cost_status} assumptions={','.join(cost_assumptions) or '-'} "
+        f"stop_reason={stopped_reason}",
         flush=True,
     )
     return {
@@ -684,7 +829,12 @@ def replay_session(
         "cache_complete": cache_complete,
         "cost_usd": cost,
         "cost_status": cost_status,
+        "cost_assumptions": cost_assumptions,
         "cost_partial": attempted < len(turns),
+        "endpoint_failed": endpoint_failed,
+        "client_invalid": client_invalid,
+        "endpoint_failed_turns": endpoint_failed_turns,
+        "client_invalid_turns": client_invalid_turns,
         "valid": valid,
         "aborted": aborted,
         "stop_reason": stopped_reason,
@@ -723,6 +873,7 @@ def summarize(
     price_profile: str,
     aborted_run: bool,
     stop_reason: str | None,
+    max_error_rate: float,
 ) -> dict:
     rows = [row for session in sessions for row in session["turns"]]
     attempted_turns = len(rows)
@@ -738,8 +889,14 @@ def summarize(
     )
     cache_inconsistent = sum(row["cache_ok"] is False for row in rows)
     aborted_turns = sum(row["aborted"] for row in rows)
+    endpoint_failed_turns = sum(_endpoint_failure(row) for row in rows)
+    client_invalid_turns = sum(_client_invalid(row) for row in rows)
     valid_sessions = sum(session["valid"] for session in sessions)
     aborted_sessions = sum(session["aborted"] for session in sessions)
+    endpoint_failed_sessions = sum(session["endpoint_failed"] for session in sessions)
+    client_invalid_sessions = sum(session["client_invalid"] for session in sessions)
+    endpoint_error_rate = endpoint_failed_sessions / len(sessions) if sessions else None
+    client_invalid_rate = client_invalid_sessions / len(sessions) if sessions else None
     reason_parts = []
     for name, count in (
         ("errors", errors),
@@ -767,21 +924,49 @@ def summarize(
     pooled_cached = sum(session["cached_input_tokens"] for session in cache_sessions)
     pooled_prompt = sum(session["prompt_tokens"] for session in cache_sessions)
 
-    known_costs = [
-        session["cost_usd"] for session in sessions if session["cost_usd"] is not None
-    ]
     if _prices_unset(prices):
+        costs: list[float] = []
         cost_status = "UNPRICED"
-    elif len(known_costs) == len(sessions):
-        cost_status = "MEASURED"
+        cost_total = None
+        cost_mean = None
+        cost_zero_priced = 0
+        cost_assumptions: list[str] = []
     else:
-        cost_status = "PARTIAL"
+        costs = [
+            session["cost_usd"] if session["cost_usd"] is not None else 0.0
+            for session in sessions
+        ]
+        cost_total = sum(costs)
+        cost_mean = cost_total / len(sessions) if sessions else None
+        cost_zero_priced = sum(session["cost_usd"] is None for session in sessions)
+        cost_assumptions = sorted(
+            {a for session in sessions for a in session.get("cost_assumptions", [])}
+        )
+        cost_status = (
+            "MEASURED"
+            if all(session["cost_status"] == "MEASURED" for session in sessions)
+            else "PARTIAL"
+        )
+
+    failed_sessions = len(sessions) - valid_sessions
+    if aborted_run:
+        run_status = "ABORTED"
+    elif valid_sessions == 0 or (
+        endpoint_error_rate is not None and endpoint_error_rate > max_error_rate
+    ):
+        run_status = "FAILED"
+    elif failed_sessions > 0 or client_invalid_sessions > 0 or cost_status == "PARTIAL":
+        run_status = "PARTIAL"
+    else:
+        run_status = "MEASURED"
 
     summary = {
         "run_id": run_id,
         "mode": mode,
         "verification": verification,
         "concurrency": parallelism,
+        "reasoning_effort": TRACE_REASONING_EFFORT,
+        "max_error_rate": max_error_rate,
         "sessions": len(sessions),
         "turns_total": total_turns,
         "turns_attempted": attempted_turns,
@@ -789,21 +974,25 @@ def summarize(
         "failed_turns": failed_turns,
         "skipped_turns": total_turns - attempted_turns,
         "valid_sessions": valid_sessions,
-        "failed_sessions": len(sessions) - valid_sessions,
+        "failed_sessions": failed_sessions,
         "aborted_sessions": aborted_sessions,
         "errors": errors,
         "aborted_turns": aborted_turns,
+        "endpoint_failed_turns": endpoint_failed_turns,
+        "client_invalid_turns": client_invalid_turns,
+        "endpoint_failed_sessions": endpoint_failed_sessions,
+        "client_invalid_sessions": client_invalid_sessions,
         "missing_usage": missing_usage,
         "shape_misses": shape_misses,
         "prompt_mismatches": prompt_mismatches,
         "missing_ttft": missing_ttft,
         "cache_inconsistent": cache_inconsistent,
         "error_rate": errors / attempted_turns if attempted_turns else None,
-        "endpoint_error_rate": (
-            (len(sessions) - valid_sessions) / len(sessions) if sessions else None
-        ),
+        "endpoint_error_rate": endpoint_error_rate,
+        "client_invalid_rate": client_invalid_rate,
         "failure_reason": ",".join(reason_parts) or None,
-        "metrics_status": "ABORTED" if aborted_run else "MEASURED",
+        "metrics_status": run_status,
+        "run_status": run_status,
         "stop_reason": stop_reason,
         "output_speed_tok_s_p50": percentile(session_speeds, 50),
         "output_speed_tok_s_p90": percentile(session_speeds, 90),
@@ -861,16 +1050,32 @@ def summarize(
         "price_cache_write_per_mtok": None,
         "price_cache_write_status": "UNKNOWN",
         "cost_status": cost_status,
-        "cost_sessions_priced": len(known_costs),
-        "cost_usd_total": sum(known_costs) if known_costs else None,
-        "cost_per_session_usd_p50": percentile(known_costs, 50),
-        "cost_per_session_usd_p90": percentile(known_costs, 90),
+        "cost_sessions_priced": len(costs),
+        "cost_zero_priced_sessions": cost_zero_priced,
+        "cost_upper_bound_sessions": sum(
+            session["cost_status"] == "UPPER_BOUND" for session in sessions
+        ),
+        "cost_assumptions": cost_assumptions,
+        "cost_usd_total": cost_total,
+        "cost_per_session_usd_mean": cost_mean,
+        "cost_per_session_usd_p50": percentile(costs, 50),
+        "cost_per_session_usd_p90": percentile(costs, 90),
     }
     return summary
 
 
+def _deviations_line(concurrency: int) -> str:
+    return (
+        "AA-SHAPED: replay deviations=temperature=0,ignore_eos=true,"
+        "max_tokens=replay_max_tokens,"
+        f"concurrency={concurrency}(unpublished),"
+        f"reasoning_effort={TRACE_REASONING_EFFORT}(trace; suite aa=max),"
+        "output_len=fixed; not AA methodology"
+    )
+
+
 def dry_run_lines(sessions: list[dict], concurrency: int, mode: str) -> list[str]:
-    lines = []
+    lines = [_deviations_line(concurrency) + " NOT-RUN(dry-run)"]
     total_input = total_new = total_output = 0
     for session in sessions:
         input_tokens = sum(turn["input_tokens"] for turn in session["turns"])
@@ -888,7 +1093,7 @@ def dry_run_lines(sessions: list[dict], concurrency: int, mode: str) -> list[str
             f"new_input={new_tokens} output={output_tokens}"
         )
     lines.append(
-        f"AA-V3: replay plan sessions={len(sessions)} "
+        f"AA-SHAPED: replay plan sessions={len(sessions)} "
         f"turns={sum(len(session['turns']) for session in sessions)} "
         f"input_tokens={total_input} new_input_tokens={total_new} "
         f"output_tokens={total_output} concurrency={concurrency} mode={mode} "
@@ -899,73 +1104,86 @@ def dry_run_lines(sessions: list[dict], concurrency: int, mode: str) -> list[str
 
 def verdict_lines(summary: dict) -> list[str]:
     run = summary["run_id"]
-    if summary["metrics_status"] == "ABORTED":
-        return [
+    run_status = summary["metrics_status"]
+    lines = [_deviations_line(summary["concurrency"])]
+    if run_status == "ABORTED":
+        lines.append(
+            f"AA-SHAPED: replay ABORTED reason={summary['stop_reason']} "
+            f"sessions={summary['sessions']} "
+            f"turns={summary['turns_attempted']}/{summary['turns_total']} "
+            f"failed_sessions={summary['failed_sessions']} "
+            f"errors={summary['errors']} status=ABORTED outputs written"
+        )
+        return lines
+    tag = f"{run_status}(run={run})"
+    lines.extend(
+        [
             (
-                f"AA-V3: replay ABORTED reason={summary['stop_reason']} "
-                f"sessions={summary['sessions']} "
-                f"turns={summary['turns_attempted']}/{summary['turns_total']} "
-                f"failed_sessions={summary['failed_sessions']} "
-                f"errors={summary['errors']} outputs written"
-            )
+                f"AA-SHAPED: replay output_speed_tok_s "
+                f"p50={_fmt(summary['output_speed_tok_s_p50'])} "
+                f"p90={_fmt(summary['output_speed_tok_s_p90'])} "
+                f"pooled={_fmt(summary['output_speed_tok_s_pooled'])} "
+                f"sessions={summary['valid_sessions']}/{summary['sessions']} "
+                f"failed_sessions={summary['failed_sessions']} {tag}"
+            ),
+            (
+                f"AA-SHAPED: replay time_per_session_s "
+                f"p50={_fmt(summary['time_per_session_s_p50'])} "
+                f"p90={_fmt(summary['time_per_session_s_p90'])} "
+                f"sessions={summary['valid_sessions']}/{summary['sessions']} "
+                f"{tag}"
+            ),
+            (
+                f"AA-SHAPED: replay ttft_ms p50={_fmt(summary['ttft_ms_p50'])} "
+                f"p90={_fmt(summary['ttft_ms_p90'])} "
+                f"turns={summary['ttft_turns']}/{summary['turns_attempted']} "
+                f"{tag}"
+            ),
         ]
-    lines = [
-        (
-            f"AA-V3: replay output_speed_tok_s "
-            f"p50={_fmt(summary['output_speed_tok_s_p50'])} "
-            f"p90={_fmt(summary['output_speed_tok_s_p90'])} "
-            f"pooled={_fmt(summary['output_speed_tok_s_pooled'])} "
-            f"sessions={summary['valid_sessions']}/{summary['sessions']} "
-            f"failed_sessions={summary['failed_sessions']} MEASURED(run={run})"
-        ),
-        (
-            f"AA-V3: replay time_per_session_s "
-            f"p50={_fmt(summary['time_per_session_s_p50'])} "
-            f"p90={_fmt(summary['time_per_session_s_p90'])} "
-            f"sessions={summary['valid_sessions']}/{summary['sessions']} "
-            f"MEASURED(run={run})"
-        ),
-        (
-            f"AA-V3: replay ttft_ms p50={_fmt(summary['ttft_ms_p50'])} "
-            f"p90={_fmt(summary['ttft_ms_p90'])} "
-            f"turns={summary['ttft_turns']}/{summary['turns_attempted']} "
-            f"MEASURED(run={run})"
-        ),
-    ]
+    )
     if summary["cache_status"].startswith("NOT-AA"):
         cache_reason = summary["cache_status"].split("reason=", 1)[1]
-        lines.append(f"AA-V3: replay cache_hit_fraction NOT-AA reason={cache_reason}")
+        lines.append(
+            f"AA-SHAPED: replay cache_hit_fraction NOT-AA "
+            f"reason={cache_reason} status={run_status}"
+        )
     else:
         lines.append(
-            f"AA-V3: replay cache_hit_fraction="
+            f"AA-SHAPED: replay cache_hit_fraction="
             f"{_fmt(summary['cache_hit_fraction'], 4)} "
             f"p50={_fmt(summary['cache_hit_fraction_p50'], 4)} "
             f"p90={_fmt(summary['cache_hit_fraction_p90'], 4)} "
             f"sessions={summary['cache_reporting_sessions']}/"
-            f"{summary['sessions']} MEASURED(run={run})"
+            f"{summary['sessions']} {tag}"
         )
-    if summary["cost_status"] == "UNPRICED":
-        lines.append(
-            f"AA-V3: replay cost_per_session_usd UNPRICED "
-            f"price_profile={summary['price_profile']}"
-        )
+    cost_line = (
+        f"AA-SHAPED: replay cost_per_session_usd "
+        f"mean={_money(summary['cost_per_session_usd_mean'])} "
+        f"p50={_money(summary['cost_per_session_usd_p50'])} "
+        f"p90={_money(summary['cost_per_session_usd_p90'])} "
+        f"total={_money(summary['cost_usd_total'])} "
+        f"sessions={summary['cost_sessions_priced']}/{summary['sessions']} "
+        f"price_profile={summary['price_profile']}"
+    )
+    if run_status == "MEASURED" and summary["cost_status"] == "MEASURED":
+        cost_line += " status=MEASURED " + tag
+    elif run_status == "MEASURED":
+        cost_line += f" status={summary['cost_status']}"
     else:
-        lines.append(
-            f"AA-V3: replay cost_per_session_usd "
-            f"p50={_money(summary['cost_per_session_usd_p50'])} "
-            f"p90={_money(summary['cost_per_session_usd_p90'])} "
-            f"total={_money(summary['cost_usd_total'])} "
-            f"sessions={summary['cost_sessions_priced']}/{summary['sessions']} "
-            f"status={summary['cost_status']} "
-            f"price_profile={summary['price_profile']} MEASURED(run={run})"
-        )
+        cost_line += f" status={run_status} "
+        if summary["cost_status"] != "MEASURED":
+            cost_line += f"cost_status={summary['cost_status']} "
+        cost_line += tag
+    lines.append(cost_line)
     lines.append(
-        f"AA-V3: replay endpoint_error_rate="
+        f"AA-SHAPED: replay endpoint_error_rate="
         f"{_fmt(summary['endpoint_error_rate'], 4)} "
-        f"error_rate={_fmt(summary['error_rate'], 4)} "
+        f"client_invalid_rate={_fmt(summary['client_invalid_rate'], 4)} "
+        f"client_invalid_sessions={summary['client_invalid_sessions']} "
         f"errors={summary['errors']} failed_turns={summary['failed_turns']} "
         f"turns={summary['turns_attempted']}/{summary['turns_total']} "
-        f"failed_sessions={summary['failed_sessions']} MEASURED(run={run})"
+        f"failed_sessions={summary['failed_sessions']} "
+        f"status={run_status} {tag}"
     )
     return lines
 
@@ -1015,7 +1233,12 @@ def _placeholder_session(
         "cache_complete": False,
         "cost_usd": None,
         "cost_status": "UNKNOWN(not_run)",
+        "cost_assumptions": ["not_run_priced_at_0"],
         "cost_partial": True,
+        "endpoint_failed": False,
+        "client_invalid": stop_reason is None,
+        "endpoint_failed_turns": 0,
+        "client_invalid_turns": 0,
         "valid": False,
         "aborted": True,
         "stop_reason": stop_reason,
@@ -1081,6 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sessions", type=int, default=None)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--deadline-min", type=float, default=None)
+    parser.add_argument("--max-error-rate", type=float, default=0.0)
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -1100,6 +1324,8 @@ def main(argv: list[str] | None = None) -> int:
         raise ReplayError("--timeout must be >= 1")
     if args.deadline_min is not None and args.deadline_min <= 0:
         raise ReplayError("--deadline-min must be > 0")
+    if not 0.0 <= args.max_error_rate <= 1.0:
+        raise ReplayError("--max-error-rate must be within [0, 1]")
     if not args.no_verify and not args.dry_run and args.tokenizer is None:
         raise ReplayError("--tokenizer is required unless --no-verify or --dry-run")
 
@@ -1241,6 +1467,7 @@ def main(argv: list[str] | None = None) -> int:
             args.price_profile,
             aborted_run,
             stop_reason["value"],
+            args.max_error_rate,
         )
         summary.update(
             {
@@ -1252,7 +1479,9 @@ def main(argv: list[str] | None = None) -> int:
         for line in verdict_lines(summary):
             print(line)
         print(f"REPLAY-DONE: out={out} run={run_id}")
-        return 1 if aborted_run else 0
+        if aborted_run:
+            return 1
+        return 3 if summary["metrics_status"] == "FAILED" else 0
     finally:
         signal.signal(signal.SIGINT, previous_sigint)
 
