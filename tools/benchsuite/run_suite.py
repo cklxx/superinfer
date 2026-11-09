@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Run the task suite against an endpoint and report time, cost, accuracy and variance.
 
 Three rules this runner enforces, because each one is how benchmark numbers usually
@@ -50,7 +51,6 @@ import hashlib
 import importlib.metadata
 import json
 import os
-import re
 import signal
 import statistics
 import subprocess
@@ -58,10 +58,12 @@ import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
+import regex as re
 from packaging.requirements import InvalidRequirement, Requirement
 
 
@@ -702,7 +704,11 @@ def _rounded(value: float | None, places: int) -> float | None:
 
 
 def aggregate(
-    results: list[dict], price_in: float, price_out: float, repeats: int
+    results: list[dict],
+    price_in: float,
+    price_out: float,
+    repeats: int,
+    concurrency: int = 1,
 ) -> dict:
     """Per-workload accuracy, time, cost, repeat spread and endpoint error rate."""
     by_load: dict[str, list[dict]] = {}
@@ -810,9 +816,10 @@ def aggregate(
                 if turn_counts
                 else None,
                 "repeats": observed_repeats,
+                "concurrency": concurrency,
             }
         )
-    return {"rows": rows}
+    return {"concurrency": concurrency, "rows": rows}
 
 
 def verdict_lines(summary: dict) -> list[str]:
@@ -1217,73 +1224,76 @@ def run_workload(
     timeout_s: int,
     repeats: int,
     default_max_turns: int = 16,
+    concurrency: int = 1,
 ) -> list[dict]:
-    """Attempt every task `repeats` times; one row per attempt."""
-    rows = []
+    """Attempt tasks concurrently, returning rows in (repeat, task) order."""
+    if concurrency < 1:
+        raise ValueError("concurrency must be at least 1")
     scorer_name = workload["scorer"]
     multi_step = workload.get("kind") == "multi-step"
-    for repeat in range(repeats):
-        for index, task in enumerate(tasks):
-            max_tokens = task.get("max_tokens", default_max_tokens)
-            row = _new_row(workload, index, repeat)
-            problems = _requirement_problems(task)
-            if problems:
-                row.update(
-                    status="INVALID",
-                    invalid_reason="check",
-                    detail="requires: " + "; ".join(problems),
-                )
-                rows.append(row)
-                continue
-            if multi_step:
-                max_turns = task.get("max_turns", default_max_turns)
-                rows.append(
-                    run_tool_task(
-                        workload,
-                        task,
-                        index,
-                        repeat,
-                        url,
-                        model,
-                        max_tokens,
-                        timeout_s,
-                        max_turns,
-                    )
-                )
-                continue
 
-            try:
-                completion = chat_completion(
-                    url, model, _messages(task), max_tokens, timeout_s
-                )
-            except Exception as exc:  # endpoint down, timeout, malformed response
-                row.update(
-                    status="INVALID", invalid_reason="endpoint", error=repr(exc)[:200]
-                )
-                rows.append(row)
-                continue
+    def run_attempt(repeat: int, index: int, task: dict) -> dict:
+        max_tokens = task.get("max_tokens", default_max_tokens)
+        row = _new_row(workload, index, repeat)
+        problems = _requirement_problems(task)
+        if problems:
             row.update(
-                wall_s=completion.wall_s,
-                ttft_s=completion.ttft_s,
-                tokens_in=completion.tokens_in,
-                tokens_out=completion.tokens_out,
-                finish_reason=completion.finish_reason,
+                status="INVALID",
+                invalid_reason="check",
+                detail="requires: " + "; ".join(problems),
+            )
+            return row
+        if multi_step:
+            max_turns = task.get("max_turns", default_max_turns)
+            return run_tool_task(
+                workload,
+                task,
+                index,
+                repeat,
+                url,
+                model,
+                max_tokens,
+                timeout_s,
+                max_turns,
             )
 
-            if scorer_name == "test-pass":
-                ran, passed, detail = check_test_pass(task, completion.text)
-                if not ran:
-                    row.update(status="INVALID", invalid_reason="check", detail=detail)
-                    rows.append(row)
-                    continue
-            else:
-                passed = SCORERS[scorer_name](
-                    completion.text, task["reference"], root, task
-                )
-                detail = "" if passed else completion.text[:200]
-            row.update(passed=bool(passed), detail=detail)
-            rows.append(row)
-    return rows
+        try:
+            completion = chat_completion(
+                url, model, _messages(task), max_tokens, timeout_s
+            )
+        except Exception as exc:  # endpoint down, timeout, malformed response
+            row.update(
+                status="INVALID", invalid_reason="endpoint", error=repr(exc)[:200]
+            )
+            return row
+        row.update(
+            wall_s=completion.wall_s,
+            ttft_s=completion.ttft_s,
+            tokens_in=completion.tokens_in,
+            tokens_out=completion.tokens_out,
+            finish_reason=completion.finish_reason,
+        )
+
+        if scorer_name == "test-pass":
+            ran, passed, detail = check_test_pass(task, completion.text)
+            if not ran:
+                row.update(status="INVALID", invalid_reason="check", detail=detail)
+                return row
+        else:
+            passed = SCORERS[scorer_name](
+                completion.text, task["reference"], root, task
+            )
+            detail = "" if passed else completion.text[:200]
+        row.update(passed=bool(passed), detail=detail)
+        return row
+
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        futures = [
+            executor.submit(run_attempt, repeat, index, task)
+            for repeat in range(repeats)
+            for index, task in enumerate(tasks)
+        ]
+        return [future.result() for future in futures]
 
 
 def main() -> int:
@@ -1308,7 +1318,15 @@ def main() -> int:
         help="default tool-use turn cap; a workload or task may override it",
     )
     parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="concurrent task attempts per workload",
+    )
     args = parser.parse_args()
+    if args.concurrency < 1:
+        parser.error("--concurrency must be at least 1")
 
     suite = json.loads(args.suite.read_text())
     suite_repeats = int(suite.get("repeats", 1))
@@ -1340,7 +1358,8 @@ def main() -> int:
         dataset = args.root / workload["dataset"]
         print(
             f"SUITE-LOAD: workload={workload['name']} tasks={len(tasks)} "
-            f"repeats={repeats} sha256={sha256_file(dataset)}"
+            f"repeats={repeats} concurrency={args.concurrency} "
+            f"sha256={sha256_file(dataset)}"
         )
         results.extend(
             run_workload(
@@ -1353,6 +1372,7 @@ def main() -> int:
                 args.timeout,
                 repeats,
                 max_turns,
+                concurrency=args.concurrency,
             )
         )
 
@@ -1361,6 +1381,7 @@ def main() -> int:
         suite.get("price_input_per_mtok", 0.0),
         suite.get("price_output_per_mtok", 0.0),
         suite_repeats,
+        concurrency=args.concurrency,
     )
     (args.out / "tasks.json").write_text(json.dumps(results, indent=1))
     (args.out / "summary.json").write_text(json.dumps(summary, indent=1))

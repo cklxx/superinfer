@@ -4,12 +4,21 @@ This document defines the on-disk task format, how datasets are licensed and
 pinned, and why each set is sized the way it is. The runner in `run_suite.py`
 is the source of truth for scoring; this spec says what it is allowed to see.
 
-The suite is **AA-shaped, not AA**. It has roughly the same category balance as
-the Artificial Analysis Intelligence Index (four categories at 25% each) and is
-used as a **paired regression guard for the serving stack** — for example,
-"does speculative decoding change answers?" — not as a leaderboard. Absolute
-accuracy is reported, but the decisions come from comparing two configurations
-on the same tasks.
+The suite is **AA-shaped, not AA**. Its workloads proxy coding, science,
+knowledge, and agentic categories from the Artificial Analysis Intelligence
+Index v5, but they are not equally weighted, and knowledge remains NOT-RUN until
+repo-qa data is supplied. It is a **paired regression guard for the serving
+stack** — for example, "does speculative decoding change answers?" — not a
+leaderboard or an AA index score. Absolute accuracy is reported per workload;
+decisions come from comparing two configurations on the same tasks.
+
+For running the combined suite, see the rendered
+[Task Suite guide](../../docs/benchmarking/task_suite.md). The
+[Coding Task Dataset guide](../../docs/benchmarking/coding_task_dataset.md)
+describes MBPP+ validation and client dependencies. Recorded speed traces are a
+separate, non-accuracy workload: see their
+[provenance report](data/agentic-traces.md) and
+[replay guide](data/agentic-traces-replay.md).
 
 ## Line format
 
@@ -24,15 +33,16 @@ Datasets are JSONL: one task per line, UTF-8, no blank lines required.
 | `source_revision` | string | yes | Immutable source revision (HF commit sha, dataset version tag, or git sha). |
 | `prompt` | string | one of `prompt`/`messages` | Single-turn user prompt. |
 | `messages` | array | one of `prompt`/`messages` | Multi-turn `[{role, content}]` prefix. |
-| `reference` | string / number / list | yes | Expected answer or accepted answers. For `numeric`, a decimal string. |
-| `check` | string | yes | `numeric`, `any-of`, `pytest`, or `state`. |
+| `reference` | string / number / list | scorer-specific | Expected answer or accepted answers. For numeric checks, a decimal string. Tool-use rows use `expected_state` instead. |
+| `check` | string | single-turn rows | `numeric`, `any-of`, or `pytest`. Tool-use uses its workload scorer and `expected_state`. |
 | `max_tokens` | int | no | Per-task generation cap. Omit to inherit the workload default; set only when a task genuinely needs a lower cap. |
 | `rel_tol` | float | no | Relative tolerance for `numeric` checks. When present, overrides the decimal-place comparison. |
 | `files` | object | no | Code tasks only: `{relpath: file_content}` written before the model runs. `reference` is then the test relpath. |
 
-The runner currently reads `task["prompt"]` and `task["reference"]` directly;
-the `fields` mapping in `suite.json` is descriptive. New datasets must use the
-canonical names above.
+The runner reads canonical row keys directly; the `fields` mapping in
+`suite.json` is descriptive and maps to actual keys rather than literal check
+values. Workload `category` identifies the AA v5 proxy; row `category` identifies
+the source task family (for example math rows belong to the science proxy).
 
 ### Numeric references
 
@@ -59,9 +69,9 @@ they are not rounded. A relative tolerance has no scale at zero, so zero-answer
 tasks are dropped, and the builder rejects a zero reference on any `rel_tol`
 row. Math answers are exact integers and do not carry `rel_tol`.
 
-Per-task `max_tokens` is optional and omitted from these sets: the runner
-inherits the workload default (32768), so reasoning models are not cut off on
-AIME.
+Per-task `max_tokens` is optional and omitted from the numeric sets: they inherit
+the workload default (32768), so reasoning models are not cut off on AIME.
+Coding rows explicitly use 2048; see the coding guide linked above.
 
 ## Licence policy
 
@@ -80,8 +90,9 @@ into this repository.
   Never use a source whose terms prohibit benchmark use.
 * If a source license is unclear, treat it as non-redistributable. Ask the
   upstream authors rather than guessing.
-* Each build records source revision, file sha256, license, and citation in
-  `data/manifest.json`; `DATASETS.md` carries the citations.
+* Every dataset records source revisions and applicable file hashes in its
+  manifest. Numeric datasets use `data/manifest.json`; coding, tool-use, and
+  traces use their own `<dataset>.manifest.json` companion files.
 
 ## Contamination policy
 
@@ -133,12 +144,13 @@ because each task costs several requests.
 * Every task carries `source_revision`, the immutable upstream revision.
 * The builder hardcodes the sha256 of every source file it downloads. A cache
   hit is verified; a hash mismatch aborts the build.
-* Sampling is deterministic: candidates are ranked by
-  `sha256(source_revision + problem text)` and selected by quota. Rebuilding
-  from the same sources must produce byte-identical JSONL.
-* `data/manifest.json` pins the sha256 and task count of each output JSONL, and
-  the sha256 of every source file. Reviewers can diff the manifest to see data
-  drift.
+* Numeric sampling is deterministic: candidates are ranked by
+  `sha256(source_revision + problem text)` and selected by quota. Coding uses
+  the first 80 numerically sorted MBPP+ task IDs, synthetic tool-use is generated
+  deterministically, and speed traces use a frozen selection. Rebuilding from
+  the same sources must produce byte-identical JSONL.
+* Companion manifests pin output SHA256 and counts; numeric data uses
+  `data/manifest.json`. Reviewers can diff the manifests to see data drift.
 * `tools/benchsuite/test_build_numeric.py` re-validates the shipped files and
   every reference against the real `score_numeric`.
 

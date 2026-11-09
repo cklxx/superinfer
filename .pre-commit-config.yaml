@@ -17,7 +17,6 @@ repos:
   hooks:
   - id: typos
     args: [--force-exclude]
-    exclude: '^tools/benchsuite/data/'
 - repo: https://github.com/pre-commit/mirrors-clang-format
   rev: v21.1.2
   hooks:

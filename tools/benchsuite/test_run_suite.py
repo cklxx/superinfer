@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """CPU tests for the task-suite runner: scoring, aggregation, pricing, missing data.
 
 The runner talks to a scripted local endpoint, so these tests exercise streaming, repeat
@@ -34,11 +35,15 @@ _bspec.loader.exec_module(bt)
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         size = int(self.headers.get("Content-Length", 0))
-        self.server.requests.append(json.loads(self.rfile.read(size)))
-        if not self.server.scripts:
+        request = json.loads(self.rfile.read(size))
+        with self.server.lock:
+            self.server.requests.append(request)
+            script = self.server.scripts.pop(0) if self.server.scripts else None
+        if script is None:
             self.send_error(500, "no scripted response")
             return
-        script = self.server.scripts.pop(0)
+        if callable(script):
+            script = script(request)
         if script.get("mode") == "json":
             payload = {
                 "choices": [
@@ -84,6 +89,7 @@ class FakeEndpoint:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.requests = []
         self.server.scripts = []
+        self.server.lock = threading.Lock()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -485,6 +491,46 @@ def test_streamed_tool_loop_executes_calls_and_scores_the_final_state(endpoint):
     assert followup[1]["tool_calls"][0]["function"]["name"] == "set_item"
     assert followup[2]["role"] == "tool"
     assert json.loads(followup[2]["content"])["qty"] == 5
+
+
+def test_concurrent_tool_attempts_keep_their_state_and_turn_order(endpoint):
+    def respond(request):
+        messages = request["messages"]
+        if len(messages) == 1:
+            return _stream_tool_script("add", "add_item", '{"key": "a", "delta": 1}')
+        assert [message["role"] for message in messages] == [
+            "user",
+            "assistant",
+            "tool",
+        ]
+        assert json.loads(messages[-1]["content"]) == {"key": "a", "qty": 1}
+        return _text_script("done")
+
+    endpoint.push(*([respond] * 8))
+    task = _tool_task({"items": {"a": 1}}, {"items": {"a": 0}})
+    task["messages"] = [{"role": "user", "content": "increment a once"}]
+    rows = rs.run_workload(
+        _tool_workload(),
+        [task, task],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        10,
+        2,
+        concurrency=4,
+    )
+    assert [(row["repeat"], row["task"]) for row in rows] == [
+        (0, 0),
+        (0, 1),
+        (1, 0),
+        (1, 1),
+    ]
+    assert all(row["status"] == "VALID" and row["passed"] for row in rows)
+    assert all(row["turns"] == 2 and len(row["turn_ttft_s"]) == 2 for row in rows)
+    assert task["environment"]["state"] == {"items": {"a": 0}}
+    assert task["messages"] == [{"role": "user", "content": "increment a once"}]
+    assert len(endpoint.requests) == 8
 
 
 def test_non_streamed_tool_calls_are_normalised_and_executed(endpoint):
@@ -896,8 +942,9 @@ def test_a_matching_requirement_lets_the_task_run(endpoint):
 
 
 # ---------------------------------------------------------------- end to end
+@pytest.mark.parametrize("concurrency", [None, 3])
 def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
-    endpoint, tmp_path, monkeypatch, capsys
+    endpoint, tmp_path, monkeypatch, capsys, concurrency
 ):
     (tmp_path / "math.jsonl").write_text(
         json.dumps({"prompt": "1+1?", "reference": "2", "requires": ["pytest>=8"]})
@@ -934,13 +981,145 @@ def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
             str(tmp_path / "out"),
         ],
     )
+    if concurrency is not None:
+        rs.sys.argv.extend(["--concurrency", str(concurrency)])
+    expected_concurrency = concurrency or 1
     assert rs.main() == 0
     assert [request["max_tokens"] for request in endpoint.requests] == [32768, 32768]
-    assert "SUITE-REQUIRES: workload=math ok=1/1" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "SUITE-REQUIRES: workload=math ok=1/1" in output
+    assert (
+        "SUITE-LOAD: workload=math tasks=1 repeats=2 "
+        f"concurrency={expected_concurrency}" in output
+    )
     rows = json.loads((tmp_path / "out" / "tasks.json").read_text())
     assert [row["repeat"] for row in rows] == [0, 1]
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
     assert summary["rows"][0]["repeats"] == 2
+    assert summary["concurrency"] == expected_concurrency
+    assert summary["rows"][0]["concurrency"] == expected_concurrency
+
+
+def test_concurrency_reduces_suite_elapsed_time_without_changing_results(
+    endpoint, tmp_path, monkeypatch
+):
+    """Delayed HTTP requests overlap; request latency is not suite throughput."""
+    tasks = [
+        {"prompt": str(index), "reference": str(index if index != 1 else 99)}
+        for index in range(3)
+    ] + [
+        {
+            "prompt": "unused",
+            "reference": "0",
+            "requires": ["definitely-not-installed-benchsuite==1.0"],
+        }
+    ]
+    (tmp_path / "math.jsonl").write_text(
+        "".join(json.dumps(task) + "\n" for task in tasks)
+    )
+    suite_path = tmp_path / "suite.json"
+    suite_path.write_text(
+        json.dumps(
+            {
+                "repeats": 2,
+                "workloads": [
+                    {
+                        "name": "math",
+                        "dataset": "math.jsonl",
+                        "scorer": "numeric-match",
+                    }
+                ],
+            }
+        )
+    )
+    completed = []
+
+    def respond(request):
+        prompt = request["messages"][0]["content"]
+        time.sleep(0.4 if prompt == "0" else 0.1)
+        completed.append(prompt)
+        return _text_script(prompt, chunk_delay=0.01)
+
+    elapsed, results = {}, {}
+    for concurrency in (1, 4):
+        completed.clear()
+        endpoint.push(*([respond] * 6))
+        out = tmp_path / f"out-{concurrency}"
+        monkeypatch.setattr(
+            rs.sys,
+            "argv",
+            [
+                "run_suite.py",
+                "--suite",
+                str(suite_path),
+                "--root",
+                str(tmp_path),
+                "--url",
+                endpoint.url,
+                "--model",
+                "m",
+                "--out",
+                str(out),
+                "--concurrency",
+                str(concurrency),
+            ],
+        )
+        started = time.monotonic()
+        assert rs.main() == 0
+        elapsed[concurrency] = time.monotonic() - started
+        rows = json.loads((out / "tasks.json").read_text())
+        assert [(row["repeat"], row["task"]) for row in rows] == [
+            (repeat, index) for repeat in range(2) for index in range(4)
+        ]
+        assert [row["status"] for row in rows] == [
+            "VALID",
+            "VALID",
+            "VALID",
+            "INVALID",
+        ] * 2
+        assert [row["passed"] for row in rows] == [True, False, True, False] * 2
+        for row in rows:
+            if row["status"] == "VALID":
+                assert row["wall_s"] >= row["ttft_s"] >= 0.09
+        results[concurrency] = [
+            {
+                key: value
+                for key, value in row.items()
+                if key not in {"wall_s", "ttft_s"}
+            }
+            for row in rows
+        ]
+    assert completed != ["0", "1", "2"] * 2
+    assert results[4] == results[1]
+    assert elapsed[4] < elapsed[1] * 0.8
+
+
+@pytest.mark.parametrize("concurrency", [0, -1])
+def test_concurrency_below_one_is_rejected_before_running(
+    tmp_path, monkeypatch, capsys, concurrency
+):
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        [
+            "run_suite.py",
+            "--url",
+            "http://unused",
+            "--model",
+            "m",
+            "--out",
+            str(tmp_path / "out"),
+            "--concurrency",
+            str(concurrency),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        rs.main()
+    assert exc.value.code == 2
+    assert "--concurrency must be at least 1" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+    with pytest.raises(ValueError, match="concurrency must be at least 1"):
+        rs.run_workload({}, [], "", "", tmp_path, 128, 10, 1, concurrency=concurrency)
 
 
 def test_main_reports_a_missing_requirement_and_invalidates_the_task(
@@ -996,15 +1175,44 @@ def test_main_reports_a_missing_requirement_and_invalidates_the_task(
 
 
 # ---------------------------------------------------------------- suite definition
-def test_the_shipped_suite_has_four_workloads_each_with_a_scorer_and_a_check():
+def test_the_shipped_suite_has_five_workloads_with_valid_field_mappings():
     suite = json.loads((RUNNER.parent / "suite.json").read_text())
-    names = [w["name"] for w in suite["workloads"]]
-    assert names == ["code-edit", "repo-qa", "tool-use", "math"]
+    assert [workload["name"] for workload in suite["workloads"]] == [
+        "code-edit",
+        "math",
+        "science",
+        "tool-use",
+        "repo-qa",
+    ]
+    assert [workload["tasks"] for workload in suite["workloads"]] == [
+        80,
+        100,
+        100,
+        50,
+        100,
+    ]
+    assert [workload["category"] for workload in suite["workloads"]] == [
+        "coding",
+        "science",
+        "science",
+        "agentic",
+        "knowledge",
+    ]
     for workload in suite["workloads"]:
         assert workload["scorer"] in set(rs.SCORERS) | {"test-pass"}
-        assert "check" in workload["fields"]
-        assert workload["kind"] in ("single-turn", "multi-step")
+        assert workload["kind"] == (
+            "multi-step" if workload["name"] == "tool-use" else "single-turn"
+        )
         assert workload["max_tokens"] == 32768
+        tasks = rs.load_workload(workload, _repo_root())
+        if workload["name"] == "repo-qa":
+            assert tasks == []
+            continue
+        assert len(tasks) == workload["tasks"]
+        for task in tasks:
+            assert set(workload["fields"].values()) <= task.keys()
+        if workload["name"] == "science":
+            assert workload["fields"]["rel_tol"] == "rel_tol"
 
 
 def test_a_missing_dataset_yields_no_tasks_so_the_runner_says_not_run(tmp_path):
