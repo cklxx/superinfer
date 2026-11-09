@@ -29,15 +29,23 @@ LICENSE_TEXT = (
 )
 
 
-class _CountingEnv:
-    """Counts reference-policy calls; the runner never sees this wrapper."""
+# Filled by build_tasks() with the exact call sequence each reference policy made.
+# Kept out of the shipped JSONL (and out of the prompt); the end-to-end test replays
+# it through the HTTP tool-call path.
+REFERENCE_SCRIPTS: dict[str, list[dict]] = {}
+
+
+class _RecordingEnv:
+    """Records and counts reference-policy calls; the runner never sees this wrapper."""
 
     def __init__(self, inner):
         self.inner = inner
         self.calls = 0
+        self.script: list[dict] = []
 
     def execute(self, name: str, args: dict) -> dict:
         self.calls += 1
+        self.script.append({"name": name, "arguments": deepcopy(args)})
         return self.inner.execute(name, args)
 
     def state(self) -> dict:
@@ -53,10 +61,11 @@ def _task(
     extra_turns: int = 2,
 ) -> dict:
     initial = rs.new_environment(kind, deepcopy(state))
-    environment = _CountingEnv(initial)
+    environment = _RecordingEnv(initial)
     policy(environment)
     expected = initial.state()
     calls = environment.calls
+    REFERENCE_SCRIPTS[task_id] = environment.script
 
     if not 3 <= calls <= 8:
         raise ValueError(f"{task_id}: reference policy used {calls} calls, need 3-8")
@@ -1168,6 +1177,7 @@ def _tickets_tasks() -> list[dict]:
 
 
 def build_tasks() -> list[dict]:
+    REFERENCE_SCRIPTS.clear()
     tasks = (
         _inventory_tasks() + _calendar_tasks() + _filetree_tasks() + _tickets_tasks()
     )

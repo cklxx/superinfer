@@ -22,6 +22,13 @@ _spec = importlib.util.spec_from_file_location("run_suite", RUNNER)
 rs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rs)
 
+BUILDER = (
+    Path(__file__).resolve().parents[2] / "tools/benchsuite/build/build_tool_use.py"
+)
+_bspec = importlib.util.spec_from_file_location("build_tool_use", BUILDER)
+bt = importlib.util.module_from_spec(_bspec)
+_bspec.loader.exec_module(bt)
+
 
 # ---------------------------------------------------------------- fake endpoint
 class _Handler(BaseHTTPRequestHandler):
@@ -577,6 +584,59 @@ def test_simulated_environments_reject_bad_calls_and_escapes():
     tree = rs.new_environment("filetree", {"tree": {}})
     with pytest.raises(rs.ToolError):
         tree.execute("write", {"path": "../escape.txt", "content": "x"})
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _real_tool_tasks() -> list[dict]:
+    tasks = bt.build_tasks()
+    workload = {"dataset": "tools/benchsuite/data/tool-use.jsonl", "tasks": 50}
+    loaded = rs.load_workload(workload, _repo_root())
+    assert [task["id"] for task in loaded] == [task["id"] for task in tasks]
+    return loaded
+
+
+def _real_tool_workload() -> dict:
+    return {
+        "name": "tool-use",
+        "kind": "multi-step",
+        "dataset": "tools/benchsuite/data/tool-use.jsonl",
+        "scorer": "state-match",
+    }
+
+
+def test_every_reference_policy_passes_through_the_http_tool_loop(endpoint):
+    tasks = _real_tool_tasks()
+    for index, task in enumerate(tasks):
+        for position, call in enumerate(bt.REFERENCE_SCRIPTS[task["id"]]):
+            endpoint.push(
+                _stream_tool_script(
+                    f"call_{index}_{position}",
+                    call["name"],
+                    json.dumps(call["arguments"]),
+                )
+            )
+        endpoint.push(_text_script("done"))
+    rows = rs.run_workload(
+        _real_tool_workload(), tasks, endpoint.url, "m", _repo_root(), 128, 30, 1, 16
+    )
+    assert len(rows) == 50
+    assert sum(row["status"] == "VALID" and row["passed"] for row in rows) == 50
+
+
+def test_do_nothing_fails_every_real_tool_task_without_invalidating_it(endpoint):
+    tasks = _real_tool_tasks()
+    for _ in tasks:
+        endpoint.push(_text_script("done"))
+    rows = rs.run_workload(
+        _real_tool_workload(), tasks, endpoint.url, "m", _repo_root(), 128, 30, 1, 16
+    )
+    assert len(rows) == 50
+    assert all(row["status"] == "VALID" for row in rows)
+    assert sum(row["passed"] for row in rows) == 0
+    assert all(row.get("invalid_reason") is None for row in rows)
 
 
 # ---------------------------------------------------------------- streaming
