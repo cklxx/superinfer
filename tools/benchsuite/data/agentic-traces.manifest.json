@@ -1,0 +1,43 @@
+{
+ "kind": "swe-smith-agentic-speed-traces",
+ "version": 1,
+ "label": "recorded SWE-smith agent trajectories replayed as multi-turn sessions (generated tasks), not live traffic; no serving measurement",
+ "dataset": "SWE-bench/SWE-smith-trajectories",
+ "revision": "08e109b4a59eaeebf80e4675cd125d42e7ac99a4",
+ "license": "MIT dataset card; preserve embedded third-party code notices",
+ "inputs": {
+  "histories": {
+   "path": "superinfer/reports/data/real-load/histories.json.gz",
+   "sha256": "7d2d64ec4e8ccf21c4d36606bb24861785b325240fe1cb5dad171ac4c57291b2"
+  },
+  "selection": {
+   "path": "superinfer/reports/data/real-load/manifest.json",
+   "sha256": "64e99c9077a338e992900b10b99f14c99f449fa6f28e8d683b63fb25847290db"
+  },
+  "tokenizer": {
+   "name": "DeepSeek-V4.1-Flash.json",
+   "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+  },
+  "encoder": {
+   "path": "vllm/tokenizers/deepseek_v41_encoding.py",
+   "sha256": "d648d7bdfe6fb22708b0bc0e4f7a2083b2b1a30a713ffc29fbe4f5f081044814"
+  }
+ },
+ "output": {
+  "path": "tools/benchsuite/data/agentic-traces.jsonl",
+  "sha256": "8021d0914c0fb05326ef3e7eb0d48d50c22a8a6f7dd00e13234f092a4984fb02",
+  "bytes": 278216,
+  "sessions": 93,
+  "turns": 862
+ },
+ "replay": {
+  "turn_input": "histories[traj_id][:message_index]",
+  "max_tokens_field": "replay_max_tokens",
+  "max_tokens_definition": "recorded assistant output length",
+  "acceptance_max_tokens_field": "acceptance_max_tokens",
+  "acceptance_output_cap": 1024,
+  "ignore_eos": true,
+  "counts_verified_against": "selection manifest isl, prompt_sha256, recorded_output_tokens"
+ },
+ "prefix_shared_tokens": "exact common token prefix of this turn's rendered input and the previous turn's rendered input; 0 for the first turn"
+}
