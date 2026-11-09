@@ -233,6 +233,14 @@ hip_compat.h
 # Benchmark dataset
 benchmarks/**/*.json
 
+# Benchsuite build cache and non-redistributable runtime-fetched datasets
+tools/benchsuite/data/_cache/
+tools/benchsuite/data/private/
+
+# The repo-wide build/ ignore must not hide the benchsuite data builder
+!tools/benchsuite/build/
+!tools/benchsuite/build/*.py
+
 # Linting
 actionlint
 shellcheck*/
