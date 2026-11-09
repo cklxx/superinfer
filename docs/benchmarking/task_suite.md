@@ -289,6 +289,44 @@ unstarted deadline records. The selected `grader_python` is recorded in the run
 summary. Existing grading isolation/guards and process timeout remain unchanged;
 selecting a different interpreter does not create an OS sandbox.
 
+## Fixed stable-ID session subset
+
+Use the committed, stratified selection for paired session runs:
+
+```bash
+.venv/bin/python -I tools/benchsuite/build_task_subset.py --check-only
+# Add these flags to run_suite.py alongside endpoint/model/output arguments:
+# --concurrency 10 --task-subset tools/benchsuite/data/task-subset-aa-session.json
+```
+
+The seed `20261109` selects **340 tasks**: code 48, math/science 69 each, tool-use
+34, each contextual repo-QA bucket 20, and their exact 60 closed-book twins. The
+[dataset specification](../../tools/benchsuite/DATASETS.md) documents strata,
+pairing and the proportional 250-minute planning rationale—not a runtime
+guarantee. Use a fixed subset rather than comparing whichever tasks happened to
+finish before different deadlines.
+
+`--task-subset FILE` accepts this strict JSON schema:
+
+```json
+{
+  "schema_version": 1,
+  "workloads": {"math": ["math-aime-000"], "science": []},
+  "dataset_hashes": {"math": "FULL_SHA256", "science": "FULL_SHA256"}
+}
+```
+
+This example illustrates two workloads; **every workload in the selected suite
+must appear exactly once**. Unknown/missing workloads, unknown/duplicate IDs,
+non-list selections, absent/ambiguous stable dataset IDs, invalid schema versions,
+and pinned dataset-hash mismatches exit **2 before endpoint work**. Hashes are
+optional for custom stable-ID subsets but, when present, must cover every
+workload; the committed subset pins all eight full dataset-file hashes. There is
+no unpinned index-selection fallback. An explicit empty list intentionally omits
+a workload, producing `SELECTED-EMPTY` rather than a missing-dataset failure.
+Selection preserves dataset order, original task indices, and `task_id`. The
+subset-file SHA-256 enters `manifest.json` and the resolved execution-plan hash.
+
 ## Token pricing and separate compute cost
 
 The primary `cost_per_task` uses provider-reported usage:
@@ -350,6 +388,9 @@ task rows):
 | `reasoning_tokens` | Reasoning subset of output summed across requests, null if any detail is unknown |
 | `request_spans_s` | Ordered clean send-to-last-body-byte durations; observed failed-request spans are retained |
 | `wall_s`, `request_wall_s` | Both equal `sum(request_spans_s)`; no tools, client setup, parsing or IPC |
+| `task_id` | Stable source dataset string ID; `task` retains its original dataset position even for subsets |
+| `cap_hit`, `request_cap_hits` | Task-level any-request hit and ordered per-request flags; unknown is null |
+| `finish_reason` | Final response reason, or length if any completed tool turn hit length |
 | `tool_time_s` | Simulated tool execution time only; zero for single-turn tasks |
 | `parent_wall_s` | Parent task span through response handling, excluding post-answer grading; diagnostic only |
 | `endpoint_failure`, `http_status` | Failure classification, independent of correctness |
@@ -362,7 +403,32 @@ scorecard may instead count `correct=null` as wrong and report skipped/truncated
 counts separately; that is its explicitly labelled accuracy constraint, not a
 reinterpretation of the runner summary.
 
-`manifest.json` identifies `task_rows=tasks.jsonl`, `schema_version`, `run_id`,
+A request hits its cap when `finish_reason=length` **or** reported completion
+usage is at least its actual resolved `max_tokens`. Unknown usage without a length
+reason yields null, not false. A task hits if any request hits; summing multiple
+sub-cap tool responses does **not** create a hit. Each cell prints `cap_hit_rate`
+and `cap_hit_missing`: the rate is hits / normally completed tasks with a known
+flag. Counts and task flags support detecting the bias when both comparison arms
+are capped; missing flags are not silently counted as uncapped.
+
+`answers.jsonl.gz` retains one identity/status record per task, independently of
+correctness, with full `answer_text`, streamed string `reasoning` or
+`reasoning_content` as `reasoning_text`, tool calls, usage, cap and finish metadata
+for each answered request. `requests` preserves tool-turn order. Full text is not
+duplicated in `tasks.jsonl`. The archive is flushed on each task and finalized on
+graceful interruption. It is model output, not trusted code: re-scoring still
+requires the same isolation precautions as live grading.
+
+`capture_complete` is explicit at request and task level. A cancelled child may
+have no retrievable in-flight answer text; it is **not fabricated**, and that
+request/task is marked incomplete. Earlier completed tool turns are retained;
+never-dispatched tasks have empty requests and incomplete capture. This file
+supports offline judging/re-scoring completed responses without another model
+run, not reconstruction of bytes the client never retained. Archive serialization
+and compression happen after the measured HTTP receive span.
+
+`manifest.json` identifies `task_rows=tasks.jsonl`, `answers=answers.jsonl.gz`,
+optional `task_subset`/`task_subset_hash`, `schema_version`, `run_id`,
 `model`, optional `model_revision`, full SHA-256 `suite_hash`, per-workload
 `dataset_hashes`, `plan_hash`, and resolved `sampling_profile`. `--model-revision`
 records the served immutable revision without guessing it from the model name.

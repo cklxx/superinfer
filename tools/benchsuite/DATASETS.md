@@ -207,6 +207,40 @@ That is the budget: enough power for a serving regression, small enough to run
 on every candidate build. Multi-step tool-use stays smaller because each task
 costs several requests.
 
+For the bounded AA session, `data/task-subset-aa-session.json` pins 340 stable
+IDs across **all eight workloads** and full SHA256 hashes of the shipped dataset
+bytes (compressed bytes for gzip files). The independent CPU-only builder
+`build_task_subset.py` uses seed `20261109` and
+`max(20, floor(n * min(0.70, 250/359)))`: code 69→48, math 100→69, science
+100→69, tool-use 50→34, and each repo context bucket 30→20. The closed-book
+control is not independently sampled: 90→60, matched by exact question text and
+checked references to the selected questions from all three context buckets,
+not by assumed ID spelling. Every workload key is present; none is empty.
+The ratio fits a ≤250-minute **proportional planning estimate**, based on the
+coordinator's 359-minute full-pass estimate at 159.6 tokens/s. It is not a
+measured runtime guarantee: task costs, context lengths, and tool turns vary.
+The smaller per-workload counts also reduce statistical power.
+
+Sampling preserves math source families (AMC/AIME), science textbook subjects
+(encoded in shipped IDs), tool environment kinds, and repo question kind crossed
+with needle depth. The single-source code set instead uses prompt UTF-8
+byte-length rank tertiles as a deterministic length proxy, not measured
+difficulty. Each nonempty stratum gets one seat, then remaining seats fill the
+largest proportional deficit with lexical tie-breaking. Sorted stable IDs are
+sampled with a separate seeded stdlib RNG per workload/stratum; final IDs are
+sorted. Rare strata, including the lone 1K default question, remain represented.
+No model outputs, timings, or accuracy labels influence selection. Rebuild or
+validate without network, GPU, or tokenizer dependencies:
+
+```bash
+.venv/bin/python -I tools/benchsuite/build_task_subset.py
+.venv/bin/python -I tools/benchsuite/build_task_subset.py --check-only
+```
+
+Normal mode writes the artifact; `--check-only` requires a byte-identical
+artifact and never writes, including on failure. The artifact records the seed,
+ratio, allocation, strata counts, and rationale for auditability.
+
 ## Sha pinning and determinism
 
 * Every task carries `source_revision`, the immutable upstream revision.
