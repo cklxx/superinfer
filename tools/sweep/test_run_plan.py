@@ -262,6 +262,8 @@ def test_bench_params_use_custom_prompts_and_drop_stale_result_wiring(plan):
     shapes = {(row["custom_output_len"]) for row in rows}
     assert shapes == {1000, 1500, 2000}
     assert {row["max_concurrency"] for row in rows} == {1, 4, 8, 10, 16}
+    assert all(row["temperature"] == 0.6 for row in rows)
+    assert all(row["top_p"] == 1.0 for row in rows)
     by_path = {row["dataset_path"] for row in rows}
     assert len(by_path) == 3
     assert all(path.endswith(".jsonl") for path in by_path)
@@ -497,6 +499,7 @@ def test_aa_line_reports_speed_p50_mean_throughput_and_failure_counts(plan):
     assert "throughput=321.00tok/s" in line
     assert f"requests={count} failed=0 http_429=1 timeout=0" in line
     assert "answer_tokens=unverified" in line
+    assert "sampling=temperature:0.6,top_p:1.0" in line
 
 
 def test_a_missing_cell_is_not_aa_and_counts_as_a_failure(plan):
@@ -553,6 +556,18 @@ def test_the_map_labels_our_output_lengths_and_the_failure_rule(plan):
     assert "(ours, not AA)" in text
     assert "endpoint failures count as 0 tok/s" in text
     assert "aa-prompts-<workload>.jsonl" in text
+    assert "sampling='temperature=0.6 top_p=1.0 for reasoning models'" in text
+    assert "lab-recommended value unverified" in text
+
+
+def test_sampling_requires_an_openai_compatible_backend(tmp_path):
+    plan = json.loads(_copy_plan(tmp_path).read_text())
+    plan["bench_common"]["backend"] = "vllm"
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    with pytest.raises(SystemExit) as exc:
+        rp.load_plan(path)
+    assert "openai-compatible" in str(exc.value)
 
 
 # ---------------------------------------------------------------- serving
@@ -583,6 +598,7 @@ def test_stock_serving_is_explicit_and_drops_superinfer_switches(plan, tmp_path)
     assert "SUPERINFER_MOE_GEMM" in serving["env_stock_skipped"]
     lines = "\n".join(rp.serving_lines(serving))
     assert "mode=stock" in lines and "stock wheel baseline" in lines
+    assert "SERVING: sampling temperature=0.6 top_p=1.0" in lines
 
 
 def test_an_env_value_without_a_source_stays_at_the_code_default(plan, tmp_path):
@@ -696,6 +712,8 @@ def test_dry_run_prints_the_mapping_and_writes_the_params(tmp_path):
     assert serving["model"]["revision"] == "314113f8a7dadb388215396ba5fbee2c610a04d6"
     assert "unverified" in serving["model"]["note"]
     assert serving["env_sources"]["VLLM_USE_RUST_FRONTEND"]
+    assert serving["sampling"]["temperature"] == 0.6
+    assert serving["sampling"]["top_p"] == 1.0
 
 
 def test_a_real_run_with_a_missing_prompt_file_refuses_to_start(tmp_path):

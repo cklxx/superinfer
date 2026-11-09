@@ -59,6 +59,23 @@ their directory.
 - pandas is required by the custom loader. The driver imports it in the serving venv
   before any GPU work and fails fast if it is missing.
 
+## Sampling
+
+The plan's `sampling` block is applied to every bench cell: `temperature: 0.6` and
+`top_p: 1`, AA's performance-methodology rule for reasoning models. The model-specific
+lab-recommended value for DeepSeek V4.1 Flash 1017 is unverified, and the block says so.
+
+`vllm bench serve` exposes `--temperature` and `--top-p` for openai-compatible backends
+(`vllm/benchmarks/serve.py:1889-1912`). Its `sampling_params` merge into `extra_body`
+(`serve.py:2228-2241`), and `async_request_openai_chat_completions` sends `extra_body`
+in the chat payload (`vllm/benchmarks/lib/endpoint_request_func.py:151-157`), so the
+`openai-chat` backend forwards both values. The driver refuses to start if the plan's
+backend is not openai-compatible, rather than letting the flags be ignored.
+
+This matters for speculative decoding: acceptance length at T=0.6 is below greedy, so a
+T=0 sweep would overstate DSpark speed relative to AA's setting. The values appear on
+`SERVING:`, `AA-MAP:` and `AA-CELL:` lines and in `serving.json`.
+
 ## Load scenarios
 
 | AA scenario | AA | Our cells | `aa_scenario_published` |

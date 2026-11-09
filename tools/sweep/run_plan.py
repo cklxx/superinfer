@@ -202,6 +202,18 @@ def load_plan(path: Path) -> dict:
         for key in ("name", "cmd"):
             if key not in step:
                 _fail(f"extra step misses {key!r}: {step}")
+    sampling = plan.get("sampling")
+    if not isinstance(sampling, dict):
+        _fail("missing 'sampling' block (AA perf rule: temperature/top_p)")
+    for key in ("temperature", "top_p"):
+        if not isinstance(sampling.get(key), (int, float)):
+            _fail(f"sampling.{key} must be numeric")
+    backend = (plan.get("bench_common") or {}).get("backend", DEFAULT_COMMON["backend"])
+    if backend not in ("openai-chat", "openai-completions"):
+        _fail(
+            "sampling needs an openai-compatible backend; vllm bench serve refuses "
+            f"sampling flags with backend={backend!r}"
+        )
     return plan
 
 
@@ -355,6 +367,8 @@ def bench_params(plan: dict, cells: list[dict], prompts: dict[str, Path]) -> lis
         row["custom_output_len"] = workload["output_len"]
         if row.get("backend") == "openai-chat":
             row["skip_chat_template"] = True
+        row["temperature"] = plan["sampling"]["temperature"]
+        row["top_p"] = plan["sampling"]["top_p"]
         rows.append(row)
     return rows
 
@@ -436,6 +450,7 @@ def resolve_serving(
         "env_sources": env_sources,
         "env_defaults": env_defaults,
         "env_stock_skipped": env_stock_skipped,
+        "sampling": plan["sampling"],
         "overlay_sha": overlay_sha,
         "show_stdout": bool(serving.get("show_stdout", True)),
         "server_ready_timeout": int(serving.get("server_ready_timeout", 900)),
@@ -488,6 +503,11 @@ def serving_lines(serving: dict) -> list[str]:
     for key in serving["env_stock_skipped"]:
         lines.append(f"SERVING: default {key} (stock baseline; plan value not applied)")
     lines.append(f"SERVING: model_note={serving['model_note']}")
+    sampling = serving["sampling"]
+    lines.append(
+        f"SERVING: sampling temperature={sampling['temperature']} "
+        f"top_p={sampling['top_p']} source={sampling['why']}"
+    )
     if serving["mode"] == "stock":
         lines.append("SERVING: stock wheel baseline; SUPERINFER_* switches not applied")
     return lines
@@ -861,6 +881,14 @@ def aa_map_lines(plan: dict, serving: dict | None = None) -> list[str]:
             "status='AA rule; client-side failures are not distinguished'"
         ),
         (
+            f"AA-MAP: sampling='temperature={plan['sampling']['temperature']} "
+            f"top_p={plan['sampling']['top_p']} for reasoning models' "
+            "source='vllm bench serve --temperature/--top-p merge into extra_body, "
+            "which the openai-chat payload sends' "
+            "status='AA perf rule; DSV4.1 Flash 1017 lab-recommended value "
+            "unverified; speculative acceptance is below greedy'"
+        ),
+        (
             "AA-MAP: aggregation='AA publishes P50 over the trailing 72h "
             "(100K: 14 days)' source='P50 over requests in one boot' "
             "status='window deviation'"
@@ -961,6 +989,8 @@ def aa_lines(
             f"output_mismatch={metrics['output_mismatch']} "
             "answer_tokens=unverified "
             f"chunk_gap={metrics['chunk_gap']} prompt=custom "
+            f"sampling=temperature:{plan['sampling']['temperature']},"
+            f"top_p:{plan['sampling']['top_p']} "
             f"window=single-boot MEASURED({result.get('file', 'unknown')})"
         )
     return lines, failures
@@ -1406,6 +1436,7 @@ def main() -> int:
         for key, value in serving["env"].items()
         if key.startswith(("SUPERINFER_", "VLLM_", "PYTHON"))
     }
+    serving_json["sampling"] = serving["sampling"]
     serving_json["env_sources"] = serving["env_sources"]
     serving_json["env_defaults"] = serving["env_defaults"]
     serving_json["env_stock_skipped"] = serving["env_stock_skipped"]

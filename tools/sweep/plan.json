@@ -3,6 +3,11 @@
   "self_destruct": true,
   "runs": 1,
   "experiment": "aa-4-workloads",
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 1.0,
+    "why": "AA performance methodology uses temperature 0.6 for reasoning models and top_p 1; the DSV4.1 Flash 1017 lab-recommended value is unverified. Speculative acceptance at 0.6 is lower than greedy, so a T=0 sweep would overstate DSpark speed."
+  },
   "prompt_dir": "tools/benchsuite/data",
   "cell_timeout_min": 45,
   "aa": {
