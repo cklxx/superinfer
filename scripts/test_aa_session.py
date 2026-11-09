@@ -197,6 +197,8 @@ def test_print_remote_emits_only_the_remote_script(harness):
     assert result.stdout.rstrip().endswith('echo "REMOTE: DONE $(date -u +%FT%TZ)"')
     assert "CLEANUP:" not in result.stdout
     assert "\nPLAN: " not in result.stdout
+    assert "--profile aa --concurrency 1,10" in result.stdout
+    assert "--price-profile deepseek-v4.1-flash-1017" in result.stdout
     script = harness.tmp / "remote.sh"
     script.write_text(result.stdout)
     assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
