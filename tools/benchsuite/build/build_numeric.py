@@ -22,7 +22,7 @@ import json
 import os
 import sys
 import urllib.request
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import regex as re
@@ -33,14 +33,14 @@ SCORER_PATH = ROOT / "tools/benchsuite/run_suite.py"
 
 HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 NUMERIC_RE = re.compile(r"-?\d+(?:\.\d+)?")
-MAX_TOKENS = 4096
-SCIENCE_SIG_FIGS = 4
+SCIENCE_REL_TOL = 0.05
 
 AMC = {
     "name": "aimo-validation-amc",
     "repo": "project-numina/aimo-validation-amc",
     "revision": "69d78a4a2c840e82d69af6bc742bda09005f6316",
     "license": "Apache-2.0",
+    "published": "2022-2023",
     "files": {
         "data/train-00000-of-00001.parquet": (
             "4de056fd006062cee46e3900727dd5d00094b8592ed0bfd6b5dfae2267f72dd7"
@@ -52,6 +52,7 @@ AIME = {
     "repo": "project-numina/aimo-validation-aime",
     "revision": "13f9e12f613e720c2a2b2f345dd04b998a29494d",
     "license": "Apache-2.0",
+    "published": "2022-2024",
     "files": {
         "data/train-00000-of-00001.parquet": (
             "025484a99fea498e7d0c3b0ee42afcbec0176405c19c5dbf557b9f6ca6445675"
@@ -63,6 +64,7 @@ SCIBENCH = {
     "repo": "xw27/scibench",
     "revision": "93931252bc1b71d495e67390235940643d926958",
     "license": "MIT",
+    "published": "2023",
     "files": {
         "atkins.json": (
             "458308ae6d925dddbab5fbf5fe25ba6b891a8394d879b0a45b8ee78e44e29ae2"
@@ -99,7 +101,6 @@ REQUIRED_FIELDS = (
     "prompt",
     "reference",
     "check",
-    "max_tokens",
 )
 
 
@@ -112,17 +113,7 @@ def normalize_number_text(raw) -> str:
     return text.replace(",", "").replace("$", "").replace(" ", "")
 
 
-def _format_sig_figs(value: Decimal, significant_figures: int) -> str:
-    """Round to significant_figures, keeping trailing zeros (they set precision)."""
-    exponent = value.adjusted() - (significant_figures - 1)
-    quantum = Decimal(1).scaleb(exponent)
-    with localcontext() as context:
-        context.prec = max(value.adjusted() + 1, significant_figures) + 2
-        rounded = value.quantize(quantum)
-    return format(rounded, "f")
-
-
-def canonical_reference(raw, significant_figures: int | None = None) -> str | None:
+def canonical_reference(raw) -> str | None:
     """Return a score_numeric-compatible decimal string, or None if unusable."""
     text = normalize_number_text(raw)
     if not text:
@@ -133,8 +124,6 @@ def canonical_reference(raw, significant_figures: int | None = None) -> str | No
         return None
     if not value.is_finite():
         return None
-    if significant_figures is not None:
-        return _format_sig_figs(value, significant_figures)
     if value == value.to_integral_value():
         return str(int(value))
     return format(value.normalize(), "f")
@@ -149,6 +138,15 @@ def reference_scorable(reference, score_numeric) -> bool:
     except (TypeError, ValueError):
         return False
     return bool(score_numeric(reference, reference))
+
+
+def is_zero_reference(reference) -> bool:
+    if not isinstance(reference, str) or not NUMERIC_RE.fullmatch(reference):
+        return False
+    try:
+        return Decimal(reference) == 0
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def load_score_numeric():
@@ -255,9 +253,15 @@ def _problem_text(raw) -> str:
 
 
 def _make_task(
-    *, task_id: str, category: str, source: dict, prompt: str, reference: str
+    *,
+    task_id: str,
+    category: str,
+    source: dict,
+    prompt: str,
+    reference: str,
+    rel_tol: float | None = None,
 ) -> dict:
-    return {
+    task = {
         "id": task_id,
         "category": category,
         "source": source["repo"],
@@ -266,8 +270,10 @@ def _make_task(
         "prompt": prompt,
         "reference": reference,
         "check": "numeric",
-        "max_tokens": MAX_TOKENS,
     }
+    if rel_tol is not None:
+        task["rel_tol"] = rel_tol
+    return task
 
 
 def math_prompt(problem: str) -> str:
@@ -285,21 +291,18 @@ def science_prompt(problem: str) -> str:
         "Solve the problem. Show your work, then end with a final line in "
         "exactly this form:\n"
         "ANSWER: <number>\n"
-        f"Give the final numerical value to {SCIENCE_SIG_FIGS} significant "
-        "figures, as a plain decimal number with no units and no scientific "
-        "notation."
+        "Give the final numerical value in the unit asked by the problem, as "
+        "a plain decimal number with no units and no scientific notation."
     )
 
 
-def _candidates_from_parquet(
-    path: Path, source: dict, answer_key: str, sig_figs: int | None
-) -> list[dict]:
+def _candidates_from_parquet(path: Path, source: dict, answer_key: str) -> list[dict]:
     candidates = []
     for row in read_parquet_rows(path):
         problem = _problem_text(row.get("problem", ""))
         if not problem:
             continue
-        reference = canonical_reference(row.get(answer_key), sig_figs)
+        reference = canonical_reference(row.get(answer_key))
         if reference is None:
             continue
         candidates.append(
@@ -315,8 +318,8 @@ def _candidates_from_scibench(paths: dict[str, Path], source: dict) -> list[dict
             problem = _problem_text(row.get("problem_text", ""))
             if not problem:
                 continue
-            reference = canonical_reference(row.get("answer_number"), SCIENCE_SIG_FIGS)
-            if reference is None:
+            reference = canonical_reference(row.get("answer_number"))
+            if reference is None or Decimal(reference) == 0:
                 continue
             candidates.append(
                 {
@@ -333,7 +336,7 @@ def build_math(cache_dir: Path, count: int) -> list[dict]:
     groups = {}
     for name, source in (("amc", AMC), ("aime", AIME)):
         path = fetch(source, next(iter(source["files"])), cache_dir)
-        items = _candidates_from_parquet(path, source, "answer", None)
+        items = _candidates_from_parquet(path, source, "answer")
         groups[name] = dedupe(items)
 
     quotas = proportional_quotas(
@@ -379,6 +382,7 @@ def build_science(cache_dir: Path, count: int) -> list[dict]:
                     source=SCIBENCH,
                     prompt=science_prompt(item["problem"]),
                     reference=item["reference"],
+                    rel_tol=SCIENCE_REL_TOL,
                 )
             )
     return tasks
@@ -411,8 +415,18 @@ def validate_tasks(tasks: list[dict], score_numeric) -> list[str]:
             errors.append(
                 f"{label}: reference {task.get('reference')!r} is not scorable"
             )
-        if not isinstance(task.get("max_tokens"), int) or task["max_tokens"] <= 0:
+        if "max_tokens" in task and (
+            not isinstance(task["max_tokens"], int) or task["max_tokens"] <= 0
+        ):
             errors.append(f"{label}: max_tokens must be a positive integer")
+        if "rel_tol" in task:
+            rel_tol = task["rel_tol"]
+            if not isinstance(rel_tol, (int, float)) or rel_tol <= 0:
+                errors.append(f"{label}: rel_tol must be a positive number")
+            elif is_zero_reference(task["reference"]):
+                errors.append(
+                    f"{label}: relative tolerance is undefined for a zero reference"
+                )
     return errors
 
 
@@ -444,6 +458,7 @@ def source_manifest() -> list[dict]:
                 "repo": source["repo"],
                 "revision": source["revision"],
                 "license": source["license"],
+                "published": source["published"],
                 "files": files,
             }
         )
@@ -456,8 +471,7 @@ def write_manifest(outputs: dict[str, dict], path: Path) -> None:
         "generator": "tools/benchsuite/build/build_numeric.py",
         "reference_policy": {
             "check": "numeric",
-            "science_significant_figures": SCIENCE_SIG_FIGS,
-            "max_tokens": MAX_TOKENS,
+            "science_rel_tol": SCIENCE_REL_TOL,
         },
         "sources": source_manifest(),
         "outputs": outputs,
