@@ -30,7 +30,7 @@ reviewer's power calculation (2026-11-09).
 | # | Experiment | Decision it changes | Node-min | $ at $29.39/h | $ at $17–21/h (if available) |
 | --- | --- | --- | ---: | ---: | ---: |
 | p | 1×H200 Markov re-time (pre-gate) | is the sharded kernel fast enough to ship, and is the serving A/B runnable | ~60 (1×H200) | ~4 (paid 2026-11-09) | ~4 |
-| a | Baseline + A/A numerics churn | is this stack a valid reference; what is the churn floor | 153.1 | 75.0 | 43.4–53.6 |
+| a | Baseline + A/A numerics churn | is this stack a valid reference; what is the churn floor | 132.4 | 64.9 | 37.5–46.3 |
 | b | Sharded-Markov serving A/B | **dropped**: the serving chain is Blackwell-only (§3b); kernel measured separately | 0 | 0 | 0 |
 | c | Agentic replay, c=1 and c=10 (inside A) | the agentic speed input to the scorecard at both concurrencies; is prefix reuse real | 27.0 | 13.2 | 7.7–9.5 |
 | d | AA sweep cells (on A's server), 1k/10k/100k × {1,10} | the 1k/10k/100k speed inputs to the scorecard | 26–29 | 12.7–14.2 | 7.4–10.2 |
@@ -43,20 +43,20 @@ sweep block is MEASURED.
 
 Base SXM schedule (A+B, agentic and the A/A numerics sharing A's boot, the AA sweep
 sharing A's server):
-**206–209 min = 3.44–3.49 node-hours = 13.7–13.9 GPU-hours, $100.9–102.4 at
-$29.39/h** (or $58.4–73.2 if a $17–21/h offer exists). The sweep row is re-derived
+**185–188 min = 3.08–3.14 node-hours = 12.3–12.6 GPU-hours, $90.8–92.3 at
+$29.39/h** (or $52.5–65.9 if a $17–21/h offer exists). The sweep row is re-derived
 from its 6 headline cells' token work (176,000 output + 3.58M input tokens, 26–29 min
 with boot, §2/§3d), the replay row is both closed-loop arms (c=1 and c=10), and the
-suite is one c=10 pass (69.1 min). Session C (the 4×H200 Markov A/B) is removed: the
-serving sharded chain is Blackwell-only, so on H200 both flag arms run the fused sampler
-and the A/B would be a null experiment (§3b). The 1×H200 kernel pre-gate has been paid
-(2026-11-09); it is outside the SXM total.
+suite is one c=10 pass on the committed ~70% subset (48.4 min). Session C (the 4×H200
+Markov A/B) is removed: the serving sharded chain is Blackwell-only, so on H200 both
+flag arms run the fused sampler and the A/B would be a null experiment (§3b). The
+1×H200 kernel pre-gate has been paid (2026-11-09); it is outside the SXM total.
 
 **Funding.** The last recorded Vast credit is **$5.53 (2026-11-09, after the 1×H200
 re-times)**. The launcher refuses to rent unless credit covers its **hard cap**,
 `dph × --max-min` = 29.39 × 420/60 = **$205.7** — not the expected spend. The top-up must
 therefore be at least **$200.2** ($205.7 − $5.53), even though the expected session is
-$100.9–102.4. At $17–21/h the gate is $119.0–147.0 and the top-up $113.5–141.5. There is
+$90.8–92.3. At $17–21/h the gate is $119.0–147.0 and the top-up $113.5–141.5. There is
 no larger "full" session to fund now: removing C is the 165.4-min cut.
 
 The served stack is the pinned DSpark config in `tools/sweep/plan.json`: TP4,
@@ -206,7 +206,8 @@ and does not depend on task repeats.
 its wall time is diagnostic, so a c=1 pass would buy no primary metric. The c=10 pass is
 MODEL from the 2026-11-08 sweep's measured 10K scaling (c=8/c=1 = 325.38/159.60 = 2.04×
 aggregate decode; prefill 1.61× at 100K and 3.82× at 10K): 6.2 min central, 15.4 at 2k,
-35.5 at 5k, **69.1 at 10k**. The plan uses the 10k row, so the suite step is 69.1 min.
+35.5 at 5k, **69.1 at 10k** for the full pass. The plan uses the 10k row and the
+committed ~70% subset, so the suite step is **48.4 min** (69.1 × 0.70).
 
 `run_suite.py` supports `--concurrency 10` (landed on the integration branch); the
 c=10 pass shares the server across independent tasks and the minutes use the AA sweep's
@@ -318,13 +319,13 @@ add the 30-min boot back.
     gate=ci_lower>=0.5`.
     - Raw arrays are committed under the run's `numerics/` and `raw/` directories with
     sha256 in the run manifest (a compressed logprob file is allowed).
-- **Cost:** session A = 30-min boot + one suite pass at c=10 with 10,000 output
-  tokens/task (69.14) + numerics run 1 (greedy 5.63 + logprob 2.57 = 8.20) + 50-task
-  churn subset (13.74) + restart (10) + numerics run 2 (8.20) + churn subset 2 (13.74) +
-  agentic c=1 (16.1) + c=10 (10.9) = **180.0 min, $88.2 at $29.39/h** ($51.0–63.0 at
-  $17–21/h). The suite once is optional context if credit is short; the guard is the
-  100-prompt numerics set + 50-task churn subset. Without the suite, session A is
-  110.9 min, $54.3 at $29.39/h.
+- **Cost:** session A = 30-min boot + one c=10 suite pass on the ~70% subset with
+  10,000 output tokens/task (48.4) + numerics run 1 (greedy 5.63 + logprob 2.57 =
+  8.20) + 50-task churn subset (13.74) + restart (10) + numerics run 2 (8.20) + churn
+  subset 2 (13.74) + agentic c=1 (16.1) + c=10 (10.9) = **159.3 min, $78.0 at
+  $29.39/h** ($45.1–55.8 at $17–21/h). The suite once is optional context if credit is
+  short; the guard is the 100-prompt numerics set + 50-task churn subset. Without the
+  suite, session A is 110.9 min, $54.3 at $29.39/h.
 
 ### (b) Sharded-Markov serving A/B: dropped, kernel measured
 
@@ -459,20 +460,39 @@ compute at the hard deadline with the instance-scoped key.
 | 2 | Serve check, production recipe from `plan.json` (standard rejection), then a startup probe | 7.6 | 3.7 | MEASURED, run 43 launch → ready | `/health` 200; the server process env has every required `SUPERINFER_*` flag = 1 and the superinfer shim on `PYTHONPATH`; `FLAG-PROBE: PASS` | the process exits, no health before the timeout, or any required flag resolves off |
 | 3 | AA sweep, 6 cells (1k/10k/100k × c=1,10) × 1 run (**256 requests**: 32×1k, 16×10k, 16×100k per level; outputs 1,000/1,500/2,000); the driver's own preflight (overlay `ALIGN-NODE PASS`, pandas, gzipped prompt sets, serving block, sampling 0.6/1.0, pinned `--additional-config`); the launcher's plan copy drops the optional extras (real160-p95, gsm8k-c1; `real-al` no longer exists) | 26–29 | 12.7–14.2 | MODEL: 17 min of token work (3.35 prefill + 13.7 decode at 159.6 tok/s c=1 and the measured c-scaling) + 7.6 boot + ~2 cell overhead; the driver's own stop is `budget_min=165`, and it kills the server process group on timeout; its exit code is the gate | exit 0; `SWEEP-RUN: PASS` and at least one `AA-CELL` as secondary evidence; every cell `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; input P50 within `max(50, 10%)` and output exact | any nonzero exit (FAIL/NOT-AA cell, timeout, budget stop, stale dir, self-destruct); or no `SWEEP-RUN: PASS` / `AA-CELL` (secondary); a cell whose requests differ (review gate) |
 | 4 | Restart serve + agentic replay at **c=1 and c=10**, **closed-loop** (`replay_max_tokens`, `ignore_eos`), `--deadline-min 45` per arm, price profile `deepseek-v4.1-flash-1017` (cost NOT-AA; pricing assumes the 1017 release, unverified) | 34.6 | 16.9 | MODEL (7.6 serve + 16.1 c=1 + 10.9 c=10) | exit 0 per arm (3 = FAILED, 1 = ABORTED); `endpoint_error_rate ≤ 0.01`, `client_invalid_rate = 0`; `AA-SHAPED` lines; 0 shape misses / missing usage; turn 1 prompt tokens match the pinned hash; the cache fraction from usage is reported or `NOT-AA` with a reason | any nonzero exit in either arm, endpoint error rate > 1%, or a client-invalid session |
-| 5 | Task suite, **aa profile at c=10 only** (temperature 0.6 / top_p 1 / reasoning max / max_tokens 65,536; price profile 1017, unverified), graded with `--grader-python` (numpy 2.2.6 venv); `--deadline-min` = remaining budget − 10 min | 69.1 at the plan model; bounded by the window | 33.9 at the plan model | MODEL: c=10 69.14 from the measured 10K-c8 aggregate ratio (2.04× decode) and the 100K/10K prefill ratios; see the sensitivity table below for the measured-rate estimates | a `SUITE:` line for every workload at **c=10**; `accuracy_all` and the token ratio reported; no `NOT-RUN`; **no `INVALID` row**; endpoint error rate ≤ 1% | non-zero step (exit 3 above `--max-error-rate`, exit 4 `TRUNCATED-BY-DEADLINE`), a `NOT-RUN`/`INVALID` row, or a missing workload line (the launcher's SUITE-GATE fails) |
+| 5 | Task suite, **aa profile at c=10 only**, on the **committed ~70% seeded stratified subset** (`--task-subset` default; `--full-suite` opts out); temperature 0.6 / top_p 1 / reasoning max / max_tokens 65,536; price profile 1017, unverified; `--grader-python` (numpy 2.2.6 venv); `--deadline-min` = remaining budget − 10 min | 48.4 at the plan model (69.1 × 0.70); bounded by the window | 23.7 at the plan model | MODEL: full c=10 69.14 from the measured 10K-c8 aggregate ratio (2.04× decode) and the 100K/10K prefill ratios, ×0.70 for the subset; see the measured-rate table below | a `SUITE:` line for every workload at **c=10**; `accuracy_all` and the token ratio reported; no `NOT-RUN`; **no `INVALID` row**; endpoint error rate ≤ 1% | non-zero step (exit 3 above `--max-error-rate`, exit 4 `TRUNCATED-BY-DEADLINE`), a `NOT-RUN`/`INVALID` row, or a missing workload line (the launcher's SUITE-GATE fails) |
 | 6 | Stop, pull evidence, destroy | ~5 | 2.4 | ASSUMPTION | evidence sha256 OK; `CLEANUP: DESTROYED`; exit 0 | missing evidence exits nonzero; `CLEANUP: LEAKED` exits 5 |
 | 7 | Local `aa_scorecard.py score` on the pulled evidence (time/cost per Index task) | 0 (local) | 0 | after destroy; a failure costs no GPU time | `SCORECARD: PASS`, `scorecard.md`/`scorecard.json` in evidence | missing tool or nonzero scorecard → session exits nonzero, instance already destroyed |
-| | **Total** | **175–178** | **85.9–87.3** | MODEL | | |
+| | **Total (plan model, ~827 tok/s implied)** | **154.6–157.6** | **75.7–77.2** | MODEL | | |
 
-175–178 min = 2.9 node-hours = **11.7–11.9 GPU-hours**. The default hard cap is
-`--max-min 420` ($205.7), which covers the planned session and the 415-min on-box
-timeout. Setup and preflight failures abort; **measurement steps (sweep, both replay
-arms, suite) record their own exit code and the session continues**, so one failed
-measurement does not discard the others' evidence; the final exit is nonzero if any
-measurement failed. The launcher measures sweep(c=1,10) + replay(c=1,10) + suite(c=10);
-it does not run the §3a numerics guard, the 50-task churn subset or the c=1 suite pass.
-Those follow-ups account for **53.9 min** (numerics guard 16.4, churn subset 27.4, A/A
-restart 10.0, rounding) **not run by the launcher**.
+The 154.6–157.6-min total is the **plan-model** figure: its 48.4-min suite assumes the
+same ~827 tok/s implied by the old 69.1-min full-pass estimate, not one of the measured
+rates. The measured-rate budget, one row per step, with the ~70% subset:
+
+| Step | At 159.6 tok/s | At 315 tok/s | At 606.4 tok/s |
+| --- | ---: | ---: | ---: |
+| 0 offer/create/ssh | 3.0 | 3.0 | 3.0 |
+| 1 setup + venvs + weights | 30.0 | 30.0 | 30.0 |
+| 2 serve check | 7.6 | 7.6 | 7.6 |
+| 3 sweep, 6 headline cells | 26.7 | 19.9 | 16.6 |
+| 4 serve2 + replay c=1 + c=10 | 34.6 | 34.6 | 34.6 |
+| 5 suite, c=10 on the 70% subset | 251.5 | 128.0 | 67.0 |
+| 6 teardown | 5.0 | 5.0 | 5.0 |
+| **Total** | **358.4** | **228.1** | **163.8** |
+| **$ at $29.39/h** | **175.6** | **111.7** | **80.2** |
+| Suite window (420 − earlier − 10) | 308.1 (fits, 56.6 slack) | 314.9 (fits, 186.9 slack) | 318.2 (fits, 251.2 slack) |
+
+The **cap** is `--max-min 420` = **$205.7** at $29.39/h; all three rate totals are under
+it, and the funding gate still needs credit ≥ $205.7, so the top-up is ≥ **$200.2** from
+$5.53. With the subset the c=10 pass fits the default cap at all three measured rates;
+the deadline bites only below about 130 tok/s (window 308 / 251.5 × 159.6). Setup and
+preflight failures abort; **measurement steps (sweep, both replay arms, suite) record
+their own exit code and the session continues**, so one failed measurement does not
+discard the others' evidence; the final exit is nonzero if any measurement failed. The
+launcher measures sweep(c=1,10) + replay(c=1,10) + suite(c=10); it does not run the §3a
+numerics guard, the 50-task churn subset or a full-suite pass. Those follow-ups account
+for **53.9 min** (numerics guard 16.4, churn subset 27.4, A/A restart 10.0, rounding)
+**not run by the launcher**.
 
 **A/A noise: the −2 pt accuracy gate may fail without a real change.** At temperature
 0.6 and one repeat, the paired discordance `d` sets the standard error of Δaccuracy:
@@ -482,9 +502,10 @@ exceed that, which would make a real A/A comparison look WORSE. The plan's first
 session is therefore a **baseline**, not a comparison: its write-up must report the
 observed flip rate (same-config discordance) if a second session exists, or state that
 no A/A floor was measured. A candidate-vs-baseline verdict needs either a second
-same-config session (A/A; adds one full session, ~175–178 min / ~$86–87 at $29.39/h) or
-a gate calibrated to the measured flip rate (no extra session). The scorecard reports
-NOT-COMPARABLE rather than a silent pass when the paired evidence is too thin.
+same-config session (A/A; adds one session: ~155–158 min / ~$76–77 at the plan model,
+or 164/228/358 min / $80/112/176 at 606.4/315/159.6 tok/s) or a gate calibrated to the
+measured flip rate (no extra session). The scorecard reports NOT-COMPARABLE rather than
+a silent pass when the paired evidence is too thin.
 
 **NOT-RUN gate: the §3a token-level numerics guard.** The guard is not built yet, so
 this session's only accuracy evidence is the suite's `accuracy_all` (plus the replay's
@@ -512,8 +533,8 @@ ok/error kind, cell wall clock), both replay arms' `sessions.jsonl`/`summary.jso
 suite's `tasks.jsonl` (correct, status, completion/reasoning/prompt/cached tokens,
 spans) and `run-metadata.json`. The suite is also passed `--model-revision <pinned>`,
 `--plan-hash <sha256 of the executed plan copy>` (the same value the sweep manifest and
-`run-metadata.json` record) and, only when the full c=10 pass cannot fit, a committed
-seeded `--task-subset` file that is identical across sessions.
+`run-metadata.json` record) and, by default, the committed seeded `--task-subset` file
+(`--full-suite` opts out), so every session runs the same task set.
 
 The launcher also records, in evidence:
 
@@ -546,32 +567,21 @@ throughput is flat from c=4 through c=8 and the c=16 cells are noisy.
 
 **Budget protection and what the deadline truncates.** The speed inputs are protected:
 the headline sweep cells (c=1,10) and both replay arms run before the suite, inside the
-budget with margin, and the suite is the only step that can be cut. The c=4/8/16 sweep
-cells are diagnostics; the launcher keeps them only when the remaining budget covers
-them after reserving the replay (~35 min), a **120-min suite minimum** and a 10-min
-teardown. Otherwise it removes them from the executed plan copy and prints
-`SWEEP-PLAN: diagnostic_cells=dropped reason=...`. The suite's window is the hard cap
-minus the earlier steps and the 10-minute teardown margin: at the planned earlier steps
-(3 + 30 + 7.6 + 26–29 + 34.6 min) the window is **~306–309 min**. The suite's c=10
-pass at the 10k-output row is 6.99M output tokens (699 requests × 10,000; at c=10 the
-wall is the 2.04× aggregate) plus 3.44M input tokens. Per step and rate:
+budget with margin, and the suite is the only step that can be cut (the table above has
+one row per step at the three measured rates). The c=4/8/16 sweep cells are diagnostics;
+the launcher keeps them only when the remaining budget covers them after reserving the
+replay (~35 min), a **120-min suite minimum** and a 10-min teardown. Otherwise it
+removes them from the executed plan copy and prints
+`SWEEP-PLAN: diagnostic_cells=dropped reason=...`.
 
-| Output tok/s (source) | Sweep, 6 headline cells | Replay, c=1 + c=10 | Suite window | Suite (single c=10 pass) |
-| ---: | --- | --- | ---: | --- |
-| 606.4 (`b-base-ks1-2026-11-07`, TTFT-excluded) | full, ~16.6 min; diagnostics may fit | full, ~34.6 min | ~318 min | **completes** (95.7 min), ~220 min slack |
-| 315 (`h200-baseline-2026-10-29`, per-user p50) | full, ~19.9 min | full, ~34.6 min | ~315 min | **completes** (182.8 min), ~130 min slack |
-| 159.6 (2026-11-08 sweep, 10K c=1 inclusive) | full, ~26.7 min | full, ~34.6 min | ~308 min | truncated at ~86% of the pass (through repo-qa-10k, part of repo-qa-100k; no closed-book rows); exit 4 `TRUNCATED-BY-DEADLINE` |
-
-The sweep and replay columns scale with the rate only in their decode term; both stay
-inside the budget at all three rates, so the primary speed inputs are never truncated.
-The suite fits the default cap at 606.4 and 315 tok/s; only the pessimistic 159.6 rate
-truncates it. If a session measures near 160, the plan requires a **stratified, fixed,
-seeded and committed task subset** per workload (identical across sessions so paired
-comparison stays valid) sized to the window — not a deadline that cuts whichever tasks
-happen to be last. That subset is a committed suite/dataset artifact (superinfer-45);
-the launcher cannot invent one and stay comparable, so a 159.6-tok/s session without it
-must report the truncated rows as partial evidence. A truncated suite is a measurement
-failure for the session.
+Every session runs the same committed seeded subset
+(`tools/benchsuite/data/task-subset-aa-session.json`, ~70% of each workload, sized to
+fit at 159.6 tok/s); `--full-suite` opts out and makes the session non-pairing with
+subset runs. A missing default subset fails the pack preflight before renting rather
+than silently running the full suite, and the same subset is what keeps paired
+comparison valid when the deadline trims the pass. With it the c=10 pass fits the
+default cap at all three measured rates; the deadline bites only below about 130 tok/s,
+and a truncation is still a measurement failure for the session.
 
 The suite's task counts are the `benchsuite/integration` @ `f0fbde59b` snapshot (499
 tasks). If superinfer-45 or superinfer-95 add or change workloads, their task counts and
@@ -580,7 +590,7 @@ are priced from the 499-task, 10k-output row.
 
 Other sensitivities (MODEL):
 
-- Suite measures 2,000 output tokens/task at c=10: 35.5 min, $17.4 (one pass).
+- Suite measures 2,000 output tokens/task at c=10 on the 70% subset: 24.9 min, $12.2.
 - Boot is 90 min (slow weights): add 60 min to the session; the same if the download is
   slow inside the 30-min boot assumption.
 - The sweep runs to its 165-min driver budget: the box timeout (415 min) ends the
@@ -596,7 +606,7 @@ pulled evidence.
 | cost cap | offer filter: `max_min × dph ≤ --max-usd`, refuse before create |
 | credit | local check `credit ≥ dph × --max-min` before create |
 | pack identity | `--pack` without `overlay.list`, unresolvable rev, or a rev != full HEAD fails before renting |
-| pack preflight | unpack the two tarballs; required files, trace/histories/selection/encoder/tokenizer sha256 against the manifest, encoder import — no rental on failure |
+| pack preflight | unpack the two tarballs; required files, trace/histories/selection/encoder/tokenizer sha256 against the manifest, encoder import, and the default committed task subset (unless `--full-suite` or an explicit `--task-subset`) — no rental on failure |
 | runtime venv | remote `grep '^RUNTIME-VENV PASS'`, exit 1 |
 | overlay | remote `grep '^ALIGN-NODE PASS'`, exit 1 |
 | environment isolation | `FREEZE-DIFF: changed=0` and `GRADER: PASS numpy=2.2.6` greps, exit 1 |

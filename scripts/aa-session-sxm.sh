@@ -64,6 +64,8 @@ SUITE_AA_SPEED=""
 REPLAY_CONCURRENCIES="1,10"
 REPLAY_DEADLINE_MIN=45
 TASK_SUBSET=""
+FULL_SUITE=0
+DEFAULT_TASK_SUBSET="tools/benchsuite/data/task-subset-aa-session.json"
 ALLOW_UNVERIFIED=0
 
 usage() {
@@ -91,9 +93,12 @@ usage: scripts/aa-session-sxm.sh [options]
   --replay-concurrency LIST  replay session concurrencies, comma-separated
                         (default 1,10; the scorecard reports both)
   --replay-deadline-min N whole-run replay deadline (default 45)
-  --task-subset FILE    committed seeded stratified suite subset (JSON per
-                        run_suite's --task-subset); use when the c=10 pass does
-                        not fit the budget, never an ad-hoc cut
+  --task-subset FILE    use this committed seeded stratified suite subset
+                        instead of the default (uploaded to the node)
+  --full-suite          run the full suite; by default every session passes the
+                        committed subset (tools/benchsuite/data/
+                        task-subset-aa-session.json) so task sets pair across
+                        sessions
   --allow-unverified-replay  run the replay with --no-verify when the tokenizer is
                         missing (default: refuse before renting)
   --notify              start the progress notifier even without a webhook (stdout)
@@ -126,6 +131,7 @@ while (($#)); do
     --replay-concurrency) REPLAY_CONCURRENCIES=${2:?}; shift ;;
     --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
     --task-subset) TASK_SUBSET=${2:?}; shift ;;
+    --full-suite) FULL_SUITE=1 ;;
     --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
     --notify) NOTIFY=1 ;;
     --pack) PACK=${2:?}; shift ;;
@@ -137,6 +143,8 @@ done
 [ -z "$PACK" ] || [ -f "$PACK" ] || { echo "no such pack: $PACK" >&2; exit 2; }
 [ -z "$TASK_SUBSET" ] || [ -f "$TASK_SUBSET" ] ||
   { echo "no such task subset: $TASK_SUBSET" >&2; exit 2; }
+[ "$FULL_SUITE" = 0 ] || [ -z "$TASK_SUBSET" ] ||
+  { echo "--full-suite and --task-subset are mutually exclusive" >&2; exit 2; }
 
 case $MAX_MIN in '' | *[!0-9]*) die "--max-min must be a positive integer" ;; esac
 [ "$MAX_MIN" -ge 20 ] || die "--max-min must be at least 20"
@@ -555,7 +563,11 @@ SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCIES=\${AA_REPLAY_CONCURRENCIES:-1,10}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
 RENTED_DPH=\${AA_RENTED_DPH:-}
-TASK_SUBSET=\${AA_TASK_SUBSET:-}
+TASK_SUBSET=\${AA_TASK_SUBSET-tools/benchsuite/data/task-subset-aa-session.json}
+case "\$TASK_SUBSET" in
+  /* | "") ;;
+  *) TASK_SUBSET="\$REPO/\$TASK_SUBSET" ;;
+esac
 DEADLINE_EPOCH=\${AA_DEADLINE_EPOCH:-}
 SUITE_DEADLINE_MARGIN=\${AA_SUITE_DEADLINE_MARGIN:-10}
 TOKENIZER_FILE=\${AA_TOKENIZER_FILE:-/data/tokenizer.json}
@@ -1469,7 +1481,12 @@ PREFLIGHT="$TMP/preflight"
 mkdir -p "$PREFLIGHT"
 tar -xzf "$TMP/pack.tgz" -C "$PREFLIGHT"
 tar -xzf "$TMP/tools.tgz" -C "$PREFLIGHT"
-if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" <<'PY'
+SUBSET_PREFLIGHT=""
+if [ "$FULL_SUITE" = 0 ] && [ -z "$TASK_SUBSET" ]; then
+  SUBSET_PREFLIGHT=$DEFAULT_TASK_SUBSET
+fi
+if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" \
+  "$SUBSET_PREFLIGHT" <<'PY'
 import hashlib
 import importlib.util
 import json
@@ -1479,6 +1496,7 @@ from pathlib import Path
 root = Path(sys.argv[1])
 tokenizer = Path(sys.argv[2])
 skip_tokenizer = sys.argv[3] == "1"
+default_subset = sys.argv[4]
 required = [
     "superinfer/align/overlay.list",
     "superinfer/align/node_check.sh",
@@ -1550,9 +1568,26 @@ spec.loader.exec_module(module)
 if not hasattr(module, "encode_messages"):
     print("PACK-PREFLIGHT: FAIL encoder has no encode_messages")
     sys.exit(1)
+subset_state = "none"
+if default_subset:
+    subset_path = root / default_subset
+    if not subset_path.is_file():
+        print(
+            f"PACK-PREFLIGHT: FAIL default task subset {default_subset} is not "
+            "in the pack; commit it, pass --task-subset, or pass --full-suite"
+        )
+        sys.exit(1)
+    subset = json.loads(subset_path.read_text())
+    if subset.get("schema_version") != 1 or not isinstance(
+        subset.get("workloads"), dict
+    ):
+        print(f"PACK-PREFLIGHT: FAIL {default_subset} is not a task-subset file")
+        sys.exit(1)
+    subset_state = "verified"
 print(
     f"PACK-PREFLIGHT: PASS files={len(required)} sha256={len(checks)}/"
-    f"{len(checks)} encoder=importable tokenizer={tokenizer_state}"
+    f"{len(checks)} encoder=importable tokenizer={tokenizer_state} "
+    f"subset={subset_state}"
 )
 PY
 then
@@ -1771,9 +1806,14 @@ if [ -f "$TOKENIZER" ]; then
   scp "${SCP_OPTS[@]}" -P "$PORT" "$TOKENIZER" root@"$HOST":/data/tokenizer.json
 fi
 REMOTE_TASK_SUBSET=""
-if [ -n "$TASK_SUBSET" ]; then
+if [ "$FULL_SUITE" = 1 ]; then
+  :
+elif [ -n "$TASK_SUBSET" ]; then
   scp "${SCP_OPTS[@]}" -P "$PORT" "$TASK_SUBSET" root@"$HOST":/data/task-subset.json
   REMOTE_TASK_SUBSET=/data/task-subset.json
+else
+  # The committed default ships inside tools.tgz; resolve it under $REPO.
+  REMOTE_TASK_SUBSET=$DEFAULT_TASK_SUBSET
 fi
 scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
   "$ROOT/scripts/serve_config.py" root@"$HOST":/data/
