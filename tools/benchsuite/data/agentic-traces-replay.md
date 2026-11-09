@@ -178,6 +178,8 @@ Per session:
 | `cache_hit_fraction` | `cached_input_tokens / prompt_tokens`, or `None` |
 | `cost_usd` | reported usage priced with the profile; see below |
 | `cost_status`, `cost_assumptions` | `MEASURED`, `UPPER_BOUND` or `PARTIAL`, with the exact assumption labels |
+| `ok`, `endpoint_failure` | AA's session-as-one-request success and endpoint-failure flags |
+| `answered_requests`, `answered_output_tokens`, `answering_time_s`, `answering_speed_tok_s` | failed sessions count only answered requests; `answering_time_s` excludes unanswered turns |
 | `turns_attempted`, `turns_total`, `skipped_turns` | closed-loop stops after a failed turn; open loop attempts every turn |
 
 Time per session is measured, not `tokens / headline speed`: `wall_s` uses the full
