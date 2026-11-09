@@ -20,7 +20,7 @@ calls.
 
 Metrics follow AA v3 where stated. A failed turn contributes zero output tokens; a
 session with any failed turn is failed and has zero output speed, and it stays in the
-denominator. Failures are split into endpoint failures (HTTP 5xx, 429, timeout,
+denominator. Failures are split into endpoint failures (HTTP 5xx, 408, 429, timeout,
 network/broken stream) and client-invalid failures (shape miss, prompt mismatch,
 missing usage/TTFT, cache inconsistency, HTTP 4xx). ``--max-error-rate`` (default 0.0)
 bounds the endpoint rate; exceeding it or having zero valid sessions prints
@@ -71,7 +71,7 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     wait,
 )
-from http.client import IncompleteRead
+from http.client import HTTPException
 from pathlib import Path
 from types import ModuleType
 
@@ -272,11 +272,9 @@ def _error_kind(exc: Exception) -> str:
         return f"http_{exc.code}"
     if isinstance(exc, TimeoutError):
         return "timeout"
-    if isinstance(exc, IncompleteRead):
-        return "incomplete_read"
     if isinstance(exc, ReplayError):
         return "malformed_stream"
-    if isinstance(exc, urllib.error.URLError):
+    if isinstance(exc, (HTTPException, OSError)):
         return "network"
     return "error"
 
@@ -594,7 +592,7 @@ def _turn_valid(row: dict) -> bool:
 
 
 def _endpoint_failure(row: dict) -> bool:
-    """AA endpoint-side failure: server error, 429, timeout or broken stream."""
+    """AA endpoint-side failure: server error, 408/429, timeout or broken stream."""
     if row["aborted"]:
         return False
     kind = row["error_kind"]
@@ -605,7 +603,7 @@ def _endpoint_failure(row: dict) -> bool:
             status = int(kind.split("_", 1)[1])
         except ValueError:
             return True
-        return status == 429 or status >= 500
+        return status in (408, 429) or status >= 500
     return False
 
 

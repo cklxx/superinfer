@@ -6,18 +6,36 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
+import importlib.util
 import json
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 REPLAY = Path(__file__).resolve().parents[2] / "tools/benchsuite/replay_traces.py"
+
+
+def _load_replay():
+    spec = importlib.util.spec_from_file_location(
+        "replay_traces_under_test", str(REPLAY)
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+replay = _load_replay()
 
 HISTORIES = {
     "sess-a": [
@@ -69,6 +87,11 @@ class State:
 STATE = State()
 
 
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address) -> None:
+        pass
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -111,6 +134,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if STATE.mode == "slow":
                 time.sleep(STATE.delay)
+            if STATE.mode == "http_408":
+                self.send_response(408)
+                self.end_headers()
+                self.wfile.write(b"request timeout")
+                return
             if STATE.mode == "http_429":
                 self.send_response(429)
                 self.end_headers()
@@ -134,6 +162,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if STATE.mode == "reset_mid_stream":
+                chunk = {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": "x"},
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET,
+                    socket.SO_LINGER,
+                    struct.pack("ii", 1, 0),
+                )
+                self.connection.close()
+                return
             if STATE.mode == "malformed":
                 self.wfile.write(b"data: {not json\n\n")
                 self.wfile.flush()
@@ -208,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
 def fake_server():
     global STATE
     STATE = State()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = QuietServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -942,6 +989,52 @@ def test_tool_role_history_fails_closed(tool_kit, fake_server):
     summary = json.loads((tool_kit[0] / "out/summary.json").read_text())
     assert summary["client_invalid_sessions"] == 1
     assert summary["valid_sessions"] == 0
+    assert summary["metrics_status"] == "FAILED"
+
+
+def test_connection_and_http_errors_are_endpoint_failures():
+    assert replay._error_kind(ConnectionResetError("reset")) == "network"
+    assert replay._error_kind(OSError("boom")) == "network"
+    assert replay._error_kind(http.client.IncompleteRead(b"x", 1)) == "network"
+    assert replay._error_kind(http.client.BadStatusLine("bad")) == "network"
+    assert replay._error_kind(urllib.error.URLError("down")) == "network"
+    assert (
+        replay._error_kind(urllib.error.HTTPError("u", 408, "timeout", {}, None))
+        == "http_408"
+    )
+    for kind in ("network", "http_408", "timeout"):
+        assert replay._endpoint_failure({"aborted": False, "error_kind": kind})
+    assert not replay._endpoint_failure({"aborted": False, "error_kind": "http_400"})
+    assert not replay._endpoint_failure({"aborted": True, "error_kind": "network"})
+
+
+def test_connection_reset_mid_stream_is_an_endpoint_failure(kit, fake_server):
+    url, state = fake_server
+    state.mode = "reset_mid_stream"
+    result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
+    assert result.returncode == 3, result.stderr
+    rows = read_jsonl(kit[0] / "out/turns.jsonl")
+    assert len(rows) == 4
+    assert all(row["error_kind"] == "network" for row in rows)
+    assert all(row["failure_class"] == "endpoint" for row in rows)
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 1.0
+    assert summary["client_invalid_rate"] == 0.0
+    assert summary["metrics_status"] == "FAILED"
+
+
+def test_http_408_is_an_endpoint_timeout(kit, fake_server):
+    url, state = fake_server
+    state.mode = "http_408"
+    result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
+    assert result.returncode == 3, result.stderr
+    rows = read_jsonl(kit[0] / "out/turns.jsonl")
+    assert all(row["http_status"] == 408 for row in rows)
+    assert all(row["error_kind"] == "http_408" for row in rows)
+    assert all(row["failure_class"] == "endpoint" for row in rows)
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 1.0
+    assert summary["client_invalid_rate"] == 0.0
     assert summary["metrics_status"] == "FAILED"
 
 
