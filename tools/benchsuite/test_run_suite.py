@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CPU tests for the task-suite runner: scoring, aggregation, pricing honesty, missing data."""
+"""CPU tests for the task-suite runner: scoring, aggregation, pricing, missing data.
+
+The runner talks to a scripted local endpoint, so these tests exercise streaming, repeat
+accounting, endpoint errors and the code-edit workspace without a GPU or a model.
+"""
 
 from __future__ import annotations
 
 import importlib.util
 import json
-import sys
+import statistics
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,6 +21,76 @@ RUNNER = Path(__file__).resolve().parents[2] / "tools/benchsuite/run_suite.py"
 _spec = importlib.util.spec_from_file_location("run_suite", RUNNER)
 rs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rs)
+
+
+# ---------------------------------------------------------------- fake endpoint
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", 0))
+        self.server.requests.append(json.loads(self.rfile.read(size)))
+        if not self.server.scripts:
+            self.send_error(500, "no scripted response")
+            return
+        script = self.server.scripts.pop(0)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        time.sleep(script.get("ttft_delay", 0.0))
+        for delta in script["chunks"]:
+            payload = {"choices": [{"delta": delta}]}
+            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+            self.wfile.flush()
+            time.sleep(script.get("chunk_delay", 0.0))
+        if script.get("usage") is not None:
+            payload = {"choices": [], "usage": script["usage"]}
+            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+    def log_message(self, *args):
+        pass
+
+
+class FakeEndpoint:
+    def __init__(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.requests = []
+        self.server.scripts = []
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    @property
+    def requests(self):
+        return self.server.requests
+
+    def push(self, *scripts):
+        self.server.scripts.extend(scripts)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+@pytest.fixture
+def endpoint():
+    fake = FakeEndpoint()
+    yield fake
+    fake.close()
+
+
+def _text_script(text, pieces=1, ttft_delay=0.0, chunk_delay=0.0, usage=None):
+    step = max(1, len(text) // pieces)
+    content = [{"content": text[i : i + step]} for i in range(0, len(text), step)]
+    return {
+        "chunks": [{"role": "assistant"}] + content,
+        "ttft_delay": ttft_delay,
+        "chunk_delay": chunk_delay,
+        "usage": usage
+        if usage is not None
+        else {"prompt_tokens": 10, "completion_tokens": len(content)},
+    }
 
 
 # ---------------------------------------------------------------- scoring
@@ -41,28 +118,186 @@ def test_a_scorer_that_is_not_implemented_fails_loudly():
         rs.SCORERS["does-not-exist"]()
 
 
+# ---------------------------------------------------------------- code-edit
+def test_a_python_fence_is_stripped_from_the_answer():
+    assert rs.strip_code_fence("```python\nx = 1\n```") == "x = 1"
+    assert rs.strip_code_fence("x = 1\n") == "x = 1\n"
+
+
+def test_code_edit_writes_the_task_files_and_runs_the_reference_test(endpoint):
+    endpoint.push(_text_script("```python\ndef add(a, b):\n    return a + b\n```"))
+    task = {
+        "prompt": "implement add",
+        "files": {
+            "test_solution.py": "from solution import add\n\n\n"
+            "def test_add():\n    assert add(2, 3) == 5\n",
+        },
+        "reference": "test_solution.py",
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0]["passed"] is True
+
+
+def test_code_edit_wrong_answer_is_a_failure_not_invalid(endpoint):
+    endpoint.push(_text_script("def add(a, b):\n    return a - b\n"))
+    task = {
+        "prompt": "implement add",
+        "files": {
+            "test_solution.py": "from solution import add\n\n\n"
+            "def test_add():\n    assert add(2, 3) == 5\n",
+        },
+        "reference": "test_solution.py",
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0]["passed"] is False
+
+
+def test_code_edit_the_test_cannot_collect_is_invalid_not_failed(endpoint):
+    endpoint.push(_text_script("x = 1\n"))
+    task = {
+        "prompt": "do nothing",
+        "files": {"test_solution.py": "# this file has no tests\n"},
+        "reference": "test_solution.py",
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "INVALID"
+    assert rows[0]["invalid_reason"] == "check"
+
+
+def test_code_edit_without_its_reference_test_is_invalid(endpoint):
+    endpoint.push(_text_script("x = 1\n"))
+    task = {"prompt": "do nothing", "files": {}, "reference": "missing_test.py"}
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "INVALID"
+    assert rows[0]["invalid_reason"] == "check"
+
+
+# ---------------------------------------------------------------- request shape
+def test_every_task_is_attempted_once_per_repeat_and_rows_carry_the_index(endpoint):
+    tasks = [{"prompt": "1+1?", "reference": "2"}, {"prompt": "2+2?", "reference": "4"}]
+    for answer in ["2", "4"] * 3:
+        endpoint.push(_text_script(answer))
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(workload, tasks, endpoint.url, "m", Path("."), 128, 10, 3)
+    assert len(rows) == 6
+    assert {r["repeat"] for r in rows} == {0, 1, 2}
+    assert sorted((r["task"], r["repeat"]) for r in rows) == sorted(
+        (task, repeat) for task in range(2) for repeat in range(3)
+    )
+    assert all(r["status"] == "VALID" and r["passed"] for r in rows)
+
+
+def test_a_task_max_tokens_overrides_the_workload_default(endpoint):
+    tasks = [
+        {"prompt": "a", "reference": "1", "max_tokens": 64},
+        {"prompt": "b", "reference": "2"},
+    ]
+    for answer in ["1", "2"]:
+        endpoint.push(_text_script(answer))
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rs.run_workload(workload, tasks, endpoint.url, "m", Path("."), 2048, 10, 1)
+    assert [request["max_tokens"] for request in endpoint.requests] == [64, 2048]
+    assert all(request["stream"] is True for request in endpoint.requests)
+
+
+def test_task_messages_replace_the_prompt(endpoint):
+    endpoint.push(_text_script("4"))
+    conversation = [
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "what is 2+2?"},
+    ]
+    task = {"messages": conversation, "reference": "4"}
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert endpoint.requests[0]["messages"] == conversation
+
+
+def test_a_prompt_becomes_a_single_user_message(endpoint):
+    endpoint.push(_text_script("4"))
+    task = {"prompt": "2+2?", "reference": "4"}
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert endpoint.requests[0]["messages"] == [{"role": "user", "content": "2+2?"}]
+
+
+# ---------------------------------------------------------------- streaming
+def test_streaming_captures_ttft_and_the_reported_token_count(endpoint):
+    endpoint.push(
+        {
+            "ttft_delay": 0.05,
+            "chunk_delay": 0.02,
+            "chunks": [{"role": "assistant"}, {"content": "4"}, {"content": "2"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 2},
+        }
+    )
+    completion = rs.chat_completion(
+        endpoint.url, "m", [{"role": "user", "content": "q"}], 128, 10
+    )
+    assert completion.text == "42"
+    assert completion.tokens_in == 7
+    assert completion.tokens_out == 2
+    assert completion.ttft_s is not None and completion.ttft_s >= 0.03
+    assert completion.wall_s > completion.ttft_s
+
+
 # ---------------------------------------------------------------- aggregation
-def _row(workload, passed, wall, tin=100, tout=50, status="VALID"):
-    return {"workload": workload, "status": status, "passed": passed,
-            "wall_s": wall, "tokens_in": tin, "tokens_out": tout}
+def _row(
+    workload,
+    passed,
+    wall,
+    tin=100,
+    tout=50,
+    status="VALID",
+    repeat=0,
+    ttft=None,
+    invalid_reason=None,
+    task=None,
+):
+    row = {
+        "workload": workload,
+        "status": status,
+        "passed": passed,
+        "wall_s": wall,
+        "tokens_in": tin,
+        "tokens_out": tout,
+        "repeat": repeat,
+    }
+    if ttft is not None:
+        row["ttft_s"] = ttft
+    if invalid_reason is not None:
+        row["invalid_reason"] = invalid_reason
+    if task is not None:
+        row["task"] = task
+    return row
 
 
 def test_aggregate_reports_accuracy_time_cost_and_counts_invalid_as_not_passed():
     rows = [
-        _row("math", True, 1.0), _row("math", False, 3.0),
+        _row("math", True, 1.0),
+        _row("math", False, 3.0),
         _row("math", True, 2.0, status="INVALID"),
     ]
     summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
     row = summary["rows"][0]
     assert row["valid"] == 2
-    assert row["accuracy"] == 0.5           # the INVALID task neither passes nor enters the denominator
-    assert row["time_per_task_s"] == 2.0    # median of the two valid walls
+    assert (
+        row["accuracy"] == 0.5
+    )  # the INVALID task neither passes nor enters the denominator
+    assert row["time_per_task_s"] == 2.0  # median of the two valid walls
     expected = ((100 * 3 + 50 * 15) / 1e6) * 2 / 2
     assert row["cost_per_task_usd"] == round(expected, 6)
 
 
 def test_without_a_price_cost_is_none_rather_than_a_plausible_rate():
-    summary = rs.aggregate([_row("math", True, 1.0)], price_in=0.0, price_out=0.0, repeats=1)
+    summary = rs.aggregate(
+        [_row("math", True, 1.0)], price_in=0.0, price_out=0.0, repeats=1
+    )
     assert summary["rows"][0]["cost_per_task_usd"] is None
     assert "UNPRICED" in "\n".join(rs.verdict_lines(summary))
 
@@ -74,9 +309,109 @@ def test_a_workload_with_no_valid_task_prints_not_run_not_zero_accuracy():
 
 
 def test_verdict_line_carries_provenance_and_the_valid_counts():
-    summary = rs.aggregate([_row("math", True, 1.5), _row("math", False, 2.5)], 1.0, 1.0, 3)
+    summary = rs.aggregate(
+        [_row("math", True, 1.5), _row("math", False, 2.5)], 1.0, 1.0, 3
+    )
     line = rs.verdict_lines(summary)[0]
     assert "accuracy=0.5000" in line and "valid=2/2" in line and "MEASURED(" in line
+
+
+def test_report_includes_the_spread_across_repeats():
+    rows = [
+        _row("math", True, 1.0, repeat=0, task=0),
+        _row("math", False, 1.0, repeat=0, task=1),
+        _row("math", True, 2.0, repeat=1, task=0),
+        _row("math", True, 2.0, repeat=1, task=1),
+    ]
+    summary = rs.aggregate(rows, 0, 0, repeats=2)
+    row = summary["rows"][0]
+    assert row["accuracy"] == 0.75
+    assert row["accuracy_spread"] == 0.5
+    assert row["time_per_task_spread_s"] == 1.0
+    assert row["repeats"] == 2
+    line = rs.verdict_lines(summary)[0]
+    assert "acc_spread=0.5000" in line and "time_spread=1.000s" in line
+
+
+def test_derived_time_is_median_output_tokens_over_output_speed():
+    rows = [
+        _row("math", True, 2.0, tout=100, ttft=0.5),  # 100 tokens / 1.5s decode
+        _row("math", True, 4.0, tout=200, ttft=0.5),  # 200 tokens / 3.5s decode
+    ]
+    summary = rs.aggregate(rows, 0, 0, repeats=1)
+    row = summary["rows"][0]
+    speed = statistics.median([100 / 1.5, 200 / 3.5])
+    assert row["derived_time_per_task_s"] == round(150 / speed, 3)
+    assert row["time_per_task_s"] == 3.0
+    line = rs.verdict_lines(summary)[0]
+    assert "MEASURED(wall-clock)" in line and "DERIVED(AA-v3)" in line
+
+
+def test_endpoint_failures_count_toward_the_endpoint_error_rate(endpoint):
+    task = {"prompt": "1+1?", "reference": "2"}
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(
+        workload, [task, task], endpoint.url, "m", Path("."), 128, 10, 1
+    )
+    assert [r["invalid_reason"] for r in rows] == ["endpoint", "endpoint"]
+    summary = rs.aggregate(rows, 0, 0, repeats=1)
+    assert summary["rows"][0]["endpoint_error_rate"] == 1.0
+    assert "error_rate=1.0000" in rs.verdict_lines(summary)[0]
+
+
+def test_check_failures_do_not_count_as_endpoint_errors():
+    rows = [
+        _row("code-edit", False, 1.0, status="INVALID", invalid_reason="check"),
+        _row("code-edit", True, 1.0),
+    ]
+    summary = rs.aggregate(rows, 0, 0, repeats=1)
+    assert summary["rows"][0]["endpoint_error_rate"] == 0.0
+
+
+# ---------------------------------------------------------------- end to end
+def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
+    endpoint, tmp_path, monkeypatch
+):
+    (tmp_path / "math.jsonl").write_text(
+        json.dumps({"prompt": "1+1?", "reference": "2"}) + "\n"
+    )
+    suite = {
+        "repeats": 2,
+        "workloads": [
+            {
+                "name": "math",
+                "dataset": "math.jsonl",
+                "scorer": "numeric-match",
+                "tasks": 1,
+            }
+        ],
+    }
+    (tmp_path / "suite.json").write_text(json.dumps(suite))
+    for _ in range(2):
+        endpoint.push(_text_script("2"))
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        [
+            "run_suite.py",
+            "--suite",
+            str(tmp_path / "suite.json"),
+            "--root",
+            str(tmp_path),
+            "--url",
+            endpoint.url,
+            "--model",
+            "m",
+            "--out",
+            str(tmp_path / "out"),
+        ],
+    )
+    assert rs.main() == 0
+    assert [request["max_tokens"] for request in endpoint.requests] == [32768, 32768]
+    rows = json.loads((tmp_path / "out" / "tasks.json").read_text())
+    assert [row["repeat"] for row in rows] == [0, 1]
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["rows"][0]["repeats"] == 2
 
 
 # ---------------------------------------------------------------- suite definition
@@ -88,6 +423,7 @@ def test_the_shipped_suite_has_four_workloads_each_with_a_scorer_and_a_check():
         assert workload["scorer"] in set(rs.SCORERS) | {"test-pass"}
         assert "check" in workload["fields"]
         assert workload["kind"] in ("single-turn", "multi-step")
+        assert workload["max_tokens"] == 32768
 
 
 def test_a_missing_dataset_yields_no_tasks_so_the_runner_says_not_run(tmp_path):
