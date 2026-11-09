@@ -19,9 +19,13 @@ the mapping next to the numbers.
 | Vision | one 1-megapixel image plus input text | — | **NOT-AA**, see below |
 
 The plan's `aa.workloads` fixes the four ids (`1k`, `10k`, `100k`, `vision`) and their
-lengths; `aa.concurrency` is the separate axis and includes an explicit `c=10` level.
-Cells are the Cartesian product of the runnable workloads and the concurrency list,
-named `aa-<workload>-c<concurrency>`.
+lengths; `aa.concurrency` is the separate axis. `aa.headline_concurrency` is `[1, 10]`:
+the scorecard reports both because AA does not publish its concurrent level. Cells are
+the Cartesian product of the runnable workloads and the concurrency list, named
+`aa-<workload>-c<concurrency>`. The other levels (`4/8/16`) are optional diagnostics:
+they still print and are written to the per-cell JSON, but a diagnostic failure does
+not fail the run. At the measured 2026-11-08 rates those nine diagnostic cells cost
+roughly 27 minutes of bench time (see `docs/reports/sweep-1k-10k-100k.md`).
 
 The fixed output lengths (1,000 / 1,500 / 2,000) are **ours**. The old "at least
 1,000/1,500/2,000 answer tokens" thresholds are not in AA's current methodology. The
@@ -93,6 +97,10 @@ state `scenario=`, `aa_scenario_published=` and `config=`. A cell with
 concurrency is our extension. Even a `true` cell is AA-shaped rather than an AA
 headline, because the prompts are not AA's.
 
+`aa.headline_concurrency=[1,10]` makes the 1k/10k/100k cells at c=1 and c=10 the
+scorecard inputs. The other concurrencies are diagnostics: they are labelled
+`diagnostic=true` and a failure there is reported but does not make the run fail.
+
 ## Metric mapping
 
 The `AA-CELL` line is built per request from the `--save-detailed` arrays (`ttfts`,
@@ -110,17 +118,20 @@ cell. Summary fields (`median_ttft_ms`, `median_tpot_ms`, ...) feed only the sep
 | Answer tokens | not an AA methodology minimum | fixed `custom_output_len`; successful requests must hit it exactly | **ours**; `answer_tokens=unverified` because there is no reasoning/answer split |
 | ITL | inter-token latency | `median_itl_ms`, diagnostic | not an AA headline metric |
 
-The cell also prints `failed=`, `http_429=`, `timeout=` and `error_rate=` derived from
-the `errors[]` strings. A request that fails on the endpoint's side counts as 0 tok/s,
-so a column of fast successes cannot hide endpoint failures. Classification matches
-status-code and exception-type patterns, not a bare `429`: a traceback with a source
-`line 429` is `failed`, not `http_429`. File/connection errors also count as `failed`.
+The cell also prints `failed=`, `http_429=`, `timeout=`, `client_failed=` and
+`error_rate=` derived from the `errors[]` strings. A request that fails on the
+endpoint's side counts as 0 tok/s, so a column of fast successes cannot hide endpoint
+failures. Classification matches status-code and exception-type patterns, not a bare
+`429`: a traceback with a source `line 429` is client-side, not `http_429`. Network
+errors and malformed/empty streams are endpoint failures.
 
-`max_error_rate` (plan, default `0.0`; the shipped plan sets `0.01`) makes a cell
-`SWEEP-FAIL` when `(failed + http_429 + timeout) / requests` exceeds it. An all-failed
-cell therefore cannot print as `AA-CELL` and exit 0. A successful request that misses
-the fixed output length is also `FAIL`. Client-side failures are not separately
-distinguished; the counts make the assumption visible.
+`max_error_rate` (plan, default `0.0`; the shipped plan sets `0.01`) makes a headline
+cell `SWEEP-FAIL` when `(failed + http_429 + timeout) / requests` exceeds it; these are
+endpoint-side failures. An all-failed cell therefore cannot print as `AA-CELL` and
+exit 0. Client-side failures (invalid request/response shape) are excluded from that
+rate and from the speed, and are printed as `client_failed=`; a cell with no
+measurable request is `FAIL`. A successful request that misses the fixed output length
+is also `FAIL`.
 
 ### Deviations a reader must apply
 
@@ -225,6 +236,50 @@ reports `run=K.failure.json` as a failed run. A stale
 `results/<experiment>` directory is refused unless `--reuse-results` is passed, so old
 files can never print as `MEASURED`.
 
+## Machine-readable per-cell output
+
+`aa_scorecard.py` must not parse the human-readable lines. For every cell with a
+readable result the driver writes `--out/cells/<cell>.json` (`schema_version: 1`):
+
+```json
+{
+  "run_id": "...", "config": "...", "model": "...", "model_revision": "...",
+  "plan_hash": "...", "serving_hash": "...", "sampling_profile": "temperature=0.6,top_p=1.0",
+  "workload": "1k", "concurrency": 1, "cell": "aa-1k-c1", "headline": true,
+  "num_prompts": 32, "runs": 1, "wall_clock_s": 48.2, "output_tokens_total": 32000,
+  "speed_p50": 667.1, "speed_mean": 650.0, "aggregate_throughput": 663.9,
+  "endpoint_failures": 0, "client_failures": 0,
+  "requests": [
+    {"request_id": "run0-p0", "output_tokens": 1000, "duration_s": 1.499,
+     "ttft_s": 0.5, "prompt_tokens": 1000, "ok": true, "error_kind": null,
+     "endpoint_failure": false}
+  ]
+}
+```
+
+- Every attempted request is present, failures included, in dispatch order
+  (`asyncio.gather` preserves the request order, and `request_id` is
+  `run<K>-p<index>`; multi-run cells concatenate runs in run order). This is the
+  assumption to record when pairing candidate and baseline requests.
+- `output_tokens` is the provider count including reasoning (null when there was no
+  usage); `duration_s` is the full send-to-final-token duration including TTFT
+  (`latencies[i]` when the result carries it, else `ttft + sum(itls)`).
+- `error_kind` is `null` when ok; endpoint-side values are `timeout`, `http_408`,
+  `http_429`, `http_5xx`, `network`; client-side values are `shape_miss`,
+  `missing_usage`, `http_4xx`, `client_invalid`. `endpoint_failure` is authoritative.
+- `speed_p50`/`speed_mean` follow AA v3: output tokens / full duration including
+  TTFT; endpoint failures are 0 and stay in N; client-side failures are excluded
+  from the speed and counted in `client_failures`.
+- `wall_clock_s` is the bench `duration` (summed over runs), failures included;
+  `aggregate_throughput` is `output_tokens_total / wall_clock_s`.
+- Missing results (no per-request arrays) write no cell file, so the scorecard sees
+  the cell as missing instead of a silent zero.
+
+The output root also gets `sweep-manifest.json` with `run_id`, `config`, `model`,
+`model_revision`, `plan_hash`, `serving_hash`, `sampling_profile`,
+`node_usd_per_hour` (from `SUPERINFER_PRICE_PER_HOUR`, null when unset),
+`headline_concurrency` and the list of written `cells/*.json` files.
+
 ## Exit codes
 
 `main()` returns 0 only when every runnable cell is `AA-CELL` and every extra passes.
@@ -232,10 +287,12 @@ It returns `128 + signum` (143 for SIGTERM, 130 for SIGINT) when it was interrup
 and 1 on any of:
 
 - `SWEEP FAIL` or `SWEEP TIMEOUT`;
-- a runnable cell that is `SWEEP-FAIL` (requests below `num_prompts × runs`, an error
-  rate above `max_error_rate`, a successful request missing the fixed output length, or
-  a failure file);
-- a runnable cell that is `NOT-AA` (no result, no per-request data, input shape miss);
+- a headline cell that is `SWEEP-FAIL` (requests below `num_prompts × runs`, an
+  endpoint error rate above `max_error_rate`, no measurable request, a successful
+  request missing the fixed output length, or a failure file);
+- a headline cell that is `NOT-AA` (no result, no per-request data, input shape miss);
+  a diagnostic (`c=4/8/16`) cell with the same problem is printed but does not fail
+  the run;
 - an extra that exits nonzero, times out, cannot run while required, or does not
   produce its declared output (`expect.files` / `expect.json` / `expect.regex`; a
   non-finite value such as `AL=nan` fails);
