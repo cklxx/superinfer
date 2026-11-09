@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Tests for the synthetic tool-use builder: shape, determinism, shipped-data parity."""
 
 from __future__ import annotations
@@ -8,7 +9,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-BUILDER = Path(__file__).with_name("build_tool_use.py")
+BUILDER = Path(__file__).parent / "build/build_tool_use.py"
 _spec = importlib.util.spec_from_file_location("build_tool_use", BUILDER)
 bt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bt)

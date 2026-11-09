@@ -1,6 +1,6 @@
 {
-  "version": "0.4.0",
-  "why": "An LLM benchmark we can defend: open task definitions, deterministic checks where possible, time and cost per completed task, variance across repeats.",
+  "version": "0.5.0",
+  "why": "Open task definitions and deterministic checks for paired serving regressions, with measured per-task time and cost. Category labels are AA v5 proxies, not the AA benchmark or an equally weighted intelligence index.",
   "price_input_per_mtok": 0.0,
   "price_output_per_mtok": 0.0,
   "price_note": "Set from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number.",
@@ -8,42 +8,57 @@
   "workloads": [
     {
       "name": "code-edit",
+      "category": "coding",
       "kind": "single-turn",
-      "question": "Can it change one function so a hidden test passes?",
+      "question": "Can it implement one function so the expanded hidden tests pass?",
       "dataset": "tools/benchsuite/data/code-edit.jsonl",
-      "fields": {"prompt": "prompt", "files": "files", "reference": "reference", "requires": "requires", "check": "pytest"},
+      "fields": {"prompt": "prompt", "files": "files", "reference": "reference", "requires": "requires", "check": "check"},
       "scorer": "test-pass",
       "max_tokens": 32768,
-      "tasks": 40
+      "tasks": 80
     },
     {
-      "name": "repo-qa",
+      "name": "math",
+      "category": "science",
       "kind": "single-turn",
-      "question": "Can it answer a question whose answer is in the repo?",
-      "dataset": "tools/benchsuite/data/repo-qa.jsonl",
-      "fields": {"prompt": "prompt", "reference": "answers", "check": "any-of"},
-      "scorer": "exact-match",
+      "question": "Does the final number equal the exact competition reference?",
+      "dataset": "tools/benchsuite/data/math.jsonl",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "numeric-match",
+      "max_tokens": 32768,
+      "tasks": 100
+    },
+    {
+      "name": "science",
+      "category": "science",
+      "kind": "single-turn",
+      "question": "Is the final numeric answer within the upstream relative tolerance?",
+      "dataset": "tools/benchsuite/data/science.jsonl",
+      "fields": {"prompt": "prompt", "reference": "reference", "rel_tol": "rel_tol", "check": "check"},
+      "scorer": "numeric-match",
       "max_tokens": 32768,
       "tasks": 100
     },
     {
       "name": "tool-use",
+      "category": "agentic",
       "kind": "multi-step",
       "question": "Does a multi-turn tool workflow end in the required state?",
       "dataset": "tools/benchsuite/data/tool-use.jsonl",
-      "fields": {"prompt": "prompt", "tools": "tools", "environment": "environment", "reference": "expected_state", "max_turns": "max_turns", "check": "state"},
+      "fields": {"prompt": "prompt", "tools": "tools", "environment": "environment", "reference": "expected_state", "max_turns": "max_turns"},
       "scorer": "state-match",
       "max_tokens": 32768,
       "max_turns": 16,
       "tasks": 50
     },
     {
-      "name": "math",
+      "name": "repo-qa",
+      "category": "knowledge",
       "kind": "single-turn",
-      "question": "Does the final number equal the reference?",
-      "dataset": "tools/benchsuite/data/math.jsonl",
-      "fields": {"prompt": "prompt", "reference": "answer", "check": "numeric"},
-      "scorer": "numeric-match",
+      "question": "Can it answer a question whose answer is in the repo?",
+      "dataset": "tools/benchsuite/data/repo-qa.jsonl",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "exact-match",
       "max_tokens": 32768,
       "tasks": 100
     }

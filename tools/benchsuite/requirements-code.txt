@@ -1,3 +1,6 @@
 # Expanded upstream MBPP+ numerical assertions use NumPy, including float tolerance.
 pytest>=8,<10
 numpy==2.2.6
+# The standalone suite runner uses packaging for requires and regex for scoring.
+packaging>=24
+regex
