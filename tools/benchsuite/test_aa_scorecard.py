@@ -114,6 +114,7 @@ def _write_suite(
                         "workload": workload,
                         "c": concurrency,
                         "task": task,
+                        "task_id": f"{workload}-{task}",
                         "repeat": 0,
                         "correct": correct,
                         "status": "VALID" if correct else "INVALID",
@@ -311,6 +312,7 @@ def test_suite_null_correct_counts_wrong_but_is_reported():
             "workload": "math",
             "c": 1,
             "task": 0,
+            "task_id": "math-0",
             "repeat": 0,
             "correct": None,
             "status": "NOT-DISPATCHED",
@@ -325,6 +327,7 @@ def test_suite_null_correct_counts_wrong_but_is_reported():
             "workload": "math",
             "c": 1,
             "task": 1,
+            "task_id": "math-1",
             "repeat": 0,
             "correct": None,
             "status": "TRUNCATED",
@@ -339,6 +342,7 @@ def test_suite_null_correct_counts_wrong_but_is_reported():
             "workload": "math",
             "c": 1,
             "task": 2,
+            "task_id": "math-2",
             "repeat": 0,
             "correct": True,
             "status": "VALID",
@@ -557,6 +561,13 @@ def test_failed_request_without_duration_stays_zero():
     assert stats["missing_failure_durations"] == 2
 
 
+def _update_manifest(run_dir: Path, **fields) -> None:
+    path = run_dir / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest.update(fields)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
 def _rewrite_suite(run_dir: Path, mutate) -> None:
     path = run_dir / "suite" / "tasks.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -593,6 +604,37 @@ def test_cap_hit_pairs_are_excluded_from_r_and_block_verdict(tmp_path, reference
     assert block["verdict"] == "NOT-COMPARABLE(token-ratio)"
     assert "single-turn-dominated" in token["label"]
     assert "NOT-AA-INDEX" in token["label"]
+
+
+def test_pairing_uses_task_id_not_dataset_index(tmp_path, reference):
+    baseline = make_run(tmp_path, "id_base")
+    candidate = make_run(tmp_path, "id_cand", token_scale=1.2)
+
+    def reverse_task_index(row):
+        row["task"] = 3 - row["task"]
+
+    _rewrite_suite(candidate, reverse_task_index)
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    token = result["per_concurrency"]["1"]["gates"]["token_profile"]
+    assert token["r"] == pytest.approx(1.2)
+    assert token["paired_tasks"] == 8
+    assert token["cap_hit_excluded_pairs"] == 0
+
+
+def test_missing_task_id_is_not_comparable(tmp_path, reference):
+    run_dir = make_run(tmp_path, "no_task_id")
+
+    def drop_one_id(row):
+        if row["workload"] == "math" and row["task"] == 0:
+            row.pop("task_id")
+
+    _rewrite_suite(run_dir, drop_one_id)
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    assert any("task_id" in error for error in result["errors"])
+    assert (
+        result["per_concurrency"]["1"]["constraints"]["accuracy"]["status"]
+        == "NOT-COMPARABLE"
+    )
 
 
 def test_aa_calibration_reports_flip_rate_and_margin(tmp_path):
@@ -694,6 +736,31 @@ def test_cli_aa_mode(tmp_path, capsys):
     data = json.loads((out / "aa-calibration.json").read_text())
     assert data["per_concurrency"]["1"]["flip_rate"] == pytest.approx(0.5)
     assert "A/A calibration" in capsys.readouterr().out
+
+
+def test_dataset_and_subset_hashes_gate_when_recorded(tmp_path, reference):
+    baseline = make_run(tmp_path, "hash_base")
+    candidate = make_run(tmp_path, "hash_cand", speed_scale=0.5)
+    _update_manifest(baseline, dataset_hashes={"math": "a"}, task_subset_hash="s1")
+    _update_manifest(candidate, dataset_hashes={"math": "a"}, task_subset_hash="s1")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert result["metadata_gate"]["status"] == "PASS"
+    assert result["task_set_gate"]["status"] == "PASS"
+    _update_manifest(candidate, task_subset_hash="s2")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert result["metadata_gate"]["status"] == "PASS"
+    assert result["task_set_gate"]["status"] == "FAIL"
+    assert "task_subset_hash differs" in result["task_set_gate"]["reason"]
+    assert result["per_concurrency"]["1"]["verdict"] == "NOT-COMPARABLE(task-set)"
+    _update_manifest(candidate, dataset_hashes={"math": "b"}, task_subset_hash="s1")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert "dataset_hashes differs" in result["task_set_gate"]["reason"]
+    manifest_path = candidate / "manifest.json"
+    candidate_manifest = json.loads(manifest_path.read_text())
+    candidate_manifest.pop("task_subset_hash")
+    manifest_path.write_text(json.dumps(candidate_manifest), encoding="utf-8")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert "task_subset_hash missing" in result["task_set_gate"]["reason"]
 
 
 def test_cli_compare_reads_aa_calibration(tmp_path):
