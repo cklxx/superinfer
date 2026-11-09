@@ -229,11 +229,7 @@ export DEBIAN_FRONTEND=noninteractive
 mkdir -p "$TMPDIR" /data/evidence
 cd /data/repo
 
-# The backstop must work even when the run dies before runtime_venv.sh; get uv early.
-if [ ! -x /data/venv.dl/uv/uv ]; then
-  curl -LsSf https://astral.sh/uv/install.sh |
-    env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || true
-fi
+
 
 # On-box backstop: Vast pre-installs an instance-scoped key in the container. The
 # official FAQ "How do I stop an instance from within itself?"
@@ -268,8 +264,7 @@ stop_onbox() {
 }
 
 collect() {
-  local rc
-  rc=$?
+  local rc=$?
   trap - EXIT TERM INT
   set +e
   mkdir -p /data/evidence
@@ -297,14 +292,21 @@ collect() {
 }
 trap 'exit 143' TERM INT
 trap collect EXIT
+# The plain CUDA image has no python3 or curl; install them before anything uses them.
+apt-get update -qq
+apt-get install -y -qq python3 python3.12-dev gcc libc6-dev curl ca-certificates
+
+# The backstop must work even when the run dies before runtime_venv.sh; get uv early.
+if [ ! -x /data/venv.dl/uv/uv ]; then
+  curl -LsSf https://astral.sh/uv/install.sh |
+    env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || true
+fi
 
 echo "REMOTE: run=$RUN_ID git=$GIT_SHA start $(date -u +%FT%TZ)"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
 python3 --version
 
 # The pinned runtime venv (wheel + hashes), then overlay this branch's vllm files.
-apt-get update -qq
-apt-get install -y -qq gcc libc6-dev python3.12-dev curl ca-certificates
 superinfer/align/runtime_venv.sh /data/venv
 VENV_PY=/data/venv/bin/python
 export VENV_PY
@@ -497,6 +499,7 @@ else
   bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
 fi
 printf '+ scp pack and remote script\n'
+ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'mkdir -p /data'
 scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" root@"$HOST":/data/pack.tgz
 scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" root@"$HOST":/data/run-remote.sh
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
