@@ -39,7 +39,9 @@ def _write_cell(
     speed_scale: float = 1.0,
     failures: int = 0,
     vary: bool = False,
-) -> None:
+    null_failure_duration: bool = False,
+    subdir: str = "",
+) -> Path:
     requests = []
     total_duration = 0.0
     for index in range(N_REQUESTS):
@@ -49,9 +51,9 @@ def _write_cell(
         ok = index >= failures
         requests.append(
             {
-                "request_id": index,
+                "request_id": f"run{index}-p{index}",
                 "output_tokens": OUTPUT_TOKENS if ok else None,
-                "duration_s": duration,
+                "duration_s": (None if not ok and null_failure_duration else duration),
                 "ok": ok,
                 "error_kind": None if ok else "http_500",
                 "endpoint_failure": not ok,
@@ -63,8 +65,11 @@ def _write_cell(
         "requests": requests,
         "wall_clock_s": total_duration,
     }
-    path = run_dir / "sweep" / f"{workload}-c{concurrency}.json"
+    directory = run_dir / "sweep" / subdir
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{workload}-c{concurrency}.json"
     path.write_text(json.dumps(cell), encoding="utf-8")
+    return path
 
 
 def _write_replay(run_dir: Path, concurrency: int, speed_scale: float = 1.0) -> None:
@@ -474,3 +479,90 @@ def test_reference_cost_fallback_uses_published_cost(reference):
     assert basis == "published_cost_times_r"
     assert "per-eval input/cached tokens not published" in label
     assert cost == pytest.approx(0.60212)
+
+
+def make_manifest_run(tmp_path: Path, name: str) -> Path:
+    """Build the sweep driver's cells/ + sweep-manifest.json layout."""
+    run_dir = make_run(tmp_path, name)
+    for path in (run_dir / "sweep").glob("*.json"):
+        path.unlink()
+    cell_paths = []
+    for concurrency in (1, 10):
+        for workload in ("1k", "10k", "100k"):
+            path = _write_cell(run_dir, workload, concurrency, subdir="cells")
+            cell_paths.append(f"cells/{path.name}")
+    diagnostic = _write_cell(run_dir, "1k", 4, subdir="cells")
+    cell_paths.append(f"cells/{diagnostic.name}")
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    manifest.pop("node_usd_per_hour", None)
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    sweep_manifest = {
+        "schema_version": 1,
+        "run_id": name,
+        "model": manifest["model"],
+        "model_revision": manifest["model_revision"],
+        "sampling_profile": manifest["sampling_profile"],
+        "node_usd_per_hour": 2.0,
+        "headline_concurrency": 10,
+        "cells": cell_paths,
+    }
+    (run_dir / "sweep" / "sweep-manifest.json").write_text(
+        json.dumps(sweep_manifest), encoding="utf-8"
+    )
+    return run_dir
+
+
+def test_sweep_manifest_layout_and_node_price_fallback(tmp_path, reference):
+    run_dir = make_manifest_run(tmp_path, "manifest_layout")
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    assert set(result["per_concurrency"]) == {"1", "10"}
+    block = result["per_concurrency"]["1"]
+    assert block["primary"]["time_per_index_task_s"]["status"] == "MEASURED"
+    self_metric = block["primary"]["cost_per_index_task_usd"]["self_hosted"]
+    assert self_metric["status"] == "MEASURED"
+    assert self_metric["node_usd_per_hour"] == 2.0
+    assert block["status"] == "MEASURED"
+
+
+def test_sweep_manifest_missing_listed_cell_not_comparable(tmp_path, reference):
+    run_dir = make_manifest_run(tmp_path, "manifest_missing_cell")
+    (run_dir / "sweep" / "cells" / "1k-c1.json").unlink()
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    assert any("missing sweep cell" in error for error in result["errors"])
+    block = result["per_concurrency"]["1"]
+    assert block["primary"]["time_per_index_task_s"]["status"] == "NOT-COMPARABLE"
+    assert block["status"] == "NOT-COMPARABLE"
+
+
+def test_failed_request_without_duration_stays_zero():
+    cell = {
+        "workload": "1k",
+        "concurrency": 1,
+        "wall_clock_s": 40.0,
+        "requests": [
+            {
+                "request_id": f"p{index}",
+                "output_tokens": None if index >= 2 else 1000,
+                "duration_s": None if index >= 2 else 10.0,
+                "ok": index < 2,
+                "error_kind": None if index < 2 else "http_5xx",
+                "endpoint_failure": index >= 2,
+            }
+            for index in range(4)
+        ],
+    }
+    stats = scorecard.compute_sweep_cell(cell)
+    assert stats["median_speed_tok_s"] == pytest.approx(50.0)
+    assert stats["endpoint_failures"] == 2
+    assert stats["missing_failure_durations"] == 2
+
+
+def test_sweep_error_kind_vocabulary():
+    assert scorecard.classify_error_kind("timeout") == "endpoint"
+    assert scorecard.classify_error_kind("network") == "endpoint"
+    assert scorecard.classify_error_kind("http_408") == "endpoint"
+    assert scorecard.classify_error_kind("http_429") == "endpoint"
+    assert scorecard.classify_error_kind("http_5xx") == "endpoint"
+    assert scorecard.classify_error_kind("http_4xx") == "client"
+    assert scorecard.classify_error_kind("shape_miss") == "client"
+    assert scorecard.classify_error_kind("missing_usage") == "client"

@@ -167,10 +167,15 @@ def classify_error_kind(kind: str | None) -> str:
     if kind in ENDPOINT_KINDS:
         return "endpoint"
     if kind.startswith("http_"):
-        try:
-            status = int(kind.split("_", 1)[1])
-        except ValueError:
+        suffix = kind.split("_", 1)[1]
+        if suffix == "5xx":
             return "endpoint"
+        if suffix == "4xx":
+            return "client"
+        try:
+            status = int(suffix)
+        except ValueError:
+            return "client"
         return "endpoint" if status in (408, 429) or status >= 500 else "client"
     return "client"
 
@@ -215,6 +220,28 @@ def load_manifest(run_dir: Path, override: Path | None = None) -> dict:
     return data
 
 
+def load_run_metadata(run_dir: Path, override: Path | None = None) -> dict:
+    """Load run metadata, filling gaps from the sweep and suite manifests."""
+    metadata = load_manifest(run_dir, override)
+    sidecars = (
+        run_dir / "sweep" / "sweep-manifest.json",
+        run_dir / "suite" / "manifest.json",
+    )
+    for path in sidecars:
+        if not path.exists():
+            continue
+        try:
+            extra = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise MissingInput(f"{path}: malformed JSON: {exc}") from exc
+        if not isinstance(extra, dict):
+            raise MissingInput(f"{path}: manifest must be an object")
+        for key, value in extra.items():
+            if metadata.get(key) is None:
+                metadata[key] = value
+    return metadata
+
+
 def _request_endpoint_failure(request: dict) -> bool:
     explicit = request.get("endpoint_failure")
     if isinstance(explicit, bool):
@@ -242,6 +269,7 @@ def compute_sweep_cell(cell: dict) -> dict:
     client_invalid = 0
     total_output = 0
     total_duration = 0.0
+    missing_failure_durations = 0
     ttfts: list[float] = []
     itls: list[float] = []
     for request in requests:
@@ -249,7 +277,12 @@ def compute_sweep_cell(cell: dict) -> dict:
         out = request.get("output_tokens")
         duration = request.get("duration_s")
         if not isinstance(duration, (int, float)) or duration < 0:
-            raise MissingInput(f"{workload}@{concurrency}: request has no duration_s")
+            if ok:
+                raise MissingInput(
+                    f"{workload}@{concurrency}: ok request has no duration_s"
+                )
+            missing_failure_durations += 1
+            duration = 0.0
         durations.append(float(duration))
         total_duration += float(duration)
         output = int(out) if isinstance(out, (int, float)) else 0
@@ -293,6 +326,7 @@ def compute_sweep_cell(cell: dict) -> dict:
         "aggregate_speed_tok_s": (total_output / wall_value if wall_value else None),
         "endpoint_failures": endpoint_failures,
         "client_invalid": client_invalid,
+        "missing_failure_durations": missing_failure_durations,
         "ttft_ms_p50": percentile(ttfts, 50),
         "ttft_ms_p90": percentile(ttfts, 90),
         "itl_ms_p50": percentile(itls, 50),
@@ -300,21 +334,67 @@ def compute_sweep_cell(cell: dict) -> dict:
     }
 
 
+def _sweep_cell_paths(sweep_dir: Path, errors: list[str]) -> list[Path] | None:
+    """Resolve a sweep manifest's cell paths, or None for a directory scan."""
+    manifest_path = sweep_dir / "sweep-manifest.json"
+    if not manifest_path.exists():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        errors.append(f"{manifest_path.name}: malformed JSON: {exc}")
+        return []
+    if not isinstance(manifest, dict):
+        errors.append(f"{manifest_path.name}: manifest must be an object")
+        return []
+    entries = manifest.get("cells")
+    if not isinstance(entries, list):
+        errors.append(f"{manifest_path.name}: cells must be a list")
+        return []
+    paths: list[Path] = []
+    for entry in entries:
+        if not isinstance(entry, str):
+            errors.append(f"{manifest_path.name}: cell entry must be a path")
+            continue
+        path = manifest_path.parent / entry
+        if not path.exists():
+            errors.append(f"missing sweep cell {entry}")
+            continue
+        paths.append(path)
+    return paths
+
+
 def load_sweep(sweep_dir: Path) -> tuple[dict[int, dict[str, dict]], list[str]]:
     errors: list[str] = []
     cells: dict[tuple[int, str], dict] = {}
     if not sweep_dir.exists():
         return {}, [f"missing sweep directory {sweep_dir}"]
-    for path in sorted(sweep_dir.rglob("*.json")):
+    listed = _sweep_cell_paths(sweep_dir, errors)
+    paths = sorted(sweep_dir.rglob("*.json")) if listed is None else listed
+    for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             errors.append(f"{path.name}: malformed JSON: {exc}")
             continue
-        entries = data.get("cells") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            errors.append(f"{path.name}: cell must be an object")
+            continue
+        entries = data.get("cells")
+        if isinstance(entries, list) and all(
+            isinstance(entry, str) for entry in entries
+        ):
+            errors.append(f"{path.name}: unexpected nested sweep manifest")
+            continue
         if entries is None:
-            entries = [data] if isinstance(data, dict) and "requests" in data else []
+            entries = [data] if "requests" in data else []
+        if not isinstance(entries, list):
+            errors.append(f"{path.name}: cells must be a list")
+            continue
         for cell in entries:
+            if not isinstance(cell, dict):
+                errors.append(f"{path.name}: cell must be an object")
+                continue
             try:
                 stats = compute_sweep_cell(cell)
             except MissingInput as exc:
@@ -858,7 +938,7 @@ def score_run(
         "label": LABEL_RATIO,
         "basis": "no baseline",
     }
-    manifest = load_manifest(run_dir, manifest_override)
+    manifest = load_run_metadata(run_dir, manifest_override)
     sweep_dir = sweep_override or run_dir / "sweep"
     replay_dir = replay_override or run_dir / "replay"
     suite_path = _manifest_path(run_dir, manifest, suite_override)
@@ -1200,8 +1280,8 @@ def compare_runs(
     suite_baseline: Path | None = None,
     manifest_baseline: Path | None = None,
 ) -> dict:
-    cand_manifest = load_manifest(candidate_dir, manifest_candidate)
-    base_manifest = load_manifest(baseline_dir, manifest_baseline)
+    cand_manifest = load_run_metadata(candidate_dir, manifest_candidate)
+    base_manifest = load_run_metadata(baseline_dir, manifest_baseline)
     cand_suite_rows, cand_suite_errors = load_suite(
         _manifest_path(candidate_dir, cand_manifest, suite_candidate),
         cand_manifest,
