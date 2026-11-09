@@ -76,6 +76,11 @@ rather than reporting the valid-only accuracy by itself. Missing datasets are
 `NOT-RUN`, never a fabricated zero score. Missing usage leaves derived timing and
 token-based cost unavailable rather than guessing token counts.
 
+Scoring takes the last number on the last `ANSWER:` line, then a `\boxed{...}`
+value, then the last number in the reply. A hedged line such as
+`ANSWER: 902 (or 903)` therefore scores as 903; the final value should stand
+alone.
+
 Derived time is AA-v3 only when `--aa-output-speed TOK_S` supplies an output
 speed measured on the sweep's c=1 cells; without it the line reports a
 ratio-of-sums task-level speed and is labelled `NOT-AA`. TTFT is the first
