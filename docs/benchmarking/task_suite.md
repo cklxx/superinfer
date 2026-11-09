@@ -1,136 +1,225 @@
-# Task Suite: Accuracy, Time, and Cost
+# Task Suite: Accuracy, Time, and Token Cost
 
-`tools/benchsuite/run_suite.py` evaluates open task datasets against a
-chat-completions endpoint. It reports per-workload accuracy, request wall time,
-TTFT, token usage, repeat spread, and cost when actual prices are supplied.
-This is a paired serving-regression suite, **not Artificial Analysis's benchmark
-or an AA Intelligence Index score**.
+`tools/benchsuite/run_suite.py` evaluates open tasks against an OpenAI-compatible
+chat-completions endpoint. It reports one result per **workload × concurrency**
+cell, with accuracy, full-request output speed, measured task latency,
+throughput, error counts, and usage-based cost. This paired serving-regression
+suite is **not Artificial Analysis's benchmark or Intelligence Index score**.
 
 ## Run the committed suite
 
-From the repository root, with a Python 3.12 environment:
+From the repository root, using a Python 3.12 environment:
 
 ```bash
 uv pip install --python .venv/bin/python -r tools/benchsuite/requirements-code.txt
 .venv/bin/python -I tools/benchsuite/run_suite.py \
     --suite tools/benchsuite/suite.json --root . \
     --url http://127.0.0.1:8000 --model MODEL --out /tmp/task-suite \
-    --concurrency 1
+    --profile aa --concurrency 1,10 \
+    --price-profile deepseek-v4.1-flash-1017
 ```
 
-The endpoint must already be running. Model requests are the only network work
-required to score the committed datasets. Coding answers execute on the client:
-run untrusted output in an isolated container; the Python I/O guards are not an
-OS sandbox. The coding checks require pytest and NumPy **on that client**.
+The endpoint must already be running. No GPU is required on the client. Coding
+answers execute there: install pytest and NumPy **on the client** and run
+untrusted output in an isolated container. Python I/O guards are not an OS
+sandbox. The sample selects model pricing explicitly; omit `--price-profile`
+for `UNPRICED` results. Do not assume a price profile identifies the weights
+actually served by an endpoint.
 
-The suite-level default remains `repeats: 3` for workloads without an override.
-All eight accuracy workloads explicitly use **`repeats: 1` at temperature 0**:
-repeated greedy answers measure nondeterminism rather than adding independent
-accuracy evidence.
-The separate fixed-shape AA timing cells use **three repeats** to measure timing
-variation; they are not the accuracy suite. Workload generation caps are 32,768
-tokens; code tasks explicitly override this to 2,048. No GPU is required on the
-client. Set `price_node_per_hour` from the node invoice to report compute cost;
-zero means `UNPRICED`, not zero cost. Cost per task is the workload's elapsed
-wall time times `$/h` divided by attempted tasks, so it stays correct under
-concurrency; it is labelled `NOT-AA(compute cost)`. Token prices are optional and
-only add a separately labelled `$/Mtok` line.
+All eight workloads use one accuracy repeat; the suite-level fallback remains
+`repeats: 3` for workloads without an override. Additional temperature-zero
+repeats probe nondeterminism rather than independent accuracy evidence.
+Fixed-shape timing cells in the separate sweep use three repeats.
 
-| Workload | Tasks | AA v5 category proxy | Check |
+| Workload | Tasks | Category proxy | Check |
 | --- | ---: | --- | --- |
 | `code-edit` | 69 | coding | Contract-audited expanded MBPP+ pytest checks |
-| `math` | 100 | science | Exact numeric competition answers |
-| `science` | 100 | science | SciBench numerical answers, `rel_tol=0.05` |
-| `tool-use` | 50 | agentic | Multi-step tool workflow reaches expected state |
-| `repo-qa-1k` | 30 | knowledge | Repository context, about 1K tokens |
-| `repo-qa-10k` | 30 | knowledge | Repository context, about 10K tokens |
-| `repo-qa-100k` | 30 | knowledge | Repository context, about 100K tokens |
+| `math` | 100 | science | Exact competition answers |
+| `science` | 100 | science | SciBench numeric answers, `rel_tol=0.05` |
+| `tool-use` | 50 | agentic | Multi-step workflow reaches expected state |
+| `repo-qa-1k` | 30 | knowledge | About 1K tokens of repository context |
+| `repo-qa-10k` | 30 | knowledge | About 10K tokens of repository context |
+| `repo-qa-100k` | 30 | knowledge | About 100K tokens of repository context |
 | `repo-qa-closed` | 90 | knowledge | Same questions without supplied context |
 
-Repo-QA files are committed as deterministic `.jsonl.gz`; the runner loads them
-directly. They use exact-match with accepted reference alternatives. Return a
-single value on the last `ANSWER:` line. Compare with-context accuracy against
-the paired closed-book questions per bucket and question kind: public vLLM facts
-may have been memorized, so raw retrieval accuracy alone is not a context-use
-claim. The 1K bucket includes only one default-value question; use the larger
-buckets for per-kind comparisons. See the
-[repo-QA specification](../../tools/benchsuite/DATASETS.md#long-context-repo-qa-set).
+Repo-QA's deterministic `.jsonl.gz` files load directly. Compare with-context
+accuracy against paired closed-book questions per bucket and question kind;
+public repository facts may have been memorized. The 1K bucket has only one
+default-value question, so use larger buckets for per-kind comparisons. See the
+[dataset specification](../../tools/benchsuite/DATASETS.md#long-context-repo-qa-set).
+Category labels proxy AA v5 categories; no equal-weight headline or index score
+is computed. Recorded SWE-smith speed traces remain a separate workload.
 
-Category labels group proxies only; there is no equal-category weighting or
-aggregate intelligence score. The `code-edit` name denotes function generation,
-not a repository patch. Tool-use runs sequential turns against a deterministic
-local environment, not commands in a real repository. Recorded SWE-smith speed
-traces are evaluated separately from these accuracy tasks.
+## Evaluation profiles and overrides
 
-## Concurrency and results
+Without a profile flag, the committed suite selects `default`, preserving the
+previous temperature-zero behavior. Effort `default` **omits** the request field;
+it does not send a literal `"default"` to the server.
 
-`--concurrency N` controls simultaneous task attempts within a workload; the
-default is **1**, and values below 1 are rejected. For example,
-`--concurrency 8` permits eight independent attempts in flight. A multi-step
-tool task's own turns remain sequential. Each request retains its own measured
-wall time and TTFT; concurrency does not divide or synthesize those timings.
+| Profile | Temperature | Top-p | Reasoning effort | Completion cap |
+| --- | ---: | --- | --- | ---: |
+| `default` | 0 | omitted unless configured | server default, field omitted | 32,768 |
+| `max` | 0 | omitted unless configured | `max` | 32,768 |
+| `aa` | 0.6 | 1 | `max` | 65,536 |
 
-Results are appended to `tasks.jsonl` as each attempt finishes, so an
-interrupted run keeps what it already measured; the in-memory rows and
-`summary.json` are ordered by repeat and task. `SUITE-LOAD` and `summary.json`
-record concurrency. Always compare baseline and candidate with the **same
-concurrency**: request latency and time per task at concurrency 8 are not
-directly comparable to concurrency 1.
+An explicit `--profile` is a CLI-level settings bundle. Individual
+`--temperature`, `--top-p`, `--reasoning-effort default|high|max`, and
+`--max-tokens` flags override that bundle. Otherwise, workload values override
+suite settings/profile defaults, which override legacy defaults. A genuine
+per-task `max_tokens` constraint is still supported. **Coding rows no longer
+carry the old 2,048 cap**: they inherit the resolved workload/profile budget,
+including reasoning tokens. Selecting `--profile aa` raises the stock
+workloads' inherited 32,768 budget to 65,536.
 
-The SUITE line leads with `accuracy_all` (passed / attempted): endpoint failures
-and timeouts count against the endpoint, as AA does. `accuracy_valid` excludes
-`INVALID` attempts and is reported next to it, not instead of it. A timed-out
-task enters the time sample at the timeout value and is counted as `censored=N`.
-For coding, missing functions and syntactically invalid Python are test failures,
-not collection errors excluded from accuracy. A check that genuinely cannot run
-(for example, a missing client dependency) is `INVALID`; inspect invalid counts
-rather than reporting the valid-only accuracy by itself. Missing datasets are
-`NOT-RUN`, never a fabricated zero score. Missing usage leaves derived timing and
-token-based cost unavailable rather than guessing token counts.
+Every result row and cell summary records `evaluation`, including resolved
+values, profile, provenance, and per-field verification. The overall
+`aa_verified` remains **false**. The following distinctions were verified on
+2026-11-09:
 
-Scoring takes the last number on the last `ANSWER:` line, then a `\boxed{...}`
-value, then the last number in the reply. A hedged line such as
-`ANSWER: 902 (or 903)` therefore scores as 903; the final value should stand
-alone.
+- [Intelligence methodology](https://artificialanalysis.ai/methodology/intelligence-benchmarking):
+  AA uses temperature 0 for non-reasoning and 0.6 for reasoning models unless the
+  model lab recommends another value. Our 0.6 is **AA's default rule; the 1017
+  model-specific value is unverified**.
+- [Performance methodology](https://artificialanalysis.ai/methodology/performance-benchmarking):
+  top-p 1 is the single-request rule. The ordinary performance completion cap is
+  65,536, subject to endpoint limits; this is **not** a published model-specific
+  reasoning evaluation maximum. The evaluation rule instead uses the model
+  creator's maximum, which is not verified here.
+- [AgentPerf methodology](https://artificialanalysis.ai/methodology/agentperf):
+  AA labels DeepSeek V4.1 Flash with highest effort `(max)`. That label is
+  verified, but the exact model/server mapping is not. AgentPerf's after-first-
+  token speed is a different metric from the full-request speed reported here.
 
-Derived time is AA-v3 only when `--aa-output-speed TOK_S` supplies an output
-speed measured on the sweep's c=1 cells; without it the line reports a
-ratio-of-sums task-level speed and is labelled `NOT-AA`. TTFT is the first
-output token of any kind, including `delta.reasoning`, which is AA's definition.
+Our concurrency choices, observation window, retries, task mix/weights, and
+whether pinned weights match the 1017 release are not verified reproductions of
+AA. No automatic retries hide failed attempts in this runner.
 
-## Progress notifications
+### Short-answer diagnostic
+
+Optional workload `min_answer_tokens` defaults to zero. A completion below it
+gets `short_answer: true`; cell summaries count the flag **without changing
+scoring**. This is our diagnostic, not a requirement in AA's current methodology.
+Answer tokens equal `completion_tokens - completion_tokens_details.reasoning_tokens`
+when reasoning detail is reported. Otherwise the runner uses completion tokens
+and records `answer_tokens_verified: false` / `answer_tokens_verification: unverified`;
+it never guesses tokens from characters or chunks. Missing total completion
+usage leaves the diagnostic unavailable. Tool tasks assess the final answer,
+not the accumulated output of earlier tool calls.
+
+## Concurrency, failures, and metric definitions
+
+`--concurrency 1,10` is the default matrix; a scalar such as `--concurrency 1`
+still works. Levels must be distinct positive integers. Each cell runs
+separately so its wall time and token totals are not pooled with other levels.
+A tool task's turns remain sequential with a fresh simulated environment.
+Compare baseline/candidate at the **same concurrency**.
+
+Each primary `SUITE` line and `summary.json` cell includes:
+
+- `accuracy_all`: valid passes divided by **all attempted tasks**, including
+  endpoint and check failures. `accuracy_valid` is secondary.
+- `time_per_task`/p50 and mean: elapsed first-request-to-final-response time,
+  including intervening local tool execution, but excluding queueing and
+  post-answer grading. Non-timeout HTTP failures retain observed duration;
+  timed-out requests contribute the configured censored timeout value and
+  increment `censored`.
+- Output-speed p50/mean: provider completion tokens **including reasoning**
+  divided by full HTTP request duration **including TTFT**. Tool sessions sum
+  request durations, excluding local tool time. Every endpoint failure,
+  429, or timeout contributes speed **zero**, even if earlier turns emitted
+  tokens. Incorrect but normally completed answers retain their measured speed.
+  Client/check failures are excluded with `speed_excluded` counts. Missing
+  required usage makes speed unavailable, not an invisibly smaller sample.
+- `throughput_tok_s`: tokens from normally completed responses divided by the
+  entire cell wall, including grading/journaling overhead. It is not per-request
+  speed and does not count failed response tokens or only correct answers.
+- `error_rate`: endpoint-failed sessions divided by attempted sessions, with
+  HTTP 429 separately counted as `http_429`. Invalid-request HTTP 4xx responses
+  other than 408/429 are client failures, not endpoint speed/error samples.
+- Usage/completeness, short-answer, and truncation counts. A genuine attempted
+  all-failure cell reports accuracy zero and error counts, not `NOT-RUN`.
+
+TTFT is the first output token of any kind, including reasoning.
+`decode_tok_s` is separately labelled, after-TTFT diagnostic speed, not the
+full-request output-speed metric. `--aa-output-speed TOK_S` supplies an externally
+measured c=1 speed for the separate `DERIVED(AA-v3)` time diagnostic. Without it,
+derived time is unavailable/`NOT-AA`; measured task time is still reported.
+We do not combine cell speeds into an equal-weight AA headline.
+
+Scoring takes the last number on the last `ANSWER:` line, then `\boxed{...}`,
+then the last number in the reply. A hedged `ANSWER: 902 (or 903)` scores as
+903. Exact-match likewise uses the last `ANSWER:` line; return the reference
+value alone. Missing datasets are `NOT-RUN` rather than fabricated zero scores.
+
+## Token pricing and separate compute cost
+
+The primary `cost_per_task` uses provider-reported usage:
+
+```text
+sum((prompt_tokens - cached_tokens - cache_write_tokens) * input_price
+    + cached_tokens * cached_input_price
+    + cache_write_tokens * cache_write_price
+    + completion_tokens * output_price) / 1,000,000 / attempted_tasks
+```
+
+Reasoning is already included in completion tokens; it is **not added twice**.
+All attempted tasks remain in the denominator, and reported usage from failed
+requests/earlier turns is retained for billing. Missing cached-token detail
+counts all reported prompt input as uncached, with an explicit assumption flag.
+Missing total usage yields `INCOMPLETE_USAGE` and a labelled known-usage cost
+lower bound, not an exact-looking subtotal. Separately reported cache-write
+usage with no known rate yields `INCOMPLETE_PRICING`.
+
+The default model prices are unset (`UNPRICED`). Explicit
+`--price-profile deepseek-v4.1-flash-1017` selects verified list prices of
+**$0.30 input, $0.006 cached input, and $1.20 output per million tokens**, from
+[AA's 1017 model page](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017)
+(98% cache-hit discount). Cache-write price is **unknown**, left null. Selecting
+an evaluation profile alone never enables prices. Custom rates can be set with
+suite `price_input_per_mtok`, `price_cached_input_per_mtok`, and
+`price_output_per_mtok`; never silently assume they match the served model.
+
+Node rental cost stays separate: set `price_node_per_hour` from an actual invoice.
+`SUITE-COMPUTE` / `compute_cost_per_task_usd` uses cell wall × node price / 3600 /
+attempted tasks, labelled **NOT-AA(compute cost)**. It never replaces token cost.
+An optional `SUITE-COST` blended $/Mtok line is also distinct from $/task.
+
+## Journaling, interruption, and notifications
+
+Completed attempts are flushed immediately to `tasks.jsonl` in completion order;
+rows include workload, concurrency, repeat, and task identity. `summary.json`
+keeps cells separate and is refreshed after each cell. Starting a run in an
+existing output directory overwrites its journal; this is not a resume feature.
+
+SIGINT stops new submissions and subsequent tool turns, drains active requests,
+writes a partial summary and one `INTERRUPTED` JSONL marker, then exits **130**.
+The marker and unstarted tasks do not enter task denominators. Interruption is
+**graceful, not immediate**: active urllib requests finish or hit their socket
+I/O timeout. A continuously trickling stream can outlive that idle timeout;
+the runner does not claim a hard whole-stream cancellation deadline.
 
 Notifications are off unless `SUPERINFER_NOTIFY_WEBHOOK` is set or `--notify`
-is passed. `--notify` without a webhook prints progress locally; a configured
-webhook sends run/log summaries to that external destination. The notifier posts
-at start, hourly, and at exit. Set up and review the destination deliberately:
-see the [notifier guide](../../tools/notify/README.md) for payloads, redaction,
-run-start timing, and budget metadata. The notifier starts and stops around the
-whole suite, not each concurrent task.
+is passed. Without a webhook, `--notify` prints locally; with a webhook it sends
+run/log summaries to that external destination. Review the destination
+intentionally. See the [notifier guide](../../tools/notify/README.md) for start,
+hourly, and exit messages. One notifier wraps the entire matrix and stops in
+cleanup, not once per concurrent task.
 
 ## Data provenance and validation
 
-See the [dataset specification](../../tools/benchsuite/DATASETS.md) for numeric
-sources, license policy, deterministic selection, manifests, and paired-test
-interpretation. The [coding dataset guide](./coding_task_dataset.md) documents
-the pinned MBPP+ source, full canonical/malformed-answer validation, and its
-contamination limitations. Public competition, textbook, and MBPP+ problems may
-have been seen in training; these scores do not establish novel generalization.
-
-Builder and runner tests share one location:
+See the [dataset specification](../../tools/benchsuite/DATASETS.md),
+[coding guide](./coding_task_dataset.md), and
+[69-task semantic audit](../../tools/benchsuite/data/code-edit-audit.md).
+Public competition, textbook, repository, and MBPP+ data may have been seen in
+training; these scores do not establish novel generalization.
 
 ```bash
 .venv/bin/python -I -m pytest tools/benchsuite -q
 .venv/bin/python -I tools/benchsuite/build/build_numeric.py --check-only
 ```
 
-Numeric checks verify committed hashes and all references without network.
-Other builders can rebuild to a temporary output path and compare their
-committed SHA256. Build caches and private inputs are ignored; builder source
-under `tools/benchsuite/build/` is tracked without force-adding.
-
-For the separate recorded-session speed workload, see the
-[trace provenance report](../../tools/benchsuite/data/agentic-traces.md) and
-[replay guide](../../tools/benchsuite/data/agentic-traces-replay.md). Those traces
-measure workload shape and replay speed, not task-success accuracy or
-AA-comparable agentic task duration.
+For the separate recorded-session workload, see its
+[provenance](../../tools/benchsuite/data/agentic-traces.md) and
+[replay guide](../../tools/benchsuite/data/agentic-traces-replay.md). Its workload
+shape and replay speed are not task-success accuracy or AA-comparable task
+duration.

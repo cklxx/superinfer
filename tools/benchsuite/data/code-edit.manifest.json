@@ -3,7 +3,7 @@
   "contract_checked_tasks": 80,
   "contract_source_sha256": "af43697e8791c4c149bdfd6b489d8b5412507551ac20e28a439f650b8225db63",
   "contract_validation": "every hidden input, whole-task rejection on violation",
-  "dataset_sha256": "1d77f88aa5d8a1e00a73c5d08c5039bba77df76e8ee41f6f57dbb5d61d10b3bd",
+  "dataset_sha256": "484ce5dd482ab97efc7c62decf1aeb3917b277fec167f2919576b955e74bc370",
   "dropped": [
     {
       "detail": "underscore-free strings accepted despite joined-with-underscore wording",

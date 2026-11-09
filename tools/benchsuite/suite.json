@@ -2,9 +2,54 @@
   "version": "0.5.0",
   "why": "Open task definitions and deterministic checks for paired serving regressions, with measured per-task time and cost. Category labels are AA v5 proxies, not the AA benchmark or an equally weighted intelligence index.",
   "price_node_per_hour": 0.0,
-  "price_input_per_mtok": 0.0,
-  "price_output_per_mtok": 0.0,
-  "price_note": "Set price_node_per_hour from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number. Cost per task is workload wall time x $/h / attempted tasks, so it stays correct under concurrency and is labelled NOT-AA(compute cost). Token prices only add the separately labelled $/Mtok line.",
+  "price_input_per_mtok": null,
+  "price_cached_input_per_mtok": null,
+  "price_output_per_mtok": null,
+  "price_cache_write_per_mtok": null,
+  "price_profile": null,
+  "price_note": "Model-token cost is primary; unset rates are UNPRICED. Choose a price profile explicitly. Missing cached-token usage counts as uncached input. Cache-write pricing is unknown and remains unset. Node-price compute cost is separate, NOT-AA(compute cost).",
+  "price_profiles": {
+    "deepseek-v4.1-flash-1017": {
+      "price_input_per_mtok": 0.30,
+      "price_cached_input_per_mtok": 0.006,
+      "price_output_per_mtok": 1.20,
+      "price_cache_write_per_mtok": null,
+      "source": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "verified_at": "2026-11-09",
+      "cache_write_price_verified": false,
+      "model_revision_match_verified": false
+    }
+  },
+  "profile": "default",
+  "profiles": {
+    "default": {
+      "temperature": 0,
+      "reasoning_effort": "default",
+      "max_tokens": 32768,
+      "aa_verified": false,
+      "verification": {"temperature": "legacy, not AA verified", "reasoning_effort": "server default, field omitted", "max_tokens": "legacy, not model-limit verified"}
+    },
+    "max": {
+      "temperature": 0,
+      "reasoning_effort": "max",
+      "max_tokens": 32768,
+      "aa_verified": false,
+      "verification": {"temperature": "legacy, not AA verified", "reasoning_effort": "explicit max experiment, server mapping unverified", "max_tokens": "legacy, not model-limit verified"}
+    },
+    "aa": {
+      "temperature": 0.6,
+      "top_p": 1,
+      "reasoning_effort": "max",
+      "max_tokens": 65536,
+      "aa_verified": false,
+      "verification": {
+        "temperature": {"aa_default_rule_verified": true, "model_specific_value_verified": false, "note": "AA default rule, model-specific value unverified", "source": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"},
+        "top_p": {"aa_single_request_rule_verified": true, "agentic_rule_verified": false, "source": "https://artificialanalysis.ai/methodology/performance-benchmarking"},
+        "reasoning_effort": {"aa_max_label_verified": true, "server_mapping_verified": false, "source": "https://artificialanalysis.ai/methodology/agentperf"},
+        "max_tokens": {"aa_performance_cap_verified": true, "model_creator_eval_max_verified": false, "source": "https://artificialanalysis.ai/methodology/performance-benchmarking"}
+      }
+    }
+  },
   "repeats": 3,
   "workloads": [
     {
