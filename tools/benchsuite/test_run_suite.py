@@ -1177,6 +1177,14 @@ def test_main_reports_a_missing_requirement_and_invalidates_the_task(
 # ---------------------------------------------------------------- suite definition
 def test_the_shipped_suite_has_five_workloads_with_valid_field_mappings():
     suite = json.loads((RUNNER.parent / "suite.json").read_text())
+    assert suite["repeats"] == 3
+    assert [workload.get("repeats") for workload in suite["workloads"]] == [
+        1,
+        1,
+        1,
+        1,
+        None,
+    ]
     assert [workload["name"] for workload in suite["workloads"]] == [
         "code-edit",
         "math",
