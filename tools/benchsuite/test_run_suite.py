@@ -1193,7 +1193,7 @@ def test_the_shipped_suite_has_five_workloads_with_valid_field_mappings():
         "repo-qa",
     ]
     assert [workload["tasks"] for workload in suite["workloads"]] == [
-        80,
+        69,
         100,
         100,
         50,

@@ -16,7 +16,7 @@
       "scorer": "test-pass",
       "repeats": 1,
       "max_tokens": 32768,
-      "tasks": 80
+      "tasks": 69
     },
     {
       "name": "math",

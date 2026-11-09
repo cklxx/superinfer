@@ -16,14 +16,20 @@ uv pip install --python .venv/bin/python -r tools/benchsuite/requirements-code.t
 .venv/bin/python -I tools/benchsuite/build/build_code.py
 ```
 
-The builder downloads the revision-pinned source and license, verifies both
-SHA-256 digests before using them, and considers the first **80 task IDs sorted
-numerically**. Each candidate's canonical solution must pass its full expanded
-upstream test (pytest exit code 0). Three bad answers must each produce a test
-failure (exit code 1): the correct signature returning `None`, a wrong function
-name, and syntactically invalid Python. Candidates failing any condition are
-dropped without replacement. The output must contain 40–100 validated tasks or
-the build fails.
+The builder downloads the revision-pinned test source, contract source, and
+license, verifies their SHA-256 digests, and considers the first **80 task IDs
+sorted numerically**. A full semantic audit retains **69 tasks** and excludes
+**11** with unspecified behavior or incorrect oracles; see the
+[per-task audit](../../tools/benchsuite/data/code-edit-audit.md). All 8,711
+serialized cases satisfy the explicit upstream preconditions, but those
+preconditions do not establish correct output semantics by themselves.
+
+Every candidate's hidden inputs are checked against its upstream contract, and
+its canonical solution must pass the unchanged expanded oracle (pytest exit
+code 0). Retained tasks must reject three bad answers with exit code 1: the
+correct signature returning `None`, a wrong function name, and syntactically
+invalid Python. Candidates failing any condition are dropped without
+replacement. The output must contain 40–100 validated tasks or the build fails.
 
 The builder writes `code-edit.jsonl`, `code-edit.manifest.json`,
 `LICENSE-code-edit`, and `NOTICE-code-edit` under `tools/benchsuite/data/`.
@@ -33,6 +39,7 @@ reason for each dropped task. Canonical solutions are not included in task rows.
 Optional arguments:
 
 - `--source-file PATH`: use an already downloaded `MbppPlus-OriginFmt.jsonl.gz`.
+- `--contract-file PATH`: use the same revision's `MbppPlus.jsonl.gz` preconditions.
 - `--license-file PATH`: use the upstream `LICENSE` without downloading it.
 - `--output PATH`: write the JSONL and its companion files to another directory.
 
@@ -42,8 +49,11 @@ the repository, not from a downloaded source directory.
 
 ## Task contract and dependencies
 
-Each task includes its exact function signature, two original example
-assertions, and an instruction to return only Python code. The runner writes
+Each task includes its exact function signature, upstream input preconditions,
+two original example assertions, and an instruction to return only Python code.
+Appending the declared preconditions is an explicit change from stock MBPP
+prompts. Oracle quirks are not turned into new requirements to justify keeping
+a task. The runner writes
 that answer to `solution.py` and the task's `files` to its temporary workspace,
 then runs pytest on `reference="test_solution.py"`. The hidden test imports the
 public function with `from solution import ...` **inside the test body**. Missing
@@ -58,8 +68,8 @@ values. The generated test function otherwise preserves the upstream assertions.
 The row's `license_file` and `license_notice` paths are relative to
 `tools/benchsuite/`, not files that must be written into the task workspace.
 
-The validation subprocess has a 15-second process deadline and a five-second
-per-test deadline. Its generated `conftest.py` rejects Python-audited network
+The validation subprocess has a 45-second process deadline and a 30-second
+per-test-function deadline for the entire input loop. Its generated `conftest.py` rejects Python-audited network
 operations, subprocess launches, and writes outside the task workspace before
 importing `solution.py`. These guards are **not an OS security sandbox**: execute
 untrusted model output in an appropriately isolated client/container. The
