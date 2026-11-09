@@ -1,10 +1,11 @@
 # Benchmark plan: the task suite, the AA cells, and the agentic replay
 
-Status: revision 3 for review, 2026-11-09, after the independent methodology review and
-the final integration (`benchsuite/integration` @ `f0fbde59b`). CPU-only plan; no GPU has
-been rented for it. The rule this plan follows: **no GPU spend without a named
-decision.** Every experiment below names the decision it changes, its gate, its cost,
-and what is dropped first if credit is short.
+Status: revision 4 for review, 2026-11-09, after the independent methodology review, the
+final integration (`benchsuite/integration` @ `f0fbde59b`), and the Markov serving-chain
+finding (PR #525 plus today's 1×H200 re-time). CPU-only plan; no GPU has been rented for
+it beyond the two 1×H200 kernel runs named in §3b. The rule this plan follows: **no GPU
+spend without a named decision.** Every experiment below names the decision it changes,
+its gate, its cost, and what is dropped first if credit is short.
 
 Labels used throughout:
 
@@ -28,9 +29,9 @@ reviewer's power scripts (`power.py`, `n.py`, 2026-11-09).
 
 | # | Experiment | Decision it changes | Node-min | $ at $29.39/h | $ at $17–21/h (if available) |
 | --- | --- | --- | ---: | ---: | ---: |
-| p | 1×H200 Markov re-time (pre-gate) | include the sharded-Markov flag in the SXM session at all | ~60 (1×H200) | ~3–4 | ~3–4 |
+| p | 1×H200 Markov re-time (pre-gate) | is the sharded kernel fast enough to ship, and is the serving A/B runnable | ~60 (1×H200) | ~4 (paid 2026-11-09) | ~4 |
 | a | Baseline + A/A numerics churn | is this stack a valid reference; what is the churn floor | 224.8 | 110.1 | 63.7–78.7 |
-| b | Sharded-Markov serving A/B | keep `SUPERINFER_DSPARK_SHARDED_MARKOV=1` on by default, or close it | 165.4 | 81.0 | 46.9–57.9 |
+| b | Sharded-Markov serving A/B | **dropped**: the serving chain is Blackwell-only (§3b); kernel measured separately | 0 | 0 | 0 |
 | c | Agentic replay, c=1 and c=8 (inside A) | c=1 or c=8 in the SXM session budget; is prefix reuse real | 27.0 | 13.2 | 7.7–9.5 |
 | d | AA sweep cells (on A's server) | which AA-shaped cells we can publish, and cost at c>1 | 40.1 | 19.6 | 11.4–14.0 |
 
@@ -40,22 +41,18 @@ runs (run 58 $17.40/h, run 56 $21/h) and is shown only as an "if available" alte
 All node-min and $ are MODEL from the rates in §1 and the 30-min boot ASSUMPTION; the AA
 sweep block is MEASURED.
 
-Base SXM schedule (A+B+C, agentic and the A/A numerics sharing A's boot, the AA sweep
+Base SXM schedule (A+B, agentic and the A/A numerics sharing A's boot, the AA sweep
 sharing A's server):
-**457.3 min = 7.62 node-hours = 30.5 GPU-hours, $224.0 at $29.39/h** (or $129.6–160.1
-if a $17–21/h offer exists). Add the 1×H200 pre-gate (~$3–4). The minimum viable SXM
-session (A+B, no Markov) is **291.9 min = 4.87 node-hours, $143.0 at $29.39/h**
-($82.7–102.2 at $17–21/h).
+**291.9 min = 4.87 node-hours = 19.5 GPU-hours, $143.0 at $29.39/h** (or $82.7–102.2
+if a $17–21/h offer exists). Session C (the 4×H200 Markov A/B) is removed: the serving
+sharded chain is Blackwell-only, so on H200 both flag arms run the fused sampler and the
+A/B would be a null experiment (§3b). The 1×H200 kernel pre-gate has been paid
+(2026-11-09); it is outside the SXM total.
 
-**Funding.** The last recorded Vast credit was **~$15 (2026-11-07)**. The 1×H200 pre-gate
-(~$3–4) is fundable now. Neither the minimum viable SXM session ($143.0 at $29.39/h) nor
-the full SXM session ($224.0, or $227.0–228.0 including the pre-gate) is fundable
-without a top-up: at least **$128.0** for the minimum viable session and **$209.0** for
-the full SXM session at $29.39/h (**$212.0–213.0** including the pre-gate). If a
-$17–21/h offer is available, the top-ups are **$67.7–87.2** for the minimum and
-**$114.6–145.1** for the full SXM session (**$117.6–149.1** including the pre-gate). If
-the pre-gate closes the Markov lever, the SXM session falls to the minimum viable
-(291.9 min, $143.0) and the top-up falls to $128.0 at the primary rate.
+**Funding.** The last recorded Vast credit is **$5.53 (2026-11-09, after the 1×H200
+re-times)**. The SXM A+B session ($143.0 at $29.39/h) is not fundable without a top-up of
+at least **$137.5**. At $17–21/h the top-up is **$77.2–96.6**. There is no larger
+"full" session to fund now: removing C is the 165.4-min cut.
 
 The served stack is the pinned DSpark config in `tools/sweep/plan.json`: TP4,
 `max_model_len 1048576`, `max_num_seqs 16`, DSpark k5, standard rejection. The 1M
@@ -299,62 +296,70 @@ boot back. The random-token prompts are a DSpark lower bound (§1).
   numerics set + 50-task churn subset. Without the full suite, session A is 110.9 min,
   $54.3 at $29.39/h.
 
-### (b) Sharded-Markov flag A/B (`SUPERINFER_DSPARK_SHARDED_MARKOV=0/1`)
+### (b) Sharded-Markov serving A/B: dropped, kernel measured
 
-- **Decision:** keep the sharded Markov chain on by default, or close the lever.
-- **Session pre-gate (the user's rule, not the kernel-PR bar):** re-time the fixed
-  kernel on **1×H200** with
-  `python superinfer/kernels/draft_markov/time_markov_shard.py --rows 1`. If the
-  `shard-cublas` arm still saves **≥90 µs/step** after the exchange MODEL term, include
-  the flag in the SXM A/B. If not, close the lever and skip the SXM A/B. The 170 µs
-  CLAIMS record-2 bar was the kernel-PR bar; run 25 measured +98.64 µs/step against it
-  and closed the PR, but it is **not** this session's gate. The harness still prints its
-  own `MARKOV-HARNESS-GATE` line at 170; read the `SAVING` line against 90.
-- **Denominators.** 90 µs/step is **1.10%** of the 8,196 µs step; 98.64 µs is 1.20%;
-  164.1 µs is 2.00%. The end-to-end expectation after TTFT dilution is about
-  **1.0–1.13%** (1K-c1 TTFT is 0.293 s of 5.25 s, dilution 0.944; 10K-c1 0.604 s of
-  9.40 s, dilution 0.936).
-- **Pre-gate cost:** ~1 GPU-hour on 1×H200, **~$3–4** (MODEL/ASSUMPTION), fundable from
-  the current credit.
-- **Design: one rental, alternating server restarts 0/1/0/1/0/1 (≥3 per arm).** Do not
-  pair across separate rentals: boot-to-boot drift is ±5% on the 1K-c1 cell inside one
-  boot, which swamps a ~1.1% effect. One node, weights downloaded once (hash-checked),
-  restarts only. Each block is a fresh server start, so the prefix cache is reset; also
-  send `/reset_prefix_cache` if the endpoint exposes it. Each block starts with 10
-  warmup requests (same shape, not scored); discard them.
-- **Weight hash.** After the one-time download, hash the model snapshot files against
-  the pinned revision and fail closed; no re-download between arms. Record the hash in
-  the run manifest.
-- **Metric:** per-request **TPOT excluding TTFT** (`(wall − ttft) / (completion_tokens −
-  1)`), paired by request between the two arms, block-adjusted by restart. The fixed
-  shapes are real-text 1K and 10K cells, `ignore_eos=true`, fixed output length, same
-  seeds. Server-side step time is the corroborating metric if exposed.
-- **Gate:** the paired 95% CI **lower bound of the relative TPOT improvement is
-  ≥ 0.5%** (not the point estimate). Accuracy is replaced by the greedy output identity
-  computed from the timing blocks' outputs (same fixed real-text prompts and seeds,
-  `temperature=0`; no extra requests) plus an unchanged acceptance length from the
-  spec-decode counters (the shard's drafts are bitwise identical to stock); this saves
-  the ~37 node-min of accuracy-suite arms. The 100-suite-prompt greedy set in §3a is
-  the general-candidate guard, not repeated here.
-- **N and pilot.** The right variance is the per-request paired TPOT difference. Run a
-  **pilot block of 50 requests per arm** on both shapes, compute the paired difference
-  CV (`CV_d`), then size the blocks: `n/arm = ((1.96+0.84) × CV_d / 0.006)^2` for a true
-  1.1% effect and a 0.5% CI-lower-bound gate at 80% power. The table:
+- **Decision:** keep `SUPERINFER_DSPARK_SHARDED_MARKOV=1` on by default, or close it.
+  The serving A/B cannot answer it on this hardware, so the decision is **drop the
+  4×H200 A/B**; the kernel result is retained as evidence for a later SM100 run.
+- **Today's 1×H200 re-time** (rows 1, fixed kernel, `time_markov_shard.py`; evidence
+  `~/superinfer-logs/markov-retime-20261109-064845`): stock 177.07 µs/loop,
+  `shard-cublas` 54.93 µs/loop (5 positions, tp 4 slice, cold L2, 10 blocks × 20
+  replays). Saving +122.07 µs [121.79, 122.36] minus the 19.5 µs exchange MODEL term =
+  **+102.57 µs/step [102.29, 102.86]**; rows-1 full per-call cost 74.43 µs. Correctness
+  on the node: `MARKOV-SHARD PASS: 240 loops, tp 4, gemv cublas` (temperatures
+  0/0.7/1.0/mixed, forced ties) and `MUTANT: FAIL as required`. Against the session
+  rule (saving ≥ 90 µs at rows 1) this reads **INCLUDE**.
+- **PR #525** (`si-markov/step2-h200-timing`, open, cklxx) applies the other gate: the
+  **full per-call cost must be ≤ 90 µs at rows 1 AND 8**. Rows 1 = 74.18 µs; rows 8 =
+  71.33 µs kernel + 19.50 µs exchange = **90.83 µs, over by 0.83 µs → DROP**. The
+  exchange is a MODEL term (3.6–5.6 µs), so rows 8 spans 89.33–99.33 µs; the central
+  reading is over the bar, and the margin is recorded explicitly. The two readings gate
+  different things — saving at rows 1 versus absolute cost at rows 1 and 8 — and they
+  agree that the lever is within noise of the bar, not that it is shippable.
+- **Why the serving A/B is a null on 4×H200.** The serving sharded chain is
+  Blackwell-only: `vllm/v1/worker/gpu/spec_decode/dspark/sharded_markov.py:151-152`
+  rejects a capability below (10, 0) with "a GPU older than SM100";
+  `make_sharded_sampler()` logs "Sharded DSpark Markov sampling is off" and returns
+  None; and the installability check in `speculator.py:168` is only
+  `tp_group.world_size > 1`, which does not consult capability. So
+  `SUPERINFER_DSPARK_SHARDED_MARKOV=1` on 4×H200 (SM90) neither raises nor installs the
+  shard: both arms run the fused sampler. The A/B would compare fused to fused — a
+  **null experiment**, not a NO-DIFFERENCE result about the sharded chain.
+- **What would make it runnable:** a 4×B200/B300 (SM100) rental, or a Hopper port of the
+  serving chain. The Triton `markov_shard.py` kernel measured above is not wired into
+  vLLM, so the kernel number alone does not make the serving path runnable.
+- **Follow-up bug:** the force-on path (`flags.py` plus `speculator.py`) checks group
+  size only; on an unsupported capability the flag is silently ignored rather than
+  raising or logging the veto. File it separately; it is not fixed in this plan.
+- **Denominators, for an SM100 rerun.** 90 µs/step is **1.10%** of the 8,196 µs step;
+  98.64 µs is 1.20%; 164.1 µs is 2.00%. The end-to-end expectation after TTFT dilution
+  is about **1.0–1.13%** (1K-c1 TTFT 0.293 s of 5.25 s, dilution 0.944; 10K-c1 0.604 s
+  of 9.40 s, dilution 0.936).
+- **Rerun recipe (SM100 or a Hopper port), retained not scheduled:** one rental,
+  alternating server restarts 0/1/0/1/0/1 (≥3 per arm), analysed by block, because
+  boot-to-boot drift is ±5% on the 1K-c1 cell inside one boot and swamps a ~1.1%
+  effect. One node, weights downloaded once (hash-checked) and never re-downloaded;
+  restarts only, which also reset the prefix cache (also send `/reset_prefix_cache` if
+  exposed); 10 warmup requests per block, discarded; weight hash recorded. Metric:
+  per-request **TPOT excluding TTFT** (`(wall − ttft)/(completion_tokens − 1)`), paired
+  by request, block-adjusted; real-text 1K and 10K cells, `ignore_eos=true`, fixed
+  output length, same seeds. Gate: paired 95% CI **lower bound of the relative TPOT
+  improvement ≥ 0.5%**. Accuracy is replaced by greedy output identity from the timing
+  blocks plus an unchanged acceptance length (the shard's drafts are bitwise identical
+  to stock), which avoids accuracy-suite arms. N: pilot 50 requests/arm on both shapes,
+  compute the paired-difference CV, then `n/arm = ((1.96+0.84) × CV_d / 0.006)^2`:
 
 | `CV_d` | 1% | 2% | 3% | 5% | 10% |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | requests/arm | 22 | 88 | 197 | 546 | 2,181 |
 
-  The base schedule uses 3 blocks/arm × 50 = 150 requests/arm, which covers
-  `CV_d ≤ 2.6%`; add block pairs (one restart per arm, ~44.4 min/pair) if the pilot is
-  wider. The timing cost scales with the pilot, not a fixed guess.
-
-- **Cost (base, 6 blocks):** first boot 30 + 5 restarts ×10 = 80; timing 6 × (1K 50×5.25
-  s + 10K 50×9.40 s) = 73.2; logprob guard 2×2.6 = 5.2; warmup 7.0; total **165.4 min,
-  $81.0 at $29.39/h** ($46.8–57.9 at $17–21/h). At `CV_d=3%` (4 blocks/arm, 8 blocks):
-  ~212.1 min, $103.9. At `CV_d=5%` (11 blocks/arm, 22 blocks): ~539.3 min, $264.2.
-- **If credit is short:** the pre-gate can close the lever before any SXM spend; if it
-  passes, the 10K-c1 cell resolves 1% with far fewer requests than 1K-c1.
+  A base 3 blocks/arm × 50 = 150 requests/arm covers `CV_d ≤ 2.6%`; add block pairs
+  (one restart per arm, ~44.4 min/pair) if the pilot is wider. Cost for an SM100 base
+  session (6 blocks): first boot 30 + 5 restarts ×10 = 80; timing
+  6 × (1K 50×5.25 s + 10K 50×9.40 s) = 73.2; logprob guard 2×2.6 = 5.2; warmup 7.0;
+  total **165.4 min, $81.0 at $29.39/h**. At `CV_d=3%` (4 blocks/arm) ~212.1 min,
+  $103.9; at `CV_d=5%` (11 blocks/arm) ~539.3 min, $264.2. None of this is in the
+  current SXM total.
 
 ### (c) Agentic replay
 
@@ -394,46 +399,40 @@ boot back. The random-token prompts are a DSpark lower bound (§1).
 Boot time is the least measured input. The 2026-11-08 sweep reached its first cell about
 35 min after the instance start; a slow-download run spent about 90 min on weights. The
 schedule uses **30 min per boot and 10 min per warm restart** (ASSUMPTION) and shows the
-sensitivity. The 1×H200 pre-gate is a separate session.
+sensitivity. The 1×H200 kernel re-time is done and separate; the 4×H200 Markov A/B (C)
+is removed because the serving chain is Blackwell-only (§3b).
 
 | Order | Session | Node | Boot/restarts | Work | Minutes | $ at 29.39 | $ at 17–21 | GPU-h | Basis |
 | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| 0 | P | 1×H200 | included | `time_markov_shard.py --rows 1` fixed-kernel re-time | ~60 | 3–4 | 3–4 | 1.0 | MODEL |
+| 0 | P | 1×H200 | done 2026-11-09 | `time_markov_shard.py --rows 1` fixed-kernel re-time | paid | ~4 | ~4 | 1.0 | MEASURED |
 | 1 | A | 4×H200 | 30 + 10 restart | full suite at 10k (140.9) + numerics 2×(8.2) + 50-task churn 2×(13.7) + agentic c1+c8 (27.0) | 251.8 | 123.3 | 71.3–88.1 | 16.8 | MODEL |
 | 2 | B | 4×H200 | none (A's server) | AA sweep, 15 cells × 3 runs | 40.1 | 19.6 | 11.4–14.0 | 2.7 | MEASURED |
-| 3 | C | 4×H200 | 30 + 5 restarts | Markov A/B, 6 alternating blocks (3/arm) + logprob guard | 165.4 | 81.0 | 46.9–57.9 | 11.0 | MODEL |
-| | **SXM total** | | | | **457.3** | **224.0** | **129.6–160.1** | **30.5** | MODEL |
-| | **Including P** | | | | | **227.0–228.0** | **132.6–164.1** | | |
+| | **SXM total** | | | | **291.9** | **143.0** | **82.7–102.2** | **19.5** | MODEL |
 
-457.3 min = **7.62 node-hours**; at four GPUs that is **30.5 GPU-hours**. The dollar
+291.9 min = **4.87 node-hours**; at four GPUs that is **19.5 GPU-hours**. The dollar
 figure is node rent at $29.39/h, not GPU-hour rent; the $17–21 column is the
-if-available alternative.
+if-available alternative. Session C is not scheduled; its recipe moves to §3b for an
+SM100 or Hopper-port rerun.
 
 Variants:
 
-- **Pre-gate fails (<90 µs/step):** skip C. SXM drops to A+B = **291.9 min = 4.87
-  node-hours, $143.0 at $29.39/h** ($82.7–102.2 at $17–21); add the ~$3–4 pre-gate.
-- **Markov pilot needs `CV_d=3%` (4 blocks/arm):** C is ~212.1 min instead of 165.4;
-  SXM total ~504.0 min, $246.9.
-- **Markov pilot needs `CV_d=5%` (11 blocks/arm):** C ~539.3 min; SXM total ~831.2 min,
-  $407.2. This is the stop point: above it, close the lever as unmeasurable in budget.
 - **Full suite measures 2,000 output tokens/task instead of 10,000:** A drops by 109.7
-  min (140.9 → 31.2), SXM 347.6 min, $170.3 at $29.39/h. This is why session A's measured
-  output replaces the 10k planning row before B and C are bought.
+  min (140.9 → 31.2), SXM 182.1 min, $89.2 at $29.39/h. This is why session A's measured
+  output replaces the 10k planning row before B is bought.
 - Agentic c=8 only: −16.1 min.
 - Agentic no-reuse c=8: +35.5 min; both concurrencies no-reuse: +92.5 min.
 - **AA sweep on its own boot:** the default is A's server (above); if the node must be
   torn down or the pin changes, add 28.5 min and $14.0 and return to the MEASURED
   68.6-min end-to-end window.
-- **Minimum viable:** A+B = **291.9 min = 4.87 node-hours, $143.0 at $29.39/h**; no C.
-- Boot sensitivity: every extra 30 min of boot across A and C adds 60 min and
-  $29.4 at $29.39/h; if boot is 90 min, the SXM total is ~517.3 min, $253.3.
+- **SM100 or Hopper port lands:** add the Markov A/B recipe from §3b (165.4 min base) to
+  the schedule; the current total does not include it.
+- Boot sensitivity: every extra 30 min of boot on A adds 30 min and $14.7 at $29.39/h;
+  if boot is 90 min, the SXM total is ~351.9 min, $172.4.
 
-**Skip order if credit is short:** (0) the 1×H200 pre-gate decides whether the Markov A/B
-exists; (1) the SXM Markov A/B (165.4 min, $81.0) — first cut; (2) the full suite (keep
-the numerics guard + 50-task churn subset); (3) the agentic c=1 arm (keep c=8); (4) the
-AA c>1 cells (keep the c=1 cells). The last things cut are the numerics guard, the
-50-task churn subset, and the AA c=1 cells.
+**Skip order if credit is short:** (0) the full suite (keep the numerics guard + 50-task
+churn subset); (1) the agentic c=1 arm (keep c=8); (2) the AA c>1 cells (keep the c=1
+cells). The last things cut are the numerics guard, the 50-task churn subset, and the AA
+c=1 cells.
 
 ## 5. Pre-registered analysis and credibility
 
@@ -460,13 +459,13 @@ AA c>1 cells (keep the c=1 cells). The last things cut are the numerics guard, t
 ## 6. What would change this plan
 
 - Session A measures the actual output tokens. If the p50 is near 2,000 rather than
-  10,000, the SXM total drops to ~$170 at $29.39/h; if it is above 10,000, re-budget
-  before buying B and C.
-- The Markov pilot's `CV_d` sets the block count: 2% → 88/arm (base), 3% → 197/arm
-  (+47 min), 5% → 546/arm (+374 min, likely a close).
-- The pre-gate's 1×H200 re-time decides whether C exists at all.
-- `repo-qa` (superinfer-95) adds a category when it lands; the suite counts and the
-  accuracy subset grow.
+  10,000, the SXM total drops to ~$89 at $29.39/h; if it is above 10,000, re-budget
+  before buying B.
+- A Hopper port of the serving chain or an SM100 (B200/B300) rental reopens §3b: the
+  kernel is measured at +102.57 µs/step rows 1 and 90.83 µs rows 8, and the rerun recipe
+  (pilot `CV_d` sizing, 165.4-min base) is retained there.
+- `repo-qa` has landed (superinfer-95): 90 context tasks across 1K/10K/100K plus the
+  90-row closed-book control are already in the suite counts and the accuracy denominator.
 - A `--concurrency N` option in `run_suite.py` would cut the sequential suite wall.
 - A cheaper $17–21/h offer would cut every dollar figure by ~30–40%; the plan keeps
   both columns rather than hiding the primary rate.
