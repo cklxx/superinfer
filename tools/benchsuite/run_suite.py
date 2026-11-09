@@ -163,8 +163,9 @@ def score_numeric(answer: str, reference, rel_tol=None, finish_reason=None) -> b
     The last number on the last `ANSWER:` line wins; a `\\boxed{...}` value is used
     next; otherwise the last number in the whole response is used. A response truncated
     by the token limit without an ANSWER line is a failure, never a last-number guess.
-    An integer reference (with no `rel_tol`) requires that exact integer, so `901.5`
-    does not match `902`. With `rel_tol`, the relative error must be within it (absolute
+    An integer reference (with no `rel_tol`) requires that integer within 1e-9
+    relative rounding error, so `1.13 × 10^2` matches `113` while `901.5` does not
+    match `902`. With `rel_tol`, the relative error must be within it (absolute
     error when the reference is zero); otherwise precision follows the reference text.
     """
     text = (answer or "").translate(_MINUS)
@@ -197,7 +198,8 @@ def score_numeric(answer: str, reference, rel_tol=None, finish_reason=None) -> b
     if isinstance(reference, str):
         integer_reference = bool(re.fullmatch(r"[+-]?\d+", reference.strip()))
     if integer_reference:
-        return got == want
+        # mantissa x 10^k carries float noise: 1.13 * 10**2 == 112.99999999999999
+        return abs(got - want) <= 1e-9 * max(1.0, abs(want))
     reference_text = str(reference).strip()
     if "." in reference_text and "e" not in reference_text.lower():
         places = len(reference_text.split(".")[1])
