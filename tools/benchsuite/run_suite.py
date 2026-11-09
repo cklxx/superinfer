@@ -10,15 +10,13 @@ go wrong:
    `exact-match` compares against the reference strings, `numeric-match` compares the
    final number, `state-match` compares a JSON state. A check that cannot run makes the
    task `INVALID`, and an invalid task never counts as a pass.
-2. **Time per task is measured, not derived.** Wall clock per task from request send to
-   final token, so it includes TTFT and reasoning tokens, the same way a user
-   experiences the wait. An Artificial-Analysis-v3-style derived time is reported next
-   to it, labelled `DERIVED(AA-v3)`; that speed covers the whole request (including
-   TTFT), while `decode_tok_s` is kept separately as a decode-only diagnostic.
-   Token counts are never guessed: a response without usage is counted as
-   `usage_missing` and excluded from derived time and cost.
-3. **Cost per task needs a price.** With no price in the suite, cost prints `UNPRICED`.
-   It never falls back to a plausible per-token rate.
+2. **Latency and throughput are different measurements.** Task latency covers the
+   request sequence, including TTFT and local tools; cell throughput uses completed
+   output tokens over cell wall time. Endpoint failures contribute zero request speed
+   and measured/censored task time instead of disappearing from the sample.
+3. **Cost per task needs model-token prices.** Unknown prices print `UNPRICED`;
+   incomplete usage never produces an exact-looking cost. Node rental cost remains
+   separate from uncached/cached input and reasoning-inclusive completion billing.
 
 Requests are streamed so TTFT is observable. TTFT is the first output token, including a
 reasoning token, which is AA's definition; vLLM streams reasoning as `delta.reasoning`.
@@ -60,6 +58,7 @@ import gzip
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import secrets
 import signal
@@ -68,9 +67,11 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -923,71 +924,93 @@ def _rounded(value: float | None, places: int) -> float | None:
 
 def aggregate(
     results: list[dict],
-    price_in: float = 0.0,
-    price_out: float = 0.0,
+    price_in: float | None = None,
+    price_out: float | None = None,
     repeats: int = 1,
     concurrency: int = 1,
     price_node_per_hour: float = 0.0,
-    workload_elapsed_s: dict[str, float] | None = None,
+    workload_elapsed_s: dict[tuple[str, int] | str, float] | None = None,
     aa_output_speed: float | None = None,
+    *,
+    price_cached: float | None = None,
+    price_cache_write: float | None = None,
 ) -> dict:
-    """Per-workload accuracy, time, cost, repeat spread and endpoint error rate."""
-    by_load: dict[str, list[dict]] = {}
+    """Aggregate attempted tasks independently for each workload/concurrency cell."""
+    by_load: dict[tuple[str, int], list[dict]] = {}
     for row in results:
-        by_load.setdefault(row["workload"], []).append(row)
+        key = (row["workload"], row.get("concurrency", concurrency))
+        by_load.setdefault(key, []).append(row)
 
     elapsed_by_load = workload_elapsed_s or {}
     rows = []
-    for name, items in sorted(by_load.items()):
+    for (name, cell_concurrency), items in sorted(by_load.items()):
         valid = [r for r in items if r["status"] == "VALID"]
         passed = [r for r in valid if r["passed"]]
-        endpoint_errors = [
-            r
-            for r in items
-            if r["status"] != "VALID" and r.get("invalid_reason") == "endpoint"
-        ]
-        check_invalid = sum(
-            1
-            for r in items
-            if r["status"] != "VALID" and r.get("invalid_reason") == "check"
-        )
         attempted = len(items)
-        timed_out = [r for r in items if r.get("timed_out")]
-        censored = len(timed_out)
-        times = [r["wall_s"] for r in valid if r.get("wall_s")]
-        times += [r["wall_s"] for r in timed_out if r.get("wall_s")]
-        with_usage = [
-            r
-            for r in valid
-            if r.get("tokens_in") is not None and r.get("tokens_out") is not None
+        endpoint_errors = 0
+        speed_excluded = 0
+        speed_missing = 0
+        speeds = []
+        completed = []
+        for row in items:
+            endpoint_failure = (
+                row.get("endpoint_failure", row.get("invalid_reason") == "endpoint")
+                or row.get("timed_out", False)
+                or row.get("http_status") == 429
+            )
+            if endpoint_failure:
+                endpoint_errors += 1
+                speeds.append(0.0)
+            elif row["status"] != "VALID":
+                speed_excluded += 1
+            else:
+                completed.append(row)
+                duration = row.get("request_wall_s", row.get("wall_s"))
+                if (
+                    row.get("tokens_out") is None
+                    or duration is None
+                    or not 0 < duration < float("inf")
+                ):
+                    speed_missing += 1
+                else:
+                    speeds.append(row["tokens_out"] / duration)
+        speed_mean = statistics.mean(speeds) if speeds and not speed_missing else None
+        speed_p50 = statistics.median(speeds) if speeds and not speed_missing else None
+        times = [
+            r["wall_s"]
+            for r in items
+            if r.get("wall_s") is not None and 0 <= r["wall_s"] < float("inf")
         ]
-        usage_missing = len(valid) - len(with_usage)
-        truncated = sum(1 for r in valid if r.get("finish_reason") == "length")
+        time_missing = attempted - len(times)
+        usage_missing = sum(
+            not r.get(
+                "usage_complete",
+                r.get("tokens_in") is not None and r.get("tokens_out") is not None,
+            )
+            or r.get("tokens_in") is None
+            or r.get("tokens_out") is None
+            for r in items
+        )
+        check_invalid = sum(
+            r["status"] != "VALID" and r.get("invalid_reason") == "check" for r in items
+        )
+        http_429 = sum(r.get("http_status") == 429 for r in items)
         turn_counts = [r["turns"] for r in valid if r.get("turns") is not None]
-
+        tokens = [r["tokens_out"] for r in completed]
+        output_usage_missing = sum(t is None for t in tokens)
         derived = None
-        task_speed = None
-        tokens = [r["tokens_out"] for r in with_usage]
-        if tokens:
-            mean_tokens = statistics.mean(tokens)
+        derived_label = "NOT-AA(no usage)"
+        if tokens and not output_usage_missing:
             if aa_output_speed is not None and aa_output_speed > 0:
-                task_speed = aa_output_speed
-                derived = mean_tokens / aa_output_speed
+                derived = statistics.mean(tokens) / aa_output_speed
                 derived_label = f"DERIVED(AA-v3, speed={aa_output_speed:g}tok/s)"
             else:
-                total_tokens = sum(tokens)
-                total_wall = sum(r["wall_s"] for r in with_usage if r["wall_s"] > 0)
-                if total_tokens > 0 and total_wall > 0:
-                    task_speed = total_tokens / total_wall
-                    derived = mean_tokens / task_speed
-                derived_label = "NOT-AA(ratio-of-sums task-level speed" + (
-                    f"={task_speed:.1f}tok/s)" if task_speed else ")"
-                )
-        else:
-            derived_label = "NOT-AA(no usage)"
+                derived_label = "NOT-AA(no external output speed)"
 
         decode_speeds = []
-        for row in with_usage:
+        for row in completed:
+            if row.get("tokens_out") is None:
+                continue
             turn_ttft = row.get("turn_ttft_s")
             if turn_ttft:
                 if any(ttft is None for ttft in turn_ttft):
@@ -997,103 +1020,169 @@ def aggregate(
                 ttft_total = row.get("ttft_s")
                 if ttft_total is None:
                     continue
-            decode_s = row["wall_s"] - ttft_total
-            if decode_s > 0 and row["tokens_out"] > 0:
+            request_wall = row.get("request_wall_s", row.get("wall_s"))
+            if request_wall is None:
+                continue
+            decode_s = request_wall - ttft_total
+            if 0 < decode_s < float("inf") and row["tokens_out"] > 0:
                 decode_speeds.append(row["tokens_out"] / decode_s)
-        decode_tok_s = statistics.median(decode_speeds) if decode_speeds else None
 
         by_repeat_acc: dict[int, float | None] = {}
         by_repeat_time: dict[int, float | None] = {}
         for repeat in {r.get("repeat", 0) for r in items}:
             in_repeat = [r for r in items if r.get("repeat", 0) == repeat]
-            timed_in_repeat = [r for r in in_repeat if r.get("wall_s")]
-            if not in_repeat:
-                by_repeat_acc[repeat] = None
-                by_repeat_time[repeat] = None
-                continue
-            by_repeat_acc[repeat] = sum(r["passed"] for r in in_repeat) / len(in_repeat)
+            timed_in_repeat = [
+                r["wall_s"]
+                for r in in_repeat
+                if r.get("wall_s") is not None and 0 <= r["wall_s"] < float("inf")
+            ]
+            by_repeat_acc[repeat] = sum(
+                r["status"] == "VALID" and r["passed"] for r in in_repeat
+            ) / len(in_repeat)
             by_repeat_time[repeat] = (
-                statistics.median(r["wall_s"] for r in timed_in_repeat)
-                if timed_in_repeat
+                statistics.median(timed_in_repeat)
+                if len(timed_in_repeat) == len(in_repeat)
                 else None
             )
 
         repeats_seen = {r.get("repeat") for r in items}
         observed_repeats = repeats if None in repeats_seen else len(repeats_seen)
         task_ids = {r["task"] for r in items if "task" in r}
-        elapsed_s = elapsed_by_load.get(name)
-        priced = price_node_per_hour > 0 and elapsed_s is not None
-        cost_per_task = (
+        elapsed_s = elapsed_by_load.get(
+            (name, cell_concurrency), elapsed_by_load.get(name)
+        )
+        compute_cost = (
             elapsed_s / 3600.0 * price_node_per_hour / attempted
-            if priced and attempted
+            if price_node_per_hour > 0 and elapsed_s is not None
             else None
         )
-        token_priced = price_in + price_out > 0
-        total_token_cost = (
-            sum(
-                r["tokens_in"] * price_in + r["tokens_out"] * price_out
-                for r in with_usage
+        known_cost = 0.0
+        known_tokens = 0
+        cached_price_missing = False
+        cache_write_price_missing = False
+        cache_assumptions = 0
+        for row in items:
+            tin = row.get("known_tokens_in", row.get("tokens_in")) or 0
+            tout = row.get("known_tokens_out", row.get("tokens_out")) or 0
+            cached = row.get("known_cached_tokens", row.get("cached_tokens")) or 0
+            written = (
+                row.get("known_cache_write_tokens", row.get("cache_write_tokens")) or 0
             )
-            / 1e6
+            cached_price_missing |= cached > 0 and price_cached is None
+            cache_write_price_missing |= written > 0 and price_cache_write is None
+            cache_assumptions += bool(
+                row.get(
+                    "cached_tokens_assumed_uncached", row.get("cached_tokens") is None
+                )
+            )
+            known_cost += (
+                max(0, tin - cached - written) * (price_in or 0)
+                + cached * (price_cached or 0)
+                + written * (price_cache_write or 0)
+                + tout * (price_out or 0)
+            ) / 1e6
+            known_tokens += tin + tout
+        rates = (price_in, price_out, price_cached, price_cache_write)
+        any_price = any(rate is not None for rate in rates)
+        token_priced = (
+            price_in is not None
+            and price_out is not None
+            and not cached_price_missing
+            and not cache_write_price_missing
         )
-        total_tokens_used = sum(r["tokens_in"] + r["tokens_out"] for r in with_usage)
-        cost_per_mtok = (
-            total_token_cost / total_tokens_used * 1e6
-            if token_priced and total_tokens_used
+        cost_status = (
+            "UNPRICED"
+            if not any_price
+            else "INCOMPLETE_USAGE"
+            if usage_missing
+            else "INCOMPLETE_PRICING"
+            if not token_priced
+            else "PRICED"
+        )
+        cost_per_task = known_cost / attempted if cost_status == "PRICED" else None
+        throughput = (
+            sum(tokens) / elapsed_s
+            if not output_usage_missing and elapsed_s is not None and elapsed_s > 0
             else None
         )
-
         rows.append(
             {
                 "workload": name,
                 "tasks": len(task_ids) if task_ids else attempted,
                 "attempts": attempted,
                 "valid": len(valid),
-                "accuracy_all": (
-                    round(len(passed) / attempted, 4) if attempted else None
-                ),
-                "accuracy_valid": (
-                    round(len(passed) / len(valid), 4) if valid else None
-                ),
+                "accuracy_all": round(len(passed) / attempted, 4),
+                "accuracy_valid": round(len(passed) / len(valid), 4) if valid else None,
                 "accuracy_spread": _rounded(_spread(by_repeat_acc), 4),
-                "time_per_task_s": round(statistics.median(times), 3)
-                if times
-                else None,
-                "time_per_task_spread_s": _rounded(_spread(by_repeat_time), 3),
-                "censored": censored,
-                "derived_time_per_task_s": round(derived, 3)
-                if derived is not None
-                else None,
-                "derived_label": derived_label,
-                "task_level_output_speed_tok_s": _rounded(task_speed, 3),
-                "aa_output_speed_tok_s": aa_output_speed,
-                "decode_tok_s": round(decode_tok_s, 3)
-                if decode_tok_s is not None
-                else None,
-                "endpoint_error_rate": round(len(endpoint_errors) / attempted, 4)
-                if attempted
-                else None,
-                "check_invalid": check_invalid,
-                "cost_per_task_usd": (
-                    round(cost_per_task, 6) if cost_per_task is not None else None
+                "time_per_task_s": (
+                    _rounded(statistics.median(times), 3) if not time_missing else None
                 ),
-                "cost_label": "NOT-AA(compute cost)",
-                "priced": priced,
+                "time_per_task_mean_s": (
+                    _rounded(statistics.mean(times), 3) if not time_missing else None
+                ),
+                "time_missing": time_missing,
+                "time_per_task_spread_s": _rounded(_spread(by_repeat_time), 3),
+                "censored": sum(bool(r.get("timed_out")) for r in items),
+                "derived_time_per_task_s": _rounded(derived, 3),
+                "derived_label": derived_label,
+                "output_speed_mean_tok_s": _rounded(speed_mean, 3),
+                "output_speed_p50_tok_s": _rounded(speed_p50, 3),
+                "task_level_output_speed_tok_s": _rounded(speed_mean, 3),
+                "known_output_speed_mean_tok_s": (
+                    _rounded(statistics.mean(speeds), 3) if speeds else None
+                ),
+                "known_output_speed_p50_tok_s": (
+                    _rounded(statistics.median(speeds), 3) if speeds else None
+                ),
+                "speed_missing": speed_missing,
+                "speed_excluded": speed_excluded,
+                "throughput_tok_s": _rounded(throughput, 3),
+                "throughput_usage_missing": output_usage_missing,
+                "aa_output_speed_tok_s": aa_output_speed,
+                "decode_tok_s": (
+                    _rounded(statistics.median(decode_speeds), 3)
+                    if decode_speeds
+                    else None
+                ),
+                "endpoint_error_rate": round(endpoint_errors / attempted, 4),
+                "error_rate": round(endpoint_errors / attempted, 4),
+                "http_429": http_429,
+                "http_429_rate": round(http_429 / attempted, 4),
+                "check_invalid": check_invalid,
+                "cost_per_task_usd": _rounded(cost_per_task, 12),
+                "cost_label": "TOKEN_USAGE",
+                "cost_status": cost_status,
+                "priced": token_priced,
+                "known_cost_per_task_usd": (
+                    _rounded(known_cost / attempted, 12) if any_price else None
+                ),
+                "known_cost_label": "LOWER_BOUND(token usage)",
+                "compute_cost_per_task_usd": _rounded(compute_cost, 12),
+                "compute_cost_label": "NOT-AA(compute cost)",
                 "cost_per_mtok_usd": (
-                    round(cost_per_mtok, 6) if cost_per_mtok is not None else None
+                    _rounded(known_cost / known_tokens * 1e6, 9)
+                    if cost_status == "PRICED" and known_tokens
+                    else None
                 ),
                 "token_priced": token_priced,
                 "usage_missing": usage_missing,
-                "truncated": truncated,
-                "turns_per_task": round(statistics.median(turn_counts), 2)
-                if turn_counts
-                else None,
+                "cached_tokens_assumed_uncached": cache_assumptions,
+                "truncated": sum(r.get("finish_reason") == "length" for r in valid),
+                "short_answer": sum(r.get("short_answer") is True for r in items),
+                "turns_per_task": (
+                    _rounded(statistics.median(turn_counts), 2) if turn_counts else None
+                ),
                 "repeats": observed_repeats,
-                "concurrency": concurrency,
+                "concurrency": cell_concurrency,
                 "workload_elapsed_s": _rounded(elapsed_s, 3),
             }
         )
-    return {"concurrency": concurrency, "rows": rows}
+    concurrencies = sorted({r["concurrency"] for r in rows}) or [concurrency]
+    return {
+        "concurrency": concurrencies[0] if len(concurrencies) == 1 else concurrencies,
+        "concurrencies": concurrencies,
+        "rows": rows,
+    }
 
 
 def verdict_lines(summary: dict) -> list[str]:
@@ -1103,18 +1192,11 @@ def verdict_lines(summary: dict) -> list[str]:
         if check_invalid * 10 > row["attempts"]:
             lines.append(
                 f"SUITE-WARN: workload={row['workload']} "
-                f"check_invalid={check_invalid}/{row['attempts']}"
+                f"check_invalid={check_invalid}/{row['attempts']} "
+                f"concurrency={row.get('concurrency')}"
             )
         rate = row.get("endpoint_error_rate")
         rate_text = "n/a" if rate is None else f"{rate:.4f}"
-        if row["valid"] == 0:
-            lines.append(
-                f"SUITE: workload={row['workload']} NOT-RUN tasks={row['tasks']} "
-                f"attempts={row['attempts']} error_rate={rate_text} "
-                f"censored={row.get('censored', 0)} "
-                f"concurrency={row.get('concurrency')}"
-            )
-            continue
         acc_all = "n/a" if row["accuracy_all"] is None else f"{row['accuracy_all']:.4f}"
         acc_valid = (
             "n/a" if row["accuracy_valid"] is None else f"{row['accuracy_valid']:.4f}"
@@ -1126,8 +1208,16 @@ def verdict_lines(summary: dict) -> list[str]:
             if row["time_per_task_s"] is None
             else f"{row['time_per_task_s']:.3f}s"
         )
+        t_mean = row.get("time_per_task_mean_s")
+        t_mean_text = "n/a" if t_mean is None else f"{t_mean:.3f}s"
         t_spread = row.get("time_per_task_spread_s")
         t_spread_text = "n/a" if t_spread is None else f"{t_spread:.3f}s"
+        speed_mean = row.get("output_speed_mean_tok_s")
+        speed_mean_text = "n/a" if speed_mean is None else f"{speed_mean:.3f}"
+        speed_p50 = row.get("output_speed_p50_tok_s")
+        speed_p50_text = "n/a" if speed_p50 is None else f"{speed_p50:.3f}"
+        throughput = row.get("throughput_tok_s")
+        throughput_text = "n/a" if throughput is None else f"{throughput:.3f}"
         d = row.get("derived_time_per_task_s")
         d_text = "n/a" if d is None else f"{d:.3f}s"
         derived_label = row.get("derived_label") or "NOT-AA(no usage)"
@@ -1135,25 +1225,47 @@ def verdict_lines(summary: dict) -> list[str]:
         decode_text = "n/a" if decode is None else f"{decode:.1f}tok/s"
         turns = row.get("turns_per_task")
         turns_text = "n/a" if turns is None else f"{turns:.2f}"
-        c = "UNPRICED" if not row.get("priced") else f"${row['cost_per_task_usd']:.6f}"
+        c = (
+            row.get("cost_status", "UNPRICED")
+            if row.get("cost_per_task_usd") is None
+            else f"${row['cost_per_task_usd']:.12f}"
+        )
         lines.append(
             f"SUITE: workload={row['workload']} accuracy_all={acc_all} "
             f"accuracy_valid={acc_valid} acc_spread={acc_spread_text} "
-            f"time_per_task={t} MEASURED(wall-clock) "
+            f"time_per_task={t} time_per_task_p50={t} "
+            f"time_per_task_mean={t_mean_text} MEASURED(wall-clock) "
+            f"cost_per_task={c} {row.get('cost_label')} "
+            f"error_rate={rate_text} http_429={row.get('http_429', 0)} "
+            f"throughput_tok_s={throughput_text} "
+            f"output_speed_p50_tok_s={speed_p50_text} "
+            f"output_speed_mean_tok_s={speed_mean_text} "
+            f"speed_missing={row.get('speed_missing', 0)} "
+            f"speed_excluded={row.get('speed_excluded', 0)} "
+            f"time_missing={row.get('time_missing', 0)} "
+            f"usage_missing={row.get('usage_missing', 0)} "
+            f"throughput_usage_missing={row.get('throughput_usage_missing', 0)} "
+            f"cached_tokens_assumed_uncached="
+            f"{row.get('cached_tokens_assumed_uncached', 0)} "
             f"censored={row.get('censored', 0)} "
+            f"short_answer={row.get('short_answer', 0)} "
             f"derived_time_per_task={d_text} {derived_label} "
             f"decode_tok_s={decode_text} time_spread={t_spread_text} "
-            f"error_rate={rate_text} usage_missing={row.get('usage_missing', 0)} "
             f"truncated={row.get('truncated', 0)} turns_per_task={turns_text} "
-            f"cost_per_task={c} {row.get('cost_label')} "
             f"valid={row['valid']}/{row['attempts']} tasks={row['tasks']} "
             f"repeats={row['repeats']} concurrency={row.get('concurrency')}"
         )
         if row.get("token_priced") and row.get("cost_per_mtok_usd") is not None:
             lines.append(
                 f"SUITE-COST: workload={row['workload']} "
-                f"cost_per_mtok=${row['cost_per_mtok_usd']:.6f} "
-                "NOT-AA(token prices)"
+                f"cost_per_mtok=${row['cost_per_mtok_usd']:.9f} TOKEN_USAGE "
+                f"concurrency={row.get('concurrency')}"
+            )
+        if row.get("compute_cost_per_task_usd") is not None:
+            lines.append(
+                f"SUITE-COMPUTE: workload={row['workload']} "
+                f"cost_per_task=${row['compute_cost_per_task_usd']:.12f} "
+                f"NOT-AA(compute cost) concurrency={row.get('concurrency')}"
             )
     return lines
 
@@ -1197,7 +1309,22 @@ def _token_count(usage: dict | None, key: str) -> int | None:
 
 
 class EndpointError(RuntimeError):
-    """The endpoint reported an error inside an otherwise successful stream."""
+    """A failed request with its observed timing and any reported usage."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        completion=None,
+        timed_out=False,
+        http_status=None,
+        endpoint_failure=True,
+    ):
+        super().__init__(message)
+        self.completion = completion
+        self.timed_out = timed_out
+        self.http_status = http_status
+        self.endpoint_failure = endpoint_failure
 
 
 class Completion(NamedTuple):
@@ -1208,6 +1335,119 @@ class Completion(NamedTuple):
     ttft_s: float | None
     finish_reason: str | None
     tool_calls: list[dict]
+    cached_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    cached_tokens_assumed_uncached: bool = True
+    usage_complete: bool = True
+
+
+def _usage_count(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+        if number < 0 or float(value) != number:
+            return None
+        return number
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _completion(text, usage, wall_s, ttft_s, finish_reason, tool_calls) -> Completion:
+    usage = usage or {}
+    details = usage.get("prompt_tokens_details") or {}
+    output_details = usage.get("completion_tokens_details") or {}
+    tin = _usage_count(usage.get("prompt_tokens"))
+    tout = _usage_count(usage.get("completion_tokens"))
+    assumed = details.get("cached_tokens") is None
+    cached = 0 if assumed else _usage_count(details.get("cached_tokens"))
+    written = _usage_count(
+        details.get("cache_write_tokens", details.get("created_cache_tokens"))
+    )
+    reasoning = _usage_count(output_details.get("reasoning_tokens"))
+    valid_cache = cached is not None and (tin is None or cached <= tin)
+    valid_write = (
+        written is None
+        or tin is None
+        or (cached is not None and cached + written <= tin)
+    )
+    valid_reasoning = reasoning is None or tout is None or reasoning <= tout
+    return Completion(
+        text,
+        tin if valid_cache and valid_write else None,
+        tout,
+        wall_s,
+        ttft_s,
+        finish_reason,
+        tool_calls,
+        cached if valid_cache else None,
+        reasoning if valid_reasoning else None,
+        written,
+        assumed,
+        tin is not None
+        and tout is not None
+        and valid_cache
+        and valid_write
+        and valid_reasoning,
+    )
+
+
+def _usage_row(completion: Completion) -> dict:
+    complete = (
+        completion.usage_complete
+        and completion.tokens_in is not None
+        and completion.tokens_out is not None
+    )
+    answer = completion.tokens_out
+    verified = completion.reasoning_tokens is not None and answer is not None
+    if verified:
+        answer -= completion.reasoning_tokens
+    return {
+        "tokens_in": completion.tokens_in,
+        "tokens_out": completion.tokens_out,
+        "cached_tokens": completion.cached_tokens,
+        "cache_write_tokens": completion.cache_write_tokens,
+        "reasoning_tokens": completion.reasoning_tokens,
+        "known_tokens_in": completion.tokens_in or 0,
+        "known_tokens_out": completion.tokens_out or 0,
+        "known_cached_tokens": completion.cached_tokens or 0,
+        "known_cache_write_tokens": completion.cache_write_tokens or 0,
+        "cached_tokens_assumed_uncached": completion.cached_tokens_assumed_uncached,
+        "usage_complete": complete,
+        "answer_tokens": answer,
+        "answer_tokens_verified": verified,
+        "answer_tokens_verification": "verified" if verified else "unverified",
+    }
+
+
+def _mark_short_answer(row: dict, settings: dict) -> None:
+    minimum = settings.get("min_answer_tokens", 0)
+    answer = row.get("answer_tokens")
+    row["short_answer"] = answer < minimum if answer is not None else None
+
+
+def _failure_fields(exc: BaseException, timeout_s: float) -> dict:
+    timed_out = _is_timeout(exc)
+    completion = getattr(exc, "completion", None)
+    observed = completion.wall_s if completion else 0.0
+    duration = timeout_s if timed_out else observed
+    fields = _usage_row(completion) if completion else {"usage_complete": False}
+    endpoint_failure = getattr(exc, "endpoint_failure", True)
+    fields.update(
+        status="INVALID",
+        passed=False,
+        invalid_reason="endpoint" if endpoint_failure else "client",
+        endpoint_failure=endpoint_failure,
+        timed_out=timed_out,
+        http_status=getattr(exc, "http_status", None),
+        wall_s=duration,
+        request_wall_s=duration,
+        observed_wall_s=observed,
+        ttft_s=completion.ttft_s if completion else None,
+        error=repr(exc)[:200],
+    )
+    return fields
 
 
 def _merge_tool_call(calls: dict[int, dict], delta: dict) -> None:
@@ -1252,18 +1492,24 @@ def chat_completion(
     model: str,
     messages: list[dict],
     max_tokens: int,
-    timeout_s: int,
+    timeout_s: float,
     tools: list[dict] | None = None,
+    settings: dict | None = None,
 ) -> Completion:
-    """Stream one completion; TTFT is the first content or reasoning token."""
+    """Stream one completion, preserving failure timing and reported token usage."""
+    settings = settings or {}
     payload = {
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0,
+        "temperature": settings.get("temperature", 0),
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+    if settings.get("top_p") is not None:
+        payload["top_p"] = settings["top_p"]
+    if settings.get("reasoning_effort", "default") != "default":
+        payload["reasoning_effort"] = settings["reasoning_effort"]
     if tools:
         payload["tools"] = tools
     request = urllib.request.Request(
@@ -1278,61 +1524,78 @@ def chat_completion(
     ttft = None
     finish_reason = None
     streamed_calls: dict[int, dict] = {}
-    with urllib.request.urlopen(request, timeout=timeout_s) as response:
-        for raw_line in response:
-            line = raw_line.decode("utf-8", "replace").strip()
-            if not line or line.startswith(":"):
-                continue
-            if not line.startswith("data:"):
-                raw.append(line)
-                continue
-            data = line[len("data:") :].strip()
-            if data == "[DONE]":
-                break
-            try:
-                payload = json.loads(data)
-            except ValueError:
-                continue
-            if payload.get("error") is not None:
-                raise EndpointError(f"stream error: {payload['error']}")
-            if payload.get("usage") is not None:
-                usage = payload["usage"]
-            for choice in payload.get("choices") or []:
-                if choice.get("finish_reason"):
-                    finish_reason = choice["finish_reason"]
-                delta = choice.get("delta") or {}
-                if delta_has_output(delta) and ttft is None:
-                    ttft = time.monotonic() - started
-                if delta.get("content"):
-                    parts.append(delta["content"])
-                for call in delta.get("tool_calls") or []:
-                    if isinstance(call, dict):
-                        _merge_tool_call(streamed_calls, call)
-    wall = time.monotonic() - started
+    calls = []
 
-    calls = [streamed_calls[index] for index in sorted(streamed_calls)]
-    if not parts and not calls and raw:
-        payload = json.loads("".join(raw))
-        if payload.get("error") is not None:
-            raise EndpointError(f"endpoint error: {payload['error']}")
-        choice = (payload.get("choices") or [{}])[0]
-        if payload.get("usage") is not None:
-            usage = payload["usage"]
-        finish_reason = choice.get("finish_reason") or finish_reason
-        message = choice.get("message") or {}
-        parts = [message.get("content") or ""]
-        calls = _normalise_tool_calls(message.get("tool_calls"))
-        ttft = None
+    def snapshot() -> Completion:
+        return _completion(
+            "".join(parts),
+            usage,
+            time.monotonic() - started,
+            ttft,
+            finish_reason,
+            calls or [streamed_calls[i] for i in sorted(streamed_calls)],
+        )
 
-    return Completion(
-        text="".join(parts),
-        tokens_in=_token_count(usage, "prompt_tokens"),
-        tokens_out=_token_count(usage, "completion_tokens"),
-        wall_s=wall,
-        ttft_s=ttft,
-        finish_reason=finish_reason,
-        tool_calls=calls,
-    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            for raw_line in response:
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line or line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    raw.append(line)
+                    continue
+                data = line[len("data:") :].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                if chunk.get("usage") is not None:
+                    usage = chunk["usage"]
+                if chunk.get("error") is not None:
+                    raise EndpointError(f"stream error: {chunk['error']}")
+                for choice in chunk.get("choices") or []:
+                    if choice.get("finish_reason"):
+                        finish_reason = choice["finish_reason"]
+                    delta = choice.get("delta") or {}
+                    if delta_has_output(delta) and ttft is None:
+                        ttft = time.monotonic() - started
+                    if delta.get("content"):
+                        parts.append(delta["content"])
+                    for call in delta.get("tool_calls") or []:
+                        if isinstance(call, dict):
+                            _merge_tool_call(streamed_calls, call)
+        calls = [streamed_calls[i] for i in sorted(streamed_calls)]
+        if not parts and not calls and raw:
+            body = json.loads("".join(raw))
+            if body.get("usage") is not None:
+                usage = body["usage"]
+            if body.get("error") is not None:
+                raise EndpointError(f"endpoint error: {body['error']}")
+            choice = (body.get("choices") or [{}])[0]
+            finish_reason = choice.get("finish_reason") or finish_reason
+            message = choice.get("message") or {}
+            parts = [message.get("content") or ""]
+            calls = _normalise_tool_calls(message.get("tool_calls"))
+            ttft = None
+        return snapshot()
+    except Exception as exc:
+        status = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+        if isinstance(exc, urllib.error.HTTPError):
+            with contextlib.suppress(ValueError, OSError):
+                body = json.loads(exc.read())
+                if body.get("usage") is not None:
+                    usage = body["usage"]
+        endpoint_failure = status is None or status in (408, 429) or status >= 500
+        raise EndpointError(
+            f"{type(exc).__name__}: {exc}",
+            completion=snapshot(),
+            timed_out=_is_timeout(exc) or status == 408,
+            http_status=status,
+            endpoint_failure=endpoint_failure,
+        ) from exc
 
 
 def _messages(task: dict) -> list[dict]:
@@ -1349,6 +1612,18 @@ def _new_row(workload: dict, index: int, repeat: int) -> dict:
         "status": "VALID",
         "passed": False,
         "wall_s": 0.0,
+        "request_wall_s": 0.0,
+        "usage_complete": False,
+        "endpoint_failure": False,
+        "http_status": None,
+        "known_tokens_in": 0,
+        "known_tokens_out": 0,
+        "known_cached_tokens": 0,
+        "known_cache_write_tokens": 0,
+        "cached_tokens_assumed_uncached": True,
+        "answer_tokens": None,
+        "answer_tokens_verified": False,
+        "short_answer": None,
         "ttft_s": None,
         "tokens_in": None,
         "tokens_out": None,
@@ -1365,7 +1640,9 @@ def _requirement_problems(task: dict) -> list[str]:
 
 
 def _is_timeout(exc: BaseException) -> bool:
-    if isinstance(exc, (TimeoutError, socket.timeout)):
+    if getattr(exc, "timed_out", False) or isinstance(
+        exc, (TimeoutError, socket.timeout)
+    ):
         return True
     reason = getattr(exc, "reason", None)
     return isinstance(reason, (TimeoutError, socket.timeout))
@@ -1403,8 +1680,11 @@ def run_tool_task(
     max_tokens: int,
     timeout_s: int,
     max_turns: int,
+    settings: dict | None = None,
+    stop_event: threading.Event | None = None,
 ) -> dict:
     """Drive a tool loop against a simulated environment and score the final state."""
+    settings = settings or {}
     row = _new_row(workload, index, repeat)
     row.update(turns=0, turn_ttft_s=[])
     expected = task.get("expected_state")
@@ -1428,21 +1708,60 @@ def run_tool_task(
     messages = _messages(task)
     tools = task.get("tools") or []
     wall_total = 0.0
-    tokens_in = 0
-    tokens_out = 0
+    task_started = time.monotonic()
+    timeout_adjustment = 0.0
+    totals = {
+        key: 0
+        for key in (
+            "known_tokens_in",
+            "known_tokens_out",
+            "known_cached_tokens",
+            "known_cache_write_tokens",
+        )
+    }
     usage_complete = True
+    cached_assumed = False
+    last_completion = None
     turn_ttft = []
     finish_reasons = []
     turns = 0
 
+    def add_usage(completion):
+        nonlocal usage_complete, cached_assumed, last_completion
+        last_completion = completion
+        values = _usage_row(completion)
+        usage_complete = usage_complete and values["usage_complete"]
+        cached_assumed = cached_assumed or values["cached_tokens_assumed_uncached"]
+        for key in totals:
+            totals[key] += values[key]
+
     def finish_row(**fields) -> None:
+        final = (
+            _usage_row(last_completion)
+            if last_completion and not last_completion.tool_calls
+            else {}
+        )
         row.update(
-            wall_s=wall_total,
+            wall_s=max(0.0, time.monotonic() - task_started + timeout_adjustment),
+            request_wall_s=wall_total,
             ttft_s=turn_ttft[0] if turn_ttft else None,
             turns=turns,
             turn_ttft_s=turn_ttft,
-            tokens_in=tokens_in if usage_complete and turns else None,
-            tokens_out=tokens_out if usage_complete and turns else None,
+            tokens_in=totals["known_tokens_in"]
+            if usage_complete and last_completion
+            else None,
+            tokens_out=totals["known_tokens_out"]
+            if usage_complete and last_completion
+            else None,
+            cached_tokens=totals["known_cached_tokens"],
+            cache_write_tokens=totals["known_cache_write_tokens"],
+            cached_tokens_assumed_uncached=cached_assumed,
+            usage_complete=usage_complete and last_completion is not None,
+            answer_tokens=final.get("answer_tokens"),
+            answer_tokens_verified=final.get("answer_tokens_verified", False),
+            answer_tokens_verification=final.get(
+                "answer_tokens_verification", "unverified"
+            ),
             finish_reason=(
                 "length"
                 if "length" in finish_reasons
@@ -1450,36 +1769,45 @@ def run_tool_task(
                 if finish_reasons
                 else None
             ),
+            **totals,
             **fields,
         )
+        _mark_short_answer(row, settings)
 
     hit_max_turns = False
     while True:
+        if stop_event is not None and stop_event.is_set():
+            finish_row(status="INVALID", invalid_reason="interrupted", passed=False)
+            return row
         if turns >= max_turns:
             hit_max_turns = True
             break
         try:
             completion = chat_completion(
-                url, model, messages, max_tokens, timeout_s, tools
+                url, model, messages, max_tokens, timeout_s, tools, settings=settings
             )
-        except Exception as exc:  # endpoint down, timeout, malformed response
-            if _is_timeout(exc):
-                wall_total += timeout_s
+        except Exception as exc:  # Preserve prior turns and failed-request usage.
+            failure = _failure_fields(exc, timeout_s)
+            wall_total += failure["request_wall_s"]
+            timeout_adjustment = failure["wall_s"] - failure.get("observed_wall_s", 0)
+            partial = getattr(exc, "completion", None)
+            if partial is not None:
+                add_usage(partial)
+            else:
+                usage_complete = False
             finish_row(
                 status="INVALID",
-                invalid_reason="endpoint",
-                timed_out=_is_timeout(exc),
-                error=repr(exc)[:200],
+                invalid_reason=failure["invalid_reason"],
+                endpoint_failure=failure["endpoint_failure"],
+                timed_out=failure["timed_out"],
+                http_status=failure["http_status"],
+                error=failure["error"],
             )
             return row
         turns += 1
         wall_total += completion.wall_s
         turn_ttft.append(completion.ttft_s)
-        if completion.tokens_in is None or completion.tokens_out is None:
-            usage_complete = False
-        else:
-            tokens_in += completion.tokens_in
-            tokens_out += completion.tokens_out
+        add_usage(completion)
         if completion.finish_reason:
             finish_reasons.append(completion.finish_reason)
 
@@ -1543,6 +1871,8 @@ def run_workload(
     default_max_turns: int = 16,
     concurrency: int = 1,
     on_row=None,
+    settings: dict | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[dict]:
     """Attempt tasks concurrently, returning rows in (repeat, task) order.
 
@@ -1553,6 +1883,14 @@ def run_workload(
         raise ValueError("concurrency must be at least 1")
     scorer_name = workload["scorer"]
     multi_step = workload.get("kind") == "multi-step"
+    settings = {
+        "temperature": workload.get("temperature", 0),
+        "reasoning_effort": workload.get("reasoning_effort", "default"),
+        "top_p": workload.get("top_p"),
+        "min_answer_tokens": workload.get("min_answer_tokens", 0),
+        **(settings or {}),
+    }
+    stop_event = stop_event or threading.Event()
 
     def run_attempt(repeat: int, index: int, task: dict) -> dict:
         max_tokens = task.get("max_tokens", default_max_tokens)
@@ -1577,29 +1915,25 @@ def run_workload(
                 max_tokens,
                 timeout_s,
                 max_turns,
+                settings=settings,
+                stop_event=stop_event,
             )
 
         try:
             completion = chat_completion(
-                url, model, _messages(task), max_tokens, timeout_s
+                url, model, _messages(task), max_tokens, timeout_s, settings=settings
             )
-        except Exception as exc:  # endpoint down, timeout, malformed response
-            timed_out = _is_timeout(exc)
-            row.update(
-                status="INVALID",
-                invalid_reason="endpoint",
-                timed_out=timed_out,
-                wall_s=timeout_s if timed_out else 0.0,
-                error=repr(exc)[:200],
-            )
+        except Exception as exc:
+            row.update(_failure_fields(exc, timeout_s))
             return row
         row.update(
+            **_usage_row(completion),
             wall_s=completion.wall_s,
+            request_wall_s=completion.wall_s,
             ttft_s=completion.ttft_s,
-            tokens_in=completion.tokens_in,
-            tokens_out=completion.tokens_out,
             finish_reason=completion.finish_reason,
         )
+        _mark_short_answer(row, settings)
 
         try:
             if scorer_name == "test-pass":
@@ -1627,26 +1961,54 @@ def run_workload(
         return row
 
     results: dict[tuple[int, int], dict] = {}
+    attempts = iter(
+        (repeat, index, task)
+        for repeat in range(repeats)
+        for index, task in enumerate(tasks)
+    )
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = {
-            executor.submit(run_attempt, repeat, index, task): (repeat, index)
-            for repeat in range(repeats)
-            for index, task in enumerate(tasks)
-        }
-        for future in as_completed(futures):
-            repeat, index = futures[future]
-            try:
-                row = future.result()
-            except Exception as exc:  # never let one attempt kill the workload
-                row = _new_row(workload, index, repeat)
-                row.update(
-                    status="INVALID",
-                    invalid_reason="check",
-                    detail=f"attempt error: {type(exc).__name__}: {exc}",
+        futures = {}
+
+        def replenish():
+            while len(futures) < concurrency and not stop_event.is_set():
+                attempt = next(attempts, None)
+                if attempt is None:
+                    break
+                repeat, index, task = attempt
+                futures[executor.submit(run_attempt, repeat, index, task)] = (
+                    repeat,
+                    index,
                 )
-            results[(repeat, index)] = row
-            if on_row is not None:
-                on_row(row)
+
+        replenish()
+        while futures:
+            finished, _ = wait(futures, timeout=0.05, return_when=FIRST_COMPLETED)
+            for future in finished:
+                repeat, index = futures.pop(future)
+                if future.cancelled():
+                    continue
+                try:
+                    row = future.result()
+                except Exception as exc:
+                    row = _new_row(workload, index, repeat)
+                    row.update(
+                        status="INVALID",
+                        invalid_reason="check",
+                        detail=f"attempt error: {type(exc).__name__}: {exc}",
+                    )
+                row["concurrency"] = concurrency
+                row["evaluation"] = {
+                    **settings,
+                    "max_tokens": tasks[index].get("max_tokens", default_max_tokens),
+                }
+                results[(repeat, index)] = row
+                if on_row is not None:
+                    on_row(row)
+            if stop_event.is_set():
+                for future in futures:
+                    future.cancel()
+            else:
+                replenish()
     return [results[key] for key in sorted(results)]
 
 
@@ -1687,6 +2049,115 @@ def stop_notify(process: subprocess.Popen | None) -> None:
         process.wait()
 
 
+_SETTING_DEFAULTS = {
+    "temperature": 0,
+    "top_p": None,
+    "reasoning_effort": "default",
+    "max_tokens": 32768,
+    "min_answer_tokens": 0,
+}
+_PRICE_KEYS = (
+    "price_input_per_mtok",
+    "price_cached_input_per_mtok",
+    "price_output_per_mtok",
+    "price_cache_write_per_mtok",
+)
+
+
+def parse_concurrencies(text: str) -> list[int]:
+    try:
+        levels = [int(part.strip()) for part in text.split(",")]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "concurrency must be positive integers"
+        ) from exc
+    if not levels or any(level < 1 for level in levels):
+        raise argparse.ArgumentTypeError("concurrency must be at least 1")
+    if len(set(levels)) != len(levels):
+        raise argparse.ArgumentTypeError("concurrency levels must be distinct")
+    return levels
+
+
+def resolve_settings(suite: dict, workload: dict, args) -> dict:
+    profile_name = args.profile or suite.get("profile", "default")
+    profiles = suite.get("profiles") or {"default": {}}
+    if profile_name not in profiles:
+        raise ValueError(f"unknown evaluation profile: {profile_name}")
+    profile = profiles[profile_name]
+    resolved = dict(_SETTING_DEFAULTS)
+    sources = dict.fromkeys(resolved, "legacy")
+    layers = [("profile", profile), ("suite", suite), ("workload", workload)]
+    if args.profile is not None:
+        layers.append(("CLI profile", profile))
+    layers.append(
+        (
+            "CLI",
+            {
+                key: value
+                for key in resolved
+                if (value := getattr(args, key, None)) is not None
+            },
+        )
+    )
+    for source, layer in layers:
+        for key in resolved:
+            if key in layer and (layer[key] is not None or key == "top_p"):
+                resolved[key] = layer[key]
+                sources[key] = source
+    temperature = resolved["temperature"]
+    top_p = resolved["top_p"]
+    if (
+        not isinstance(temperature, (int, float))
+        or not math.isfinite(temperature)
+        or not 0 <= temperature <= 2
+    ):
+        raise ValueError("temperature must be finite and between 0 and 2")
+    if top_p is not None and (
+        not isinstance(top_p, (int, float))
+        or not math.isfinite(top_p)
+        or not 0 < top_p <= 1
+    ):
+        raise ValueError("top_p must be finite and in (0, 1]")
+    if resolved["reasoning_effort"] not in ("default", "high", "max"):
+        raise ValueError("reasoning_effort must be default, high, or max")
+    for key, minimum in (("max_tokens", 1), ("min_answer_tokens", 0)):
+        value = resolved[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{key} must be an integer >= {minimum}")
+    verification = dict(profile.get("verification") or {})
+    for key, value in resolved.items():
+        if key not in profile or value != profile.get(key):
+            verification[key] = "unverified override or local diagnostic"
+    return {
+        **resolved,
+        "profile": profile_name,
+        "aa_verified": False,
+        "verification": verification,
+        "provenance": sources,
+    }
+
+
+def resolve_prices(suite: dict, selected: str | None) -> dict:
+    name = selected or suite.get("price_profile")
+    prices = {key: suite.get(key) for key in _PRICE_KEYS}
+    metadata = {}
+    if name is not None:
+        profiles = suite.get("price_profiles") or {}
+        if name not in profiles:
+            raise ValueError(f"unknown price profile: {name}")
+        metadata = dict(profiles[name])
+        prices.update({key: metadata.get(key) for key in _PRICE_KEYS})
+    for key, value in prices.items():
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError(f"{key} must be a finite nonnegative price or null")
+    return {**metadata, **prices, "profile": name}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1699,123 +2170,206 @@ def main() -> int:
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=32768,
-        help="default per-completion cap; a workload or task may override it",
+        default=None,
+        help="override the inherited completion cap",
     )
-    parser.add_argument(
-        "--max-turns",
-        type=int,
-        default=16,
-        help="default tool-use turn cap; a workload or task may override it",
-    )
-    parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--max-turns", type=int, default=16)
+    parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument(
         "--concurrency",
-        type=int,
-        default=1,
-        help="concurrent task attempts per workload",
+        type=parse_concurrencies,
+        default="1,10",
+        help="comma-separated task concurrency levels (default: 1,10)",
     )
     parser.add_argument(
-        "--notify",
-        action="store_true",
-        help="start the progress notifier even without SUPERINFER_NOTIFY_WEBHOOK",
+        "--profile", help="evaluation profile from the suite: default, max, or aa"
     )
+    parser.add_argument(
+        "--price-profile", help="explicit model-token pricing profile from the suite"
+    )
+    parser.add_argument("--temperature", type=float, default=None)
+    parser.add_argument("--top-p", type=float, default=None)
+    parser.add_argument(
+        "--reasoning-effort", choices=("default", "high", "max"), default=None
+    )
+    parser.add_argument("--notify", action="store_true")
     parser.add_argument(
         "--aa-output-speed",
         type=float,
         default=None,
         help=(
-            "output tok/s measured on the sweep's c=1 cells; enables "
-            "DERIVED(AA-v3). Without it the derived time is NOT-AA."
+            "externally measured c=1 output tok/s for the separate "
+            "AA-v3 derived-time diagnostic"
         ),
     )
     args = parser.parse_args()
-    if args.concurrency < 1:
-        parser.error("--concurrency must be at least 1")
-    if args.aa_output_speed is not None and args.aa_output_speed <= 0:
-        parser.error("--aa-output-speed must be positive")
+    try:
+        if not math.isfinite(args.timeout) or args.timeout <= 0:
+            raise ValueError("--timeout must be finite and positive")
+        if args.max_turns < 1:
+            raise ValueError("--max-turns must be positive")
+        if args.aa_output_speed is not None and (
+            not math.isfinite(args.aa_output_speed) or args.aa_output_speed <= 0
+        ):
+            raise ValueError("--aa-output-speed must be finite and positive")
+        suite = json.loads(args.suite.read_text())
+        configurations = [
+            resolve_settings(suite, workload, args) for workload in suite["workloads"]
+        ]
+        prices = resolve_prices(suite, args.price_profile)
+        suite_repeats = int(suite.get("repeats", 1))
+        price_node_per_hour = float(suite.get("price_node_per_hour", 0) or 0)
+        if not math.isfinite(price_node_per_hour) or price_node_per_hour < 0:
+            raise ValueError("price_node_per_hour must be finite and nonnegative")
+    except (ValueError, TypeError) as exc:
+        parser.error(str(exc))
 
-    suite = json.loads(args.suite.read_text())
-    suite_repeats = int(suite.get("repeats", 1))
-    price_node_per_hour = float(suite.get("price_node_per_hour", 0.0))
     args.out.mkdir(parents=True, exist_ok=True)
-    notifier = start_notify(args.out, args.notify)
-    if notifier is not None:
-        atexit.register(stop_notify, notifier)
+    stop_event = threading.Event()
+    previous_sigint = None
+    if threading.current_thread() is threading.main_thread():
+        previous_sigint = signal.signal(
+            signal.SIGINT, lambda _signum, _frame: stop_event.set()
+        )
+    notifier = None
     results: list[dict] = []
-    elapsed_by_load: dict[str, float] = {}
-    tasks_path = args.out / "tasks.jsonl"
-    with tasks_path.open("w", encoding="utf-8") as tasks_file:
+    elapsed_by_cell = {}
+    cell_settings = {}
+    current_cell = None
+    summary = {}
 
-        def write_row(row: dict) -> None:
-            tasks_file.write(json.dumps(row) + "\n")
-            tasks_file.flush()
+    def summarize() -> dict:
+        output = aggregate(
+            results,
+            price_in=prices["price_input_per_mtok"],
+            price_out=prices["price_output_per_mtok"],
+            price_cached=prices["price_cached_input_per_mtok"],
+            price_cache_write=prices["price_cache_write_per_mtok"],
+            repeats=suite_repeats,
+            concurrency=args.concurrency[0],
+            price_node_per_hour=price_node_per_hour,
+            workload_elapsed_s=elapsed_by_cell,
+            aa_output_speed=args.aa_output_speed,
+        )
+        output.update(
+            profile=args.profile or suite.get("profile", "default"),
+            price_profile=prices.get("profile"),
+            pricing=prices,
+            aa_verified=False,
+            interrupted=stop_event.is_set(),
+            concurrencies=args.concurrency,
+            concurrency=args.concurrency[0]
+            if len(args.concurrency) == 1
+            else args.concurrency,
+        )
+        for row in output["rows"]:
+            row["evaluation"] = cell_settings[(row["workload"], row["concurrency"])]
+        return output
 
-        for workload in suite["workloads"]:
-            tasks = load_workload(workload, args.root)
-            if not tasks:
-                print(
-                    f"SUITE: workload={workload['name']} NOT-RUN "
-                    f"dataset missing at {workload['dataset']}"
+    try:
+        notifier = start_notify(args.out, args.notify)
+        if notifier is not None:
+            atexit.register(stop_notify, notifier)
+        with (args.out / "tasks.jsonl").open("w", encoding="utf-8") as tasks_file:
+
+            def write_row(row: dict) -> None:
+                tasks_file.write(json.dumps(row) + "\n")
+                tasks_file.flush()
+
+            for workload, settings in zip(suite["workloads"], configurations):
+                if stop_event.is_set():
+                    break
+                tasks = load_workload(workload, args.root)
+                if not tasks:
+                    for concurrency in args.concurrency:
+                        print(
+                            f"SUITE: workload={workload['name']} "
+                            f"concurrency={concurrency} NOT-RUN "
+                            f"dataset missing at {workload['dataset']}",
+                            flush=True,
+                        )
+                    continue
+                requires = workload_requirements(tasks)
+                missing = {
+                    spec: problem
+                    for spec in requires
+                    if (problem := requirement_problem(spec))
+                }
+                status = (
+                    f"ok={len(requires) - len(missing)}/{len(requires)}"
+                    if requires
+                    else "none"
                 )
-                continue
-            requires = workload_requirements(tasks)
-            problems = {spec: requirement_problem(spec) for spec in requires}
-            missing = {spec: problem for spec, problem in problems.items() if problem}
-            if requires:
-                status = f"ok={len(requires) - len(missing)}/{len(requires)}"
                 if missing:
                     status += " missing=" + "; ".join(
                         f"{spec} ({problem})" for spec, problem in missing.items()
                     )
-            else:
-                status = "none"
-            print(f"SUITE-REQUIRES: workload={workload['name']} {status}")
-            repeats = max(1, int(workload.get("repeats", suite_repeats)))
-            max_tokens = int(workload.get("max_tokens", args.max_tokens))
-            max_turns = int(workload.get("max_turns", args.max_turns))
-            dataset = args.root / workload["dataset"]
-            sha_text = f"sha256={sha256_file(dataset)}"
-            if dataset.suffix == ".gz":
-                sha_text += f" uncompressed_sha256={sha256_gzip_content(dataset)}"
-            print(
-                f"SUITE-LOAD: workload={workload['name']} tasks={len(tasks)} "
-                f"repeats={repeats} concurrency={args.concurrency} {sha_text}"
-            )
-            started = time.monotonic()
-            results.extend(
-                run_workload(
-                    workload,
-                    tasks,
-                    args.url,
-                    args.model,
-                    args.root,
-                    max_tokens,
-                    args.timeout,
-                    repeats,
-                    max_turns,
-                    concurrency=args.concurrency,
-                    on_row=write_row,
+                print(
+                    f"SUITE-REQUIRES: workload={workload['name']} {status}", flush=True
                 )
-            )
-            elapsed_by_load[workload["name"]] = time.monotonic() - started
-
-    summary = aggregate(
-        results,
-        suite.get("price_input_per_mtok", 0.0),
-        suite.get("price_output_per_mtok", 0.0),
-        suite_repeats,
-        concurrency=args.concurrency,
-        price_node_per_hour=price_node_per_hour,
-        workload_elapsed_s=elapsed_by_load,
-        aa_output_speed=args.aa_output_speed,
-    )
-    (args.out / "summary.json").write_text(json.dumps(summary, indent=1))
-    for line in verdict_lines(summary):
-        print(line)
-    print(f"SUITE-DONE: tasks={len(results)} out={args.out}")
-    stop_notify(notifier)
-    return 0
+                repeats = max(1, int(workload.get("repeats", suite_repeats)))
+                max_turns = int(workload.get("max_turns", args.max_turns))
+                dataset = args.root / workload["dataset"]
+                hashes = f"sha256={sha256_file(dataset)}"
+                if dataset.suffix == ".gz":
+                    hashes += f" uncompressed_sha256={sha256_gzip_content(dataset)}"
+                for concurrency in args.concurrency:
+                    if stop_event.is_set():
+                        break
+                    current_cell = (workload["name"], concurrency)
+                    cell_settings[current_cell] = settings
+                    print(
+                        f"SUITE-LOAD: workload={workload['name']} tasks={len(tasks)} "
+                        f"repeats={repeats} concurrency={concurrency} "
+                        f"profile={settings['profile']} {hashes}",
+                        flush=True,
+                    )
+                    started = time.monotonic()
+                    rows = run_workload(
+                        workload,
+                        tasks,
+                        args.url,
+                        args.model,
+                        args.root,
+                        settings["max_tokens"],
+                        args.timeout,
+                        repeats,
+                        max_turns,
+                        concurrency=concurrency,
+                        on_row=write_row,
+                        settings=settings,
+                        stop_event=stop_event,
+                    )
+                    elapsed_by_cell[current_cell] = time.monotonic() - started
+                    results.extend(rows)
+                    summary = summarize()
+                    (args.out / "summary.json").write_text(
+                        json.dumps(summary, indent=1) + "\n"
+                    )
+                    if stop_event.is_set():
+                        break
+            if stop_event.is_set():
+                write_row(
+                    {
+                        "status": "INTERRUPTED",
+                        "workload": current_cell[0] if current_cell else None,
+                        "concurrency": current_cell[1] if current_cell else None,
+                        "completed": len(results),
+                    }
+                )
+        summary = summarize()
+        (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+        for line in verdict_lines(summary):
+            print(line, flush=True)
+        if stop_event.is_set():
+            print(f"SUITE-INTERRUPTED: tasks={len(results)} out={args.out}", flush=True)
+            return 130
+        print(f"SUITE-DONE: tasks={len(results)} out={args.out}", flush=True)
+        return 0
+    finally:
+        if previous_sigint is not None:
+            signal.signal(signal.SIGINT, previous_sigint)
+        stop_notify(notifier)
 
 
 if __name__ == "__main__":

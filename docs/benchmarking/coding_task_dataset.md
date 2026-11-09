@@ -49,6 +49,9 @@ the repository, not from a downloaded source directory.
 
 ## Task contract and dependencies
 
+Coding rows omit `max_tokens` and inherit the workload's generation budget
+(32768 in the shipped suite). No row imposes a lower coding-specific cap.
+
 Each task includes its exact function signature, upstream input preconditions,
 two original example assertions, and an instruction to return only Python code.
 Appending the declared preconditions is an explicit change from stock MBPP

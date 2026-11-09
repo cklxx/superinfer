@@ -219,7 +219,6 @@ def make_task(record: dict) -> tuple[dict, str, str]:
         "files": {"test_solution.py": test, "conftest.py": GUARDS},
         "reference": "test_solution.py",
         "check": "pytest",
-        "max_tokens": 2048,
     }
     wrong = f"{signature}\n    return None\n"
     return task, record["code"], wrong

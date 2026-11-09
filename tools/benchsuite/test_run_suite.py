@@ -34,6 +34,12 @@ _bspec.loader.exec_module(bt)
 # ---------------------------------------------------------------- fake endpoint
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        from contextlib import suppress
+
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self._respond()
+
+    def _respond(self):
         size = int(self.headers.get("Content-Length", 0))
         request = json.loads(self.rfile.read(size))
         with self.server.lock:
@@ -44,6 +50,17 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if callable(script):
             script = script(request)
+        time.sleep(script.get("header_delay", 0.0))
+        status = script.get("status", 200)
+        if status != 200:
+            payload = script.get("body", {"error": {"message": "scripted failure"}})
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if script.get("mode") == "json":
             payload = {
                 "choices": [
@@ -104,7 +121,8 @@ class FakeEndpoint:
         return self.server.requests
 
     def push(self, *scripts):
-        self.server.scripts.extend(scripts)
+        with self.server.lock:
+            self.server.scripts.extend(scripts)
 
     def close(self):
         self.server.shutdown()
@@ -939,6 +957,7 @@ def _row(
     invalid_reason=None,
     task=None,
     finish_reason=None,
+    **extra,
 ):
     row = {
         "workload": workload,
@@ -956,6 +975,7 @@ def _row(
         row["invalid_reason"] = invalid_reason
     if task is not None:
         row["task"] = task
+    row.update(extra)
     return row
 
 
@@ -975,49 +995,74 @@ def test_aggregate_reports_accuracy_time_cost_and_counts_invalid_as_not_passed()
     assert row["valid"] == 2
     assert row["accuracy_valid"] == 0.5
     assert row["accuracy_all"] == round(1 / 3, 4)  # the INVALID attempt counts
-    assert row["time_per_task_s"] == 2.0  # median of the two valid walls
-    assert row["cost_per_task_usd"] == round(1.0 / 3, 6)
-    assert row["cost_label"] == "NOT-AA(compute cost)"
+    assert row["time_per_task_s"] == 2.0  # every attempted wall is included
+    assert row["time_per_task_mean_s"] == 2.0
+    assert row["cost_per_task_usd"] is None
+    assert row["cost_status"] == "UNPRICED"
+    assert row["compute_cost_per_task_usd"] == round(1.0 / 3, 12)
+    assert row["cost_label"] == "TOKEN_USAGE"
+    assert row["compute_cost_label"] == "NOT-AA(compute cost)"
 
 
-def test_cost_per_task_uses_node_wall_time_and_survives_concurrency():
+def test_compute_cost_uses_node_wall_time_without_replacing_token_cost():
     rows = [_row("math", True, 1.0, task=task) for task in range(4)]
     summary = rs.aggregate(
         rows,
         repeats=1,
         concurrency=4,
+        price_in=3.0,
+        price_out=15.0,
         price_node_per_hour=2.0,
         workload_elapsed_s={"math": 1800.0},
     )
     row = summary["rows"][0]
-    assert row["cost_per_task_usd"] == round(0.5 * 2.0 / 4, 6)
+    assert row["cost_per_task_usd"] == 0.00105
+    assert row["compute_cost_per_task_usd"] == 0.5 * 2.0 / 4
+    assert row["concurrency"] == summary["concurrency"] == 4
+    assert summary["concurrencies"] == [4]
+    lines = rs.verdict_lines(summary)
+    assert "cost_per_task=$0.001050000000 TOKEN_USAGE" in lines[0]
+    assert any(
+        line.startswith("SUITE-COMPUTE:") and "NOT-AA(compute cost)" in line
+        for line in lines
+    )
 
 
-def test_token_prices_only_produce_the_separately_labelled_per_mtok_line():
+def test_token_prices_produce_the_primary_per_attempt_cost():
     rows = [_row("math", True, 1.0, tin=100, tout=50)]
     summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
     row = summary["rows"][0]
-    assert row["priced"] is False and row["cost_per_task_usd"] is None
+    assert row["priced"] is True
+    assert row["cost_per_task_usd"] == 0.00105
+    assert row["cost_label"] == "TOKEN_USAGE"
     assert row["token_priced"] is True
-    assert row["cost_per_mtok_usd"] == round((100 * 3 + 50 * 15) / 150, 6)
-    lines = rs.verdict_lines(summary)
-    assert any(
-        "SUITE-COST:" in line and "NOT-AA(token prices)" in line for line in lines
-    )
+    assert row["cost_per_mtok_usd"] == (100 * 3 + 50 * 15) / 150
+    assert any("SUITE-COST:" in line for line in rs.verdict_lines(summary))
 
 
 def test_without_a_price_cost_is_none_rather_than_a_plausible_rate():
-    summary = rs.aggregate(
-        [_row("math", True, 1.0)], price_in=0.0, price_out=0.0, repeats=1
-    )
+    summary = rs.aggregate([_row("math", True, 1.0)], repeats=1)
     assert summary["rows"][0]["cost_per_task_usd"] is None
+    assert summary["rows"][0]["priced"] is False
     assert "UNPRICED" in "\n".join(rs.verdict_lines(summary))
 
 
-def test_a_workload_with_no_valid_task_prints_not_run_not_zero_accuracy():
-    summary = rs.aggregate([_row("tool-use", False, 0.0, status="INVALID")], 0, 0, 1)
+def test_explicit_zero_token_prices_mean_free_not_unpriced():
+    summary = rs.aggregate(
+        [_row("math", True, 1.0)], price_in=0.0, price_out=0.0, repeats=1
+    )
+    row = summary["rows"][0]
+    assert row["cost_per_task_usd"] == 0
+    assert row["priced"] is True and row["cost_status"] == "PRICED"
+    assert "cost_per_task=$0.000000000000" in rs.verdict_lines(summary)[0]
+
+
+def test_an_all_invalid_attempted_cell_reports_zero_accuracy_not_not_run():
+    summary = rs.aggregate([_row("tool-use", False, 0.0, status="INVALID")])
     line = rs.verdict_lines(summary)[0]
-    assert "NOT-RUN" in line and "accuracy" not in line
+    assert "NOT-RUN" not in line
+    assert "accuracy_all=0.0000" in line and "accuracy_valid=n/a" in line
+    assert "time_per_task=0.000s" in line and "speed_excluded=1" in line
 
 
 def test_verdict_line_carries_provenance_and_the_valid_counts():
@@ -1066,20 +1111,19 @@ def test_derived_time_needs_an_aa_speed_and_never_mixes_medians():
     assert "DERIVED(AA-v3, speed=40tok/s)" in line
 
 
-def test_without_an_aa_speed_the_derived_time_is_labelled_not_aa():
+def test_without_an_aa_speed_no_derived_time_is_invented():
     rows = [
         _row("math", True, 2.0, tout=100, ttft=0.5),
         _row("math", True, 8.0, tout=200, ttft=0.5),
     ]
-    summary = rs.aggregate(rows, 0, 0, repeats=1)
+    summary = rs.aggregate(rows, repeats=1)
     row = summary["rows"][0]
-    pooled = (100 + 200) / (2.0 + 8.0)
-    assert row["task_level_output_speed_tok_s"] == round(pooled, 3)
-    assert row["derived_time_per_task_s"] == round((150 / pooled), 3)
-    assert row["derived_label"].startswith("NOT-AA(ratio-of-sums")
-    line = rs.verdict_lines(summary)[0]
-    assert "DERIVED(AA-v3)" not in line
-    assert "NOT-AA(ratio-of-sums" in line
+    assert row["task_level_output_speed_tok_s"] == 37.5
+    assert row["output_speed_mean_tok_s"] == 37.5
+    assert row["output_speed_p50_tok_s"] == 37.5
+    assert row["derived_time_per_task_s"] is None
+    assert row["derived_label"] == "NOT-AA(no external output speed)"
+    assert "DERIVED(AA-v3)" not in rs.verdict_lines(summary)[0]
 
 
 def test_multi_step_decode_subtracts_every_turns_ttft():
@@ -1102,33 +1146,54 @@ def test_multi_step_decode_subtracts_every_turns_ttft():
     assert summary["rows"][0]["decode_tok_s"] != round(100 / 9.0, 3)
 
 
-def test_missing_usage_is_not_guessed_and_is_excluded_from_cost(endpoint):
-    endpoint.push(_text_script("42", usage=None))
-    task = {"prompt": "answer 42", "reference": "42"}
-    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
-    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
-    assert rows[0]["status"] == "VALID" and rows[0]["passed"]
-    assert rows[0]["tokens_in"] is None and rows[0]["tokens_out"] is None
+def test_missing_usage_is_not_guessed_and_makes_headline_metrics_incomplete():
+    rows = [_row("math", True, 1.0, tin=None, tout=None)]
     summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
     row = summary["rows"][0]
     assert row["usage_missing"] == 1
     assert row["derived_time_per_task_s"] is None
     assert row["derived_label"] == "NOT-AA(no usage)"
     assert row["cost_per_task_usd"] is None
+    assert row["cost_status"] == "INCOMPLETE_USAGE"
+    assert row["known_cost_per_task_usd"] == 0
+    assert row["output_speed_mean_tok_s"] is None
+    assert row["output_speed_p50_tok_s"] is None
+    assert row["speed_missing"] == 1
     line = rs.verdict_lines(summary)[0]
-    assert "usage_missing=1" in line and "UNPRICED" in line
+    assert "usage_missing=1" in line and "INCOMPLETE_USAGE" in line
 
 
-def test_token_cost_and_derived_time_skip_rows_without_usage():
+def test_incomplete_usage_never_shrinks_the_cost_or_speed_denominator():
     rows = [
         _row("math", True, 2.0, tin=100, tout=50),
-        _row("math", True, 2.0, tin=None, tout=None),
+        _row(
+            "math",
+            True,
+            2.0,
+            tin=None,
+            tout=None,
+            known_tokens_in=10,
+            known_tokens_out=20,
+        ),
     ]
-    summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
+    summary = rs.aggregate(
+        rows,
+        price_in=3.0,
+        price_out=15.0,
+        aa_output_speed=40,
+        workload_elapsed_s={"math": 4.0},
+    )
     row = summary["rows"][0]
-    assert row["usage_missing"] == 1
-    assert row["derived_time_per_task_s"] is not None
-    assert row["cost_per_mtok_usd"] == round((100 * 3 + 50 * 15) / 150, 6)
+    assert row["usage_missing"] == row["speed_missing"] == 1
+    assert row["derived_time_per_task_s"] is None
+    assert row["output_speed_mean_tok_s"] is None
+    assert row["output_speed_p50_tok_s"] is None
+    assert row["known_output_speed_mean_tok_s"] == 25
+    assert row["throughput_tok_s"] is None
+    assert row["cost_per_task_usd"] is None
+    assert row["cost_per_mtok_usd"] is None
+    assert row["known_cost_per_task_usd"] == 0.00069
+    assert row["known_cost_label"] == "LOWER_BOUND(token usage)"
 
 
 def test_truncated_answers_are_counted_on_the_suite_line(endpoint):
@@ -1189,7 +1254,9 @@ def test_a_high_check_invalid_rate_prints_a_loud_warning():
         for _ in range(2)
     ] + [_row("code-edit", True, 1.0) for _ in range(8)]
     lines = rs.verdict_lines(rs.aggregate(rows, 0, 0, repeats=1))
-    assert lines[0] == "SUITE-WARN: workload=code-edit check_invalid=2/10"
+    assert lines[0] == (
+        "SUITE-WARN: workload=code-edit check_invalid=2/10 concurrency=1"
+    )
     assert any(line.startswith("SUITE: workload=code-edit") for line in lines)
 
 
@@ -1210,6 +1277,228 @@ def test_endpoint_invalid_does_not_trigger_the_check_warning():
     summary = rs.aggregate(rows, 0, 0, repeats=1)
     assert summary["rows"][0]["check_invalid"] == 0
     assert all(not line.startswith("SUITE-WARN") for line in rs.verdict_lines(summary))
+
+
+def test_attempt_metrics_match_hand_math_including_failures_and_wrong_answers():
+    rows = [
+        _row("math", True, 1, tout=100, concurrency=2),
+        _row("math", False, 2, tout=100, concurrency=2, short_answer=True),
+        _row(
+            "math",
+            False,
+            3,
+            tout=25,
+            status="INVALID",
+            concurrency=2,
+            invalid_reason="endpoint",
+            http_status=429,
+            known_tokens_out=25,
+        ),
+        _row(
+            "math",
+            False,
+            10,
+            tout=0,
+            status="INVALID",
+            concurrency=2,
+            invalid_reason="endpoint",
+            timed_out=True,
+        ),
+    ]
+    summary = rs.aggregate(
+        rows, price_in=0.3, price_out=1.2, workload_elapsed_s={("math", 2): 12}
+    )
+    row = summary["rows"][0]
+    assert row["accuracy_all"] == 0.25 and row["accuracy_valid"] == 0.5
+    assert row["output_speed_mean_tok_s"] == 37.5
+    assert row["task_level_output_speed_tok_s"] == 37.5
+    assert row["output_speed_p50_tok_s"] == 25
+    assert row["time_per_task_mean_s"] == 4
+    assert row["time_per_task_s"] == 2.5
+    assert row["endpoint_error_rate"] == row["error_rate"] == 0.5
+    assert row["http_429"] == 1 and row["http_429_rate"] == 0.25
+    assert row["censored"] == row["short_answer"] == 1
+    assert row["throughput_tok_s"] == round(200 / 12, 3)
+    assert row["cost_per_task_usd"] == 0.0000975
+    line = rs.verdict_lines(summary)[0]
+    for metric in (
+        "accuracy_all=0.2500",
+        "time_per_task_p50=2.500s",
+        "time_per_task_mean=4.000s",
+        "error_rate=0.5000",
+        "http_429=1",
+        "output_speed_mean_tok_s=37.500",
+        "output_speed_p50_tok_s=25.000",
+        "throughput_tok_s=16.667",
+        "concurrency=2",
+    ):
+        assert metric in line
+
+
+def test_all_endpoint_failures_have_zero_speed_even_without_usage_or_duration():
+    rows = [
+        _row(
+            "math",
+            False,
+            0,
+            tin=None,
+            tout=None,
+            status="INVALID",
+            invalid_reason="endpoint",
+            http_status=429,
+        ),
+        _row(
+            "math",
+            False,
+            10,
+            tin=None,
+            tout=None,
+            status="INVALID",
+            invalid_reason="endpoint",
+            timed_out=True,
+        ),
+    ]
+    summary = rs.aggregate(rows, workload_elapsed_s={"math": 10})
+    row = summary["rows"][0]
+    assert row["output_speed_mean_tok_s"] == row["output_speed_p50_tok_s"] == 0
+    assert row["speed_missing"] == row["speed_excluded"] == 0
+    assert row["throughput_tok_s"] == 0 and row["usage_missing"] == 2
+    assert row["time_per_task_s"] == row["time_per_task_mean_s"] == 5
+    assert "accuracy_all=0.0000" in rs.verdict_lines(summary)[0]
+
+
+def test_cells_keep_the_same_task_identity_at_different_concurrencies_separate():
+    rows = [
+        _row("math", True, 1, task=0, concurrency=1),
+        _row("math", False, 2, task=0, concurrency=4),
+        _row("math", True, 4, task=0, repeat=1, concurrency=4),
+    ]
+    summary = rs.aggregate(
+        rows, workload_elapsed_s={("math", 1): 1, ("math", 4): 4, "math": 999}
+    )
+    assert summary["concurrency"] == summary["concurrencies"] == [1, 4]
+    first, second = summary["rows"]
+    assert first["tasks"] == second["tasks"] == 1
+    assert first["attempts"] == 1 and second["attempts"] == 2
+    assert first["accuracy_all"] == 1 and second["accuracy_all"] == 0.5
+    assert first["repeats"] == 1 and second["repeats"] == 2
+    assert first["workload_elapsed_s"] == 1 and second["workload_elapsed_s"] == 4
+    assert first["throughput_tok_s"] == 50 and second["throughput_tok_s"] == 25
+    assert sum(line.startswith("SUITE:") for line in rs.verdict_lines(summary)) == 2
+
+
+def test_cache_pricing_uses_total_output_including_reasoning_and_exact_precision():
+    rows = [
+        _row(
+            "math",
+            True,
+            1,
+            tin=100,
+            tout=100,
+            cached_tokens=40,
+            reasoning_tokens=60,
+            cached_tokens_assumed_uncached=False,
+        ),
+        _row("math", False, 1, tin=200, tout=100),
+    ]
+    row = rs.aggregate(rows, price_in=0.30, price_cached=0.006, price_out=1.20)["rows"][
+        0
+    ]
+    assert row["cost_per_task_usd"] == 0.00015912
+    assert [
+        rs.aggregate([item], price_in=0.30, price_cached=0.006, price_out=1.20)["rows"][
+            0
+        ]["cost_per_task_usd"]
+        for item in rows
+    ] == [0.00013824, 0.00018]
+    assert row["known_cost_per_task_usd"] == 0.00015912
+    assert row["cost_status"] == "PRICED"
+    assert row["cached_tokens_assumed_uncached"] == 1
+    assert row["usage_missing"] == 0
+    assert "cost_per_task=$0.000159120000" in rs.verdict_lines({"rows": [row]})[0]
+
+
+@pytest.mark.parametrize(
+    "extra,prices,expected",
+    [
+        ({}, {"price_in": 0.3}, 0.00003),
+        ({"cached_tokens": 40}, {"price_in": 0.3, "price_out": 1.2}, 0.000138),
+        (
+            {"cache_write_tokens": 40},
+            {"price_in": 0.3, "price_out": 1.2},
+            0.000138,
+        ),
+    ],
+)
+def test_missing_applicable_rates_do_not_understate_primary_cost(
+    extra, prices, expected
+):
+    row = rs.aggregate([_row("math", True, 1, tin=100, tout=100, **extra)], **prices)[
+        "rows"
+    ][0]
+    assert row["cost_per_task_usd"] is None
+    assert row["cost_status"] == "INCOMPLETE_PRICING"
+    assert row["known_cost_per_task_usd"] == expected
+    assert row["priced"] is False
+
+
+def test_cache_write_subset_of_prompt_is_not_double_billed():
+    row = rs.aggregate(
+        [_row("math", True, 1, tin=100, tout=100, cache_write_tokens=40)],
+        price_in=0.3,
+        price_out=1.2,
+        price_cache_write=0.6,
+    )["rows"][0]
+    assert row["cost_per_task_usd"] == 0.000162
+    assert row["cost_status"] == "PRICED"
+
+
+@pytest.mark.parametrize("duration", [None, 0, -1, float("nan"), float("inf")])
+def test_missing_completed_duration_is_not_silently_dropped_from_speed(duration):
+    rows = [
+        _row("math", True, 1, tout=100),
+        _row("math", False, 2, tout=100, request_wall_s=duration),
+    ]
+    row = rs.aggregate(rows)["rows"][0]
+    assert row["output_speed_mean_tok_s"] is None
+    assert row["output_speed_p50_tok_s"] is None
+    assert row["speed_missing"] == 1 and row["speed_excluded"] == 0
+    assert row["known_output_speed_mean_tok_s"] == 100
+
+
+def test_request_speed_and_decode_exclude_local_tools_and_check_invalid_samples():
+    rows = [
+        _row("tool-use", True, 12, tout=100, request_wall_s=2, ttft=1),
+        _row(
+            "tool-use",
+            False,
+            0,
+            status="INVALID",
+            invalid_reason="check",
+            endpoint_failure=False,
+        ),
+        _row(
+            "tool-use",
+            False,
+            3,
+            tin=None,
+            tout=None,
+            status="INVALID",
+            invalid_reason="endpoint",
+            endpoint_failure=True,
+            known_tokens_in=10,
+            known_tokens_out=20,
+            ttft=1,
+        ),
+    ]
+    row = rs.aggregate(rows, price_in=0.3, price_out=1.2)["rows"][0]
+    assert row["output_speed_mean_tok_s"] == row["output_speed_p50_tok_s"] == 25
+    assert row["speed_excluded"] == 1 and row["speed_missing"] == 0
+    assert row["decode_tok_s"] == 100
+    assert row["time_per_task_s"] == 3 and row["time_per_task_mean_s"] == 5
+    assert row["usage_missing"] == 1
+    assert row["cost_per_task_usd"] is None
+    assert row["known_cost_per_task_usd"] == 0.000089
 
 
 # ---------------------------------------------------------------- requirements
@@ -1383,7 +1672,8 @@ def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
         ],
     }
     (tmp_path / "suite.json").write_text(json.dumps(suite))
-    for _ in range(2):
+    levels = [concurrency] if concurrency is not None else [1, 10]
+    for _ in range(2 * len(levels)):
         endpoint.push(_text_script("2"))
     monkeypatch.setattr(
         rs.sys,
@@ -1404,22 +1694,23 @@ def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
     )
     if concurrency is not None:
         rs.sys.argv.extend(["--concurrency", str(concurrency)])
-    expected_concurrency = concurrency or 1
     assert rs.main() == 0
-    assert [request["max_tokens"] for request in endpoint.requests] == [32768, 32768]
+    assert [request["max_tokens"] for request in endpoint.requests] == [32768] * (
+        2 * len(levels)
+    )
     output = capsys.readouterr().out
     assert "SUITE-REQUIRES: workload=math ok=1/1" in output
-    assert (
-        "SUITE-LOAD: workload=math tasks=1 repeats=2 "
-        f"concurrency={expected_concurrency}" in output
-    )
+    for level in levels:
+        assert (
+            f"SUITE-LOAD: workload=math tasks=1 repeats=2 concurrency={level}" in output
+        )
     rows = read_jsonl(tmp_path / "out" / "tasks.jsonl")
-    rows.sort(key=lambda row: (row["repeat"], row["task"]))
-    assert [row["repeat"] for row in rows] == [0, 1]
+    rows.sort(key=lambda row: (row["concurrency"], row["repeat"], row["task"]))
+    assert [row["repeat"] for row in rows] == [0, 1] * len(levels)
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
-    assert summary["rows"][0]["repeats"] == 2
-    assert summary["concurrency"] == expected_concurrency
-    assert summary["rows"][0]["concurrency"] == expected_concurrency
+    assert summary["concurrencies"] == levels
+    assert all(row["repeats"] == 2 for row in summary["rows"])
+    assert [row["concurrency"] for row in summary["rows"]] == levels
 
 
 def test_concurrency_reduces_suite_elapsed_time_without_changing_results(
@@ -1508,7 +1799,7 @@ def test_concurrency_reduces_suite_elapsed_time_without_changing_results(
             {
                 key: value
                 for key, value in row.items()
-                if key not in {"wall_s", "ttft_s"}
+                if key not in {"wall_s", "request_wall_s", "ttft_s", "concurrency"}
             }
             for row in rows
         ]
@@ -1539,7 +1830,7 @@ def test_concurrency_below_one_is_rejected_before_running(
     with pytest.raises(SystemExit) as exc:
         rs.main()
     assert exc.value.code == 2
-    assert "--concurrency must be at least 1" in capsys.readouterr().err
+    assert "concurrency must be at least 1" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
     with pytest.raises(ValueError, match="concurrency must be at least 1"):
         rs.run_workload({}, [], "", "", tmp_path, 128, 10, 1, concurrency=concurrency)
@@ -1649,3 +1940,406 @@ def test_the_shipped_suite_has_eight_workloads_with_valid_field_mappings():
 def test_a_missing_dataset_yields_no_tasks_so_the_runner_says_not_run(tmp_path):
     workload = {"name": "math", "dataset": "data/nope.jsonl", "tasks": 5}
     assert rs.load_workload(workload, tmp_path) == []
+
+
+# ---------------------------------------------------------------- real HTTP regressions
+
+
+def _http_suite_cli(tmp_path, endpoint, tasks, *, suite_settings=None, workload=None):
+    """Keep the shipped profile definitions but use a tiny local task dataset."""
+    suite = json.loads((RUNNER.parent / "suite.json").read_text())
+    suite.update({"repeats": 1, "profile": "default", "price_profile": None})
+    suite.update(suite_settings or {})
+    cell = {"name": "math", "dataset": "tasks.jsonl", "scorer": "numeric-match"}
+    cell.update(workload or {})
+    suite["workloads"] = [cell]
+    (tmp_path / "tasks.jsonl").write_text(
+        "".join(json.dumps(task) + "\n" for task in tasks)
+    )
+    suite_path = tmp_path / "suite.json"
+    suite_path.write_text(json.dumps(suite))
+    return [
+        str(RUNNER),
+        "--suite",
+        str(suite_path),
+        "--root",
+        str(tmp_path),
+        "--url",
+        endpoint.url,
+        "--model",
+        "m",
+        "--out",
+        str(tmp_path / "out"),
+    ]
+
+
+def test_real_http_failures_keep_zero_speeds_and_censored_timeout(endpoint):
+    """HTTP errors and a socket timeout remain attempted tasks, not missing data."""
+    timeout = 0.15
+    error_usage = {"prompt_tokens": 999, "completion_tokens": 999}
+    endpoint.push(
+        _text_script("7", usage={"prompt_tokens": 10, "completion_tokens": 20}),
+        _text_script("8", usage={"prompt_tokens": 10, "completion_tokens": 30}),
+        {
+            "status": 500,
+            "body": {"error": {"message": "engine down"}, "usage": error_usage},
+        },
+        {
+            "status": 429,
+            "body": {"error": {"message": "rate limited"}, "usage": error_usage},
+        },
+        {**_text_script("7"), "header_delay": timeout * 3},
+    )
+    tasks = [{"prompt": str(index), "reference": "7"} for index in range(5)]
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(
+        workload,
+        tasks,
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        timeout,
+        1,
+        concurrency=1,
+    )
+    assert len(endpoint.requests) == 5
+    assert [row["status"] for row in rows] == ["VALID", "VALID"] + ["INVALID"] * 3
+    assert [row["passed"] for row in rows] == [True, False, False, False, False]
+    assert [row["http_status"] for row in rows[2:]] == [500, 429, None]
+    assert all(row["endpoint_failure"] for row in rows[2:])
+    assert "tim" in rows[-1]["error"].lower()
+    assert rows[-1]["wall_s"] == timeout
+    assert rows[-1]["request_wall_s"] >= timeout * 0.8
+    assert [row["known_tokens_out"] for row in rows[2:4]] == [999, 999]
+
+    result = rs.aggregate(rows, 0, 0, repeats=1)["rows"][0]
+    speeds = [row["tokens_out"] / row["request_wall_s"] for row in rows[:2]]
+    speeds.extend([0.0] * 3)
+    walls = [row["wall_s"] for row in rows]
+    assert result["output_speed_mean_tok_s"] == pytest.approx(
+        statistics.mean(speeds), abs=0.0005
+    )
+    assert result["output_speed_p50_tok_s"] == statistics.median(speeds) == 0
+    assert result["time_per_task_mean_s"] == pytest.approx(
+        statistics.mean(walls), abs=0.0005
+    )
+    assert result["time_per_task_s"] == pytest.approx(
+        statistics.median(walls), abs=0.0005
+    )
+    assert result["accuracy_all"] == pytest.approx(1 / 5)
+    assert result["accuracy_valid"] == pytest.approx(1 / 2)
+    assert result["error_rate"] == pytest.approx(3 / 5)
+    assert result["http_429"] == 1
+    assert result["http_429_rate"] == pytest.approx(1 / 5)
+
+
+def test_real_http_cache_pricing_and_final_answer_token_diagnostic(endpoint):
+    """Completion usage includes reasoning; charge it once and diagnose final text."""
+    endpoint.push(
+        _text_script(
+            "7",
+            usage={
+                "prompt_tokens": 100,
+                "prompt_tokens_details": {"cached_tokens": 40},
+                "completion_tokens": 100,
+                "completion_tokens_details": {"reasoning_tokens": 60},
+            },
+        ),
+        _json_text_script("7", usage={"prompt_tokens": 200, "completion_tokens": 100}),
+    )
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(
+        workload,
+        [{"prompt": "q", "reference": "7"}] * 2,
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        10,
+        1,
+        settings={"min_answer_tokens": 50},
+    )
+    assert all(row["passed"] and row["usage_complete"] for row in rows)
+    assert [row["tokens_out"] for row in rows] == [100, 100]
+    assert rows[0]["cached_tokens"] == rows[0]["known_cached_tokens"] == 40
+    assert rows[0]["reasoning_tokens"] == 60
+    assert rows[0]["answer_tokens"] == 40
+    assert rows[0]["answer_tokens_verified"] is True
+    assert rows[0]["short_answer"] is True
+    assert rows[0]["cached_tokens_assumed_uncached"] is False
+    assert rows[1]["cached_tokens_assumed_uncached"] is True
+    assert rows[1]["answer_tokens"] == 100
+    assert rows[1]["answer_tokens_verified"] is False
+    assert rows[1]["short_answer"] is False
+    result = rs.aggregate(
+        rows,
+        price_in=0.30,
+        price_cached=0.006,
+        price_out=1.20,
+        repeats=1,
+    )["rows"][0]
+    assert result["cost_per_task_usd"] == pytest.approx(0.00015912)
+
+
+def test_cli_aa_matrix_keeps_cell_results_settings_and_price_metadata(
+    endpoint,
+    tmp_path,
+    monkeypatch,
+):
+    tasks = [
+        {"prompt": prompt, "reference": "7"} for prompt in ("pass", "wrong", "429")
+    ]
+    argv = _http_suite_cli(tmp_path, endpoint, tasks, workload={"max_tokens": 32768})
+
+    def respond(request):
+        prompt = request["messages"][0]["content"]
+        if prompt == "429":
+            return {"status": 429}
+        return _text_script("7" if prompt == "pass" else "8")
+
+    endpoint.push(*([respond] * 6))
+    monkeypatch.delenv("SUPERINFER_NOTIFY_WEBHOOK", raising=False)
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + [
+            "--concurrency",
+            "1,10",
+            "--profile",
+            "aa",
+            "--price-profile",
+            "deepseek-v4.1-flash-1017",
+        ],
+    )
+    assert rs.main() == 0
+    assert len(endpoint.requests) == 6
+    for request in endpoint.requests:
+        assert request["temperature"] == 0.6
+        assert request["top_p"] == 1
+        assert request["reasoning_effort"] == "max"
+        assert request["max_tokens"] == 65536
+    rows = read_jsonl(tmp_path / "out" / "tasks.jsonl")
+    assert [row["concurrency"] for row in rows] == [1] * 3 + [10] * 3
+    assert [row["task"] for row in rows[:3]] == [0, 1, 2]
+    for concurrency in (1, 10):
+        cell = sorted(
+            (row for row in rows if row["concurrency"] == concurrency),
+            key=lambda row: row["task"],
+        )
+        assert [row["task"] for row in cell] == [0, 1, 2]
+        assert [row["status"] for row in cell] == ["VALID", "VALID", "INVALID"]
+        assert [row["passed"] for row in cell] == [True, False, False]
+        assert all(row["evaluation"]["profile"] == "aa" for row in cell)
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["concurrencies"] == [1, 10]
+    assert summary["profile"] == "aa"
+    assert summary["price_profile"] == "deepseek-v4.1-flash-1017"
+    assert summary["aa_verified"] is False
+    assert [row["concurrency"] for row in summary["rows"]] == [1, 10]
+    for cell in summary["rows"]:
+        assert cell["evaluation"]["profile"] == "aa"
+        assert cell["accuracy_all"] == pytest.approx(1 / 3, abs=0.00005)
+        assert cell["error_rate"] == pytest.approx(1 / 3, abs=0.00005)
+        assert cell["http_429"] == 1
+
+
+@pytest.mark.parametrize("overrides", [False, True])
+def test_cli_explicit_settings_override_workload_suite_and_profile(
+    endpoint,
+    tmp_path,
+    monkeypatch,
+    overrides,
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [{"prompt": "q", "reference": "7"}],
+        suite_settings={
+            "temperature": 0.2,
+            "top_p": 0.9,
+            "reasoning_effort": "high",
+            "max_tokens": 222,
+        },
+        workload={
+            "temperature": 0.4,
+            "top_p": 0.7,
+            "reasoning_effort": "max",
+            "max_tokens": 333,
+        },
+    )
+    argv += ["--concurrency", "1"]
+    if overrides:
+        argv += [
+            "--profile",
+            "aa",
+            "--temperature",
+            "0.8",
+            "--top-p",
+            "0.3",
+            "--reasoning-effort",
+            "default",
+            "--max-tokens",
+            "444",
+        ]
+    endpoint.push(_text_script("7"))
+    monkeypatch.delenv("SUPERINFER_NOTIFY_WEBHOOK", raising=False)
+    monkeypatch.setattr(rs.sys, "argv", argv)
+    assert rs.main() == 0
+    request = endpoint.requests[0]
+    assert request["temperature"] == (0.8 if overrides else 0.4)
+    assert request["top_p"] == (0.3 if overrides else 0.7)
+    assert request["max_tokens"] == (444 if overrides else 333)
+    if overrides:
+        assert "reasoning_effort" not in request
+    else:
+        assert request["reasoning_effort"] == "max"
+
+
+def test_cli_default_profile_preserves_server_default_reasoning(
+    endpoint,
+    tmp_path,
+    monkeypatch,
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
+    endpoint.push(_text_script("7"))
+    monkeypatch.delenv("SUPERINFER_NOTIFY_WEBHOOK", raising=False)
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--concurrency", "1"])
+    assert rs.main() == 0
+    request = endpoint.requests[0]
+    assert request["temperature"] == 0
+    assert "top_p" not in request
+    assert "reasoning_effort" not in request
+    assert request["max_tokens"] == 32768
+
+
+def test_real_http_coding_inherits_budget_and_keeps_solution_after_2048_tokens(
+    endpoint,
+    tmp_path,
+    monkeypatch,
+):
+    """A valid implementation beyond the former task cap must reach the scorer."""
+    task = json.loads(
+        (RUNNER.parent / "data/code-edit.jsonl").read_text().splitlines()[0]
+    )
+    units = ["# padding\n"] * 3000 + [
+        "def similar_elements(test_tup1, test_tup2):\n",
+        "    return tuple(set(test_tup1) & set(test_tup2))\n",
+    ]
+
+    def capped_response(request):
+        emitted = units[: request["max_tokens"]]
+        return _text_script(
+            "".join(emitted),
+            usage={"prompt_tokens": 10, "completion_tokens": len(emitted)},
+            finish_reason="stop" if len(emitted) == len(units) else "length",
+        )
+
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [task],
+        workload={"name": "code-edit", "scorer": "test-pass"},
+    )
+    endpoint.push(capped_response, capped_response)
+    monkeypatch.delenv("SUPERINFER_NOTIFY_WEBHOOK", raising=False)
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--concurrency", "1"])
+    assert rs.main() == 0
+    row = read_jsonl(tmp_path / "out" / "tasks.jsonl")[0]
+    assert endpoint.requests[0]["max_tokens"] == 32768
+    assert row["status"] == "VALID"
+    assert row["passed"] is True
+    assert row["finish_reason"] == "stop"
+    assert row["tokens_out"] == len(units) > 2048
+
+    capped_task = {**task, "max_tokens": 2048}
+    capped = rs.run_workload(
+        {"name": "code-edit", "dataset": "x", "scorer": "test-pass"},
+        [capped_task],
+        endpoint.url,
+        "m",
+        tmp_path,
+        32768,
+        10,
+        1,
+    )[0]
+    assert endpoint.requests[1]["max_tokens"] == 2048
+    assert capped["passed"] is False
+    assert capped["finish_reason"] == "length"
+    assert capped["tokens_out"] == 2048
+
+
+def test_cli_sigint_flushes_completed_rows_and_waits_for_active_http_timeout(
+    endpoint,
+    tmp_path,
+):
+    """Interrupt stops queued work but lets active socket I/O reach its timeout."""
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    timeout = 1.0
+    second_started = threading.Event()
+    release_second = threading.Event()
+    journal = tmp_path / "out" / "tasks.jsonl"
+    first_was_flushed = []
+
+    def blocked_response(request):
+        first_was_flushed.extend(read_jsonl(journal) if journal.exists() else [])
+        second_started.set()
+        release_second.wait(timeout=3)
+        return _text_script("7")
+
+    tasks = [{"prompt": str(index), "reference": "7"} for index in range(3)]
+    argv = _http_suite_cli(tmp_path, endpoint, tasks)
+    endpoint.push(_text_script("7"), blocked_response, _text_script("7"))
+    env = os.environ.copy()
+    env.pop("SUPERINFER_NOTIFY_WEBHOOK", None)
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            *argv,
+            "--concurrency",
+            "1,10",
+            "--timeout",
+            str(timeout),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=RUNNER.parents[2],
+    )
+    try:
+        assert second_started.wait(timeout=10), "child never started its second request"
+        assert len(first_was_flushed) == 1
+        assert first_was_flushed[0]["passed"] is True
+        interrupted_at = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=10)
+        elapsed = time.monotonic() - interrupted_at
+        assert process.returncode == 130, (stdout, stderr)
+        assert elapsed >= timeout * 0.7
+        rows = read_jsonl(journal)
+        markers = [row for row in rows if row["status"] == "INTERRUPTED"]
+        completed = [row for row in rows if row["status"] != "INTERRUPTED"]
+        assert len(markers) == 1
+        assert markers[0]["workload"] == "math"
+        assert markers[0]["concurrency"] == 1
+        assert [row["task"] for row in completed] == [0, 1]
+        assert completed[0]["passed"] is True
+        assert completed[1]["endpoint_failure"] is True
+        assert completed[1]["wall_s"] == timeout
+        assert all(row["concurrency"] == 1 for row in completed)
+        assert [r["messages"][0]["content"] for r in endpoint.requests] == ["0", "1"]
+        summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+        assert summary["interrupted"] is True
+        assert [row["concurrency"] for row in summary["rows"]] == [1]
+    finally:
+        release_second.set()
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)

@@ -135,7 +135,8 @@ sibling's data), `class 2.18 B.` (previous problem), `class 2.54 B.`
 
 Per-task `max_tokens` is optional and omitted from the numeric sets: they inherit
 the workload default (32768), so reasoning models are not cut off on AIME.
-Coding rows explicitly use 2048; their prompts add the pinned upstream input
+Coding rows also omit `max_tokens` and inherit the workload budget (32768),
+without a lower coding-specific cap. Their prompts add the pinned upstream input
 preconditions to stock MBPP, and a whole-task semantic audit excludes oracle
 quirks rather than rewriting them. See the coding guide linked above.
 

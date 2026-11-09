@@ -77,6 +77,7 @@ def test_builder_deterministically_keeps_only_discriminating_valid_tests(monkeyp
     assert "def increment(x):" in tasks[0]["prompt"]
     assert "Return only the code" in tasks[0]["prompt"]
     assert tasks[0]["license_notice"] == "data/NOTICE-code-edit"
+    assert "max_tokens" not in tasks[0]
 
 
 def test_every_hidden_input_must_satisfy_the_visible_preconditions():
@@ -174,6 +175,8 @@ def test_committed_dataset_matches_manifest_and_runner_contract():
     assert bc.sha256(dataset.read_bytes()) == manifest["dataset_sha256"]
     assert bc.sha256(license_bytes) == manifest["license_sha256"]
     tasks = [json.loads(line) for line in dataset.read_text().splitlines()]
+    suite = json.loads((ROOT / "suite.json").read_text())
+    workload = next(row for row in suite["workloads"] if row["name"] == "code-edit")
     assert 40 <= len(tasks) <= 100
     assert len(tasks) == manifest["kept"]
     assert len(tasks) + len(manifest["dropped"]) == manifest["candidates"]
@@ -191,7 +194,8 @@ def test_committed_dataset_matches_manifest_and_runner_contract():
         assert task["category"] == "coding"
         assert task["check"] == "pytest"
         assert task["reference"] == "test_solution.py"
-        assert task["max_tokens"] == 2048
+        assert "max_tokens" not in task
+        assert task.get("max_tokens", workload["max_tokens"]) >= workload["max_tokens"]
         test = ast.parse(task["files"][task["reference"]])
         assert len(test.body) == 1 and isinstance(test.body[0], ast.FunctionDef)
         assert isinstance(test.body[0].body[0], ast.ImportFrom)
