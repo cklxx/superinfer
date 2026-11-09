@@ -108,7 +108,8 @@
       "SUPERINFER_COMBINE_REGRID": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/attn_chain.py:35; superinfer/docs/b-base.md:95; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
       "SUPERINFER_ATTN_LAYER": "vllm/models/deepseek_v41/nvidia/flashmla.py:45 (default_on=False); superinfer/docs/b-base.md:76",
       "SUPERINFER_ATTN_MHC_STATS": "vllm/models/deepseek_v41/nvidia/flashmla.py:48 (default_on=False); superinfer/docs/b-base.md:76",
-      "additional_config": "superinfer/pins.yaml:68 pinned serve_args --additional-config '{\"decode_backend\":\"latency_specialized\"}'"
+      "additional_config": "superinfer/pins.yaml:68 pinned serve_args --additional-config '{\"decode_backend\":\"latency_specialized\"}'",
+      "enable_prompt_tokens_details": "default False at vllm/entrypoints/common/cli_args.py:156; vllm/entrypoints/openai/chat_completion/serving.py:102 emits usage.prompt_tokens_details.cached_tokens only when set, and the AA cost-per-task formula needs cached tokens. Usage fields only; it does not change serving or speed."
     }
   },
   "serve": {
@@ -131,6 +132,7 @@
     "max_num_seqs": 16,
     "safetensors_load_strategy": "prefetch",
     "disable_uvicorn_access_log": true,
+    "enable_prompt_tokens_details": true,
     "additional_config": "{\"decode_backend\": \"latency_specialized\"}"
   },
   "bench_common": {

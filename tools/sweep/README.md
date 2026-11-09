@@ -189,6 +189,13 @@ The config is explicit and recorded, never inherited by accident. `plan.json` ca
   recorded in `serving.json` (`serve_sources`, `serve_values`) and printed as
   `SERVING: serve <key>=<value> source=<file:line>`. The test runs the real
   `ParameterSweepItem.apply_to_cmd` and compares the emitted flag to the pin.
+- `enable_prompt_tokens_details: true` is set because vLLM emits
+  `usage.prompt_tokens_details.cached_tokens` only with
+  `--enable-prompt-tokens-details` (`vllm/entrypoints/openai/chat_completion/serving.py:102`;
+  the default is `False` at `vllm/entrypoints/common/cli_args.py:156`), and AA's
+  cost-per-task formula needs cached tokens. It only adds usage fields; it does not
+  change serving or speed. Both the sweep server and the launcher's server
+  (`scripts/serve_config.py` renders the same `serve` dict) get the flag.
 - The model repo and revision are recorded in `serving.json` (`model.id`,
   `model.revision`, `model.revision_source`). The revision comes from
   `superinfer/pins.yaml` and is passed as `--revision`; whether it is AA's "1017"
