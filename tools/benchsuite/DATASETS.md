@@ -46,7 +46,8 @@ the source task family (for example math rows belong to the science proxy).
 
 ### Numeric references
 
-`score_numeric` takes the **last** number in the model output. By default it
+`score_numeric` takes the **last** number on the final `ANSWER:` line (or the
+last number in the response when no such line is present). By default it
 compares that number with the reference after rounding both to the number of
 decimal places written in the reference. Therefore:
 
@@ -54,9 +55,9 @@ decimal places written in the reference. Therefore:
   survive `float()`.
 * References are strings in the JSONL, so trailing zeros are meaningful: a
   reference of `0.01000` checks to five decimal places, `0.01` to two.
-* Prompts must ask for a plain decimal answer on a final line, with no units
-  and no scientific notation. Units after the number are tolerated by the
-  scorer, but should not be requested.
+* Prompts ask for `ANSWER: <number>` on a final line. Units after the number
+  are tolerated by the scorer but are not requested. Scientific notation is
+  allowed (the runner accepts forms such as `1.27 × 10^6`).
 * The builder asserts `score_numeric(reference, reference) is True` for every
   emitted task, so a reference the runner cannot score never ships.
 
@@ -68,6 +69,53 @@ pass/fail agrees with upstream. Reference strings keep the source precision;
 they are not rounded. A relative tolerance has no scale at zero, so zero-answer
 tasks are dropped, and the builder rejects a zero reference on any `rel_tol`
 row. Math answers are exact integers and do not carry `rel_tol`.
+
+### Science units
+
+SciBench's `unit` field carries the power of ten as well as the physical unit,
+while `answer_number` is the mantissa. Dropping the unit makes tasks
+unanswerable (for example `-1.32` for a charge whose true value is
+`-1.32 × 10^13 C`). Science prompts therefore state the unit exactly:
+
+> Give the answer in units of 10^13 C.
+
+The reference stays the mantissa in that unit. Every non-empty unit is rendered
+into the prompt, including the ones that are only implicit in the problem text
+(atm, kg, kJ, Pa, μm, kJ/mol, nm, …), and the builder rejects a task whose
+rendered unit is missing from the prompt or whose unit has a scale and is not
+shown. For tasks without a unit (mostly dimensionless statistics problems) the
+prompt says "Give the answer as a number."
+
+### Content validation and corrections
+
+The builder rejects a science or math prompt that references a figure, table,
+or previous problem/example, asks more than one question, or is in the manual
+drop list below. It also cross-checks each SciBench `answer_number` against
+`answer_latex` when the latter parses to a number, and rejects prompts whose
+word-set Jaccard similarity with an already selected prompt in the same
+subject exceeds 0.8.
+
+Manual corrections shipped in the data:
+
+| problem | correction |
+| --- | --- |
+| `stat 5.3-3` | reference `1.44` → `0.288` (upstream latex `36/125`) |
+| `fund 4.06` | unit `m/s²` → `g`; reference `83.81` → `8.55` |
+| `thermo 18.14` | reference `1.43×10^24` → `7410` disintegrations/min (recomputed) |
+| `atkins e2.12(a)(b)` | reference `22` → `30` (constant-pressure Cp; the mangled Cv sibling is dropped) |
+| `chemmc 1-37` | reference kept at `4.59`; upstream latex `1.69` is incomplete |
+| `chemmc 1-51` | prompt states the textbook convention `ΔE Δt ≈ h` |
+| `amc 2023 12B/2` | LaTeX `$$43$` → `$43$` |
+| `amc 2022 12B/22` | typo `thethe` → `the` |
+
+Dropped as unanswerable or ambiguous: `atkins p1.31` (two questions),
+`atkins e2.12(a)(a)` (mangled Cv sibling), `atkins p2.45(b)` (needs the
+sibling's data), `class 2.18 B.` (previous problem), `class 2.54 B.`
+(near-duplicate part B of the selected terminal-velocity problem), `chemmc 1-13` (truncated),
+`chemmc 1-28` (two answers, one reference), `fund 21.67` (figure),
+`matter 2.7(a)` (relativistic ambiguity), `matter 56.1` (missing data table),
+`quan 15.57` (requires a quantum-chemistry calculation), `stat 5.6-9`
+(references an example and is garbled), and `amc 2022 12B/13` (diagram).
 
 Per-task `max_tokens` is optional and omitted from the numeric sets: they inherit
 the workload default (32768), so reasoning models are not cut off on AIME.
@@ -170,14 +218,15 @@ by source sha256, so the mirror does not change the output.
 
 | set | source | license | revision | candidates | shipped | why |
 | --- | --- | --- | --- | --- | --- | --- |
-| `math.jsonl` | [`project-numina/aimo-validation-amc`](https://huggingface.co/datasets/project-numina/aimo-validation-amc) | Apache-2.0 | `69d78a4a2c84…` | 83 | 48 | AMC 2022-2023 (selected 26 from 2022, 22 from 2023), exact numeric answers; competition data is less mirrored than GSM8K. |
-| `math.jsonl` | [`project-numina/aimo-validation-aime`](https://huggingface.co/datasets/project-numina/aimo-validation-aime) | Apache-2.0 | `13f9e12f613e…` | 90 | 52 | AIME 2022-2024 (selected 18 from 2022, 20 from 2023, 14 from 2024), integer answers. |
-| `science.jsonl` | [`xw27/scibench`](https://huggingface.co/datasets/xw27/scibench) | MIT | `93931252bc1b…` | 579 | 100 | College textbook problems across ten subjects with computed numeric answers; one exact-zero answer is dropped. 2023 release, not a standard leaderboard set. |
+| `math.jsonl` | [`project-numina/aimo-validation-amc`](https://huggingface.co/datasets/project-numina/aimo-validation-amc) | Apache-2.0 | `69d78a4a2c84…` | 76 | 46 | AMC 2022-2023 (selected 28 from 2022, 18 from 2023), exact integer answers; figure/table problems are filtered out. |
+| `math.jsonl` | [`project-numina/aimo-validation-aime`](https://huggingface.co/datasets/project-numina/aimo-validation-aime) | Apache-2.0 | `13f9e12f613e…` | 89 | 54 | AIME 2022-2024 (selected 20 from 2022, 20 from 2023, 14 from 2024), integer answers. |
+| `science.jsonl` | [`xw27/scibench`](https://huggingface.co/datasets/xw27/scibench) | MIT | `93931252bc1b…` | 529 | 100 | College textbook problems across ten subjects with computed numeric answers; drops, near-duplicates and one exact-zero answer are filtered out. 2023 release, not a standard leaderboard set. |
 
-Selection is stratified: math uses a proportional AMC/AIME split; science uses
-a proportional subject split, so every subject appears. Shipped science counts
-are: atkins 17, calculus 7, chemmc 7, class 10, diff 9, fund 12, matter 8,
-quan 6, stat 13, thermo 11.
+The 46/54 math split follows the filtered candidate pools (76 AMC / 89 AIME),
+not the raw source counts. Selection is stratified: math uses a proportional
+AMC/AIME split; science uses a proportional subject split, so every subject
+appears. Shipped science counts are: atkins 15, calculus 8, chemmc 7, class 9,
+diff 9, fund 13, matter 8, quan 6, stat 13, thermo 12.
 
 Contamination: the math rows are well-known public competition problems from
 2022-2024 and the science rows are textbook problems from a 2023 dataset. Treat

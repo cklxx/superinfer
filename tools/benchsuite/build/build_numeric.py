@@ -19,9 +19,11 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import sys
 import urllib.request
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -34,6 +36,50 @@ SCORER_PATH = ROOT / "tools/benchsuite/run_suite.py"
 HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 NUMERIC_RE = re.compile(r"-?\d+(?:\.\d+)?")
 SCIENCE_REL_TOL = 0.05
+
+# A prompt that points at material we do not ship cannot be answered.
+BLOCKED_PROMPT_RE = re.compile(
+    r"\b(?:fig(?:ure)?\.?\s*\d|table\s*\d|the following (?:table|figure)|"
+    r"(?:previous|above) (?:problem|example)|given below example|diagram below)\b",
+    re.IGNORECASE,
+)
+
+# Manual drops: the text is truncated, needs material outside the prompt, has
+# two questions with one reference, or is ambiguous in a way a validator
+# cannot see.
+SCIENCE_DROPS = {
+    ("atkins", "p1.31"),
+    ("atkins", "e2.12(a)(a)"),
+    ("atkins", "p2.45(b)"),
+    ("class", "2.18 B."),
+    ("class", "2.54 B."),
+    ("chemmc", "1-13"),
+    ("chemmc", "1-28"),
+    ("fund", "Question 21.67"),
+    ("matter", "2.7(a)"),
+    ("matter", "56.1"),
+    ("quan", "15.57"),
+    ("stat", "5.6-9"),
+}
+
+# Corrections where the upstream number or unit is wrong but the problem is
+# sound. References stay in the rendered unit.
+SCIENCE_FIXES = {
+    ("atkins", "e2.12(a)(b)"): {"reference": "30"},
+    ("chemmc", "1-37"): {"reference": "4.59"},
+    ("chemmc", "1-51"): {"note": "Use the relation ΔE Δt ≈ h."},
+    ("fund", "4.06"): {"reference": "8.55", "unit": "g"},
+    ("stat", "5.3-3"): {"reference": "0.288"},
+    ("thermo", "18.14"): {
+        "reference": "7410",
+        "unit": "disintegrations per minute",
+    },
+}
+
+MATH_FIXES = {
+    "2023_AMC_12B_Problems/Problem_2": (("$$43$", "$43$"),),
+    "2022_AMC_12B_Problems/Problem_22": (("thethe", "the"),),
+}
 
 AMC = {
     "name": "aimo-validation-amc",
@@ -252,6 +298,103 @@ def _problem_text(raw) -> str:
     return " ".join(str(raw).split())
 
 
+def render_unit(raw) -> str:
+    """Turn SciBench's LaTeX unit into the text shown in the prompt."""
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text or text == "$":
+        return ""
+    text = text.replace("\r", " ").replace("\n", " ").replace("$", "")
+    text = text.replace("\\mathrm", "").replace("\\text", "")
+    text = text.replace("\\mu", "μ").replace("\\circ", "°")
+    text = text.replace("\\times", "×").replace("\\,", " ").replace("\\ ", " ")
+    text = text.replace("{", "").replace("}", "").replace("~", " ")
+    text = text.replace("\\", " ")
+    text = re.sub(r"\s+", " ", text).strip(" ;,.")
+    text = text.replace("^ ", "^")
+    text = re.sub(r"μ\s+([A-Za-z])", r"μ\1", text)
+    if text in ("^°", "°"):
+        return "°"
+    return text
+
+
+def _latex_number(text: str):
+    match = re.fullmatch(
+        r"([+-]?\d+(?:\.\d+)?)\\frac\{([+-]?\d+(?:\.\d+)?)\}"
+        r"\{([+-]?\d+(?:\.\d+)?)\}",
+        text,
+    )
+    if match:
+        return float(match.group(1)) + float(match.group(2)) / float(match.group(3))
+    match = re.fullmatch(
+        r"\\frac\{([+-]?\d+(?:\.\d+)?)\}\{([+-]?\d+(?:\.\d+)?)\}",
+        text,
+    )
+    if match:
+        return float(match.group(1)) / float(match.group(2))
+    match = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\\times10\^\{?([+-]?\d+)\}?", text)
+    if match:
+        return float(match.group(1)) * 10 ** int(match.group(2))
+    match = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)", text)
+    if match:
+        return float(match.group(1))
+    return None
+
+
+def parse_latex_value(raw):
+    """Numeric value of a simple answer_latex; None when not parseable."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    text = text.replace("$", "").replace("\r", "").replace("\n", "")
+    text = text.replace("\\left", "").replace("\\right", "")
+    text = text.replace("\\,", "").replace("\\ ", "")
+    text = re.sub(r"\\text\s*\{[^{}]*\}", "", text)
+    text = text.replace("^\\circ", "").replace("\\circ", "")
+    text = re.sub(r"\s+", "", text)
+    return _latex_number(text)
+
+
+def latex_matches_number(raw_latex, raw_number) -> bool:
+    latex = parse_latex_value(raw_latex)
+    try:
+        number = float(str(raw_number).replace(",", "").replace("−", "-"))
+    except (TypeError, ValueError):
+        return True
+    if latex is None:
+        return True
+    return math.isclose(latex, number, rel_tol=0.01, abs_tol=1e-9)
+
+
+def _word_set(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def jaccard(left: str, right: str) -> float:
+    left_words = _word_set(left)
+    right_words = _word_set(right)
+    union = left_words | right_words
+    return len(left_words & right_words) / len(union) if union else 0.0
+
+
+def dedupe_near(items: list[dict], threshold: float = 0.8) -> list[dict]:
+    kept: list[dict] = []
+    for item in items:
+        if all(
+            jaccard(item["problem"], other["problem"]) <= threshold for other in kept
+        ):
+            kept.append(item)
+    return kept
+
+
+def prompt_contains(prompt: str, text: str) -> bool:
+    normalize = lambda value: re.sub(r"\s+", " ", value.lower()).strip()
+    return normalize(text) in normalize(prompt)
+
+
 def _make_task(
     *,
     task_id: str,
@@ -260,6 +403,8 @@ def _make_task(
     prompt: str,
     reference: str,
     rel_tol: float | None = None,
+    unit: str | None = None,
+    source_id: str | None = None,
 ) -> dict:
     task = {
         "id": task_id,
@@ -273,6 +418,10 @@ def _make_task(
     }
     if rel_tol is not None:
         task["rel_tol"] = rel_tol
+    if unit is not None:
+        task["unit"] = unit
+    if source_id is not None:
+        task["source_id"] = source_id
     return task
 
 
@@ -285,14 +434,20 @@ def math_prompt(problem: str) -> str:
     )
 
 
-def science_prompt(problem: str) -> str:
+def science_prompt(problem: str, unit: str, note: str | None = None) -> str:
+    instruction = (
+        f"Give the answer in units of {unit}."
+        if unit
+        else "Give the answer as a number."
+    )
+    note_text = f" {note}" if note else ""
     return (
         f"{problem}\n\n"
         "Solve the problem. Show your work, then end with a final line in "
         "exactly this form:\n"
         "ANSWER: <number>\n"
-        "Give the final numerical value in the unit asked by the problem, as "
-        "a plain decimal number with no units and no scientific notation."
+        f"{instruction}{note_text} Do not include units in your answer. "
+        "Scientific notation is allowed."
     )
 
 
@@ -300,13 +455,26 @@ def _candidates_from_parquet(path: Path, source: dict, answer_key: str) -> list[
     candidates = []
     for row in read_parquet_rows(path):
         problem = _problem_text(row.get("problem", ""))
-        if not problem:
+        url = str(row.get("url", ""))
+        source_id = url.split("/wiki/index.php/")[-1] if url else ""
+        fixed_problem = problem
+        for old, new in MATH_FIXES.get(source_id, ()):
+            fixed_problem = fixed_problem.replace(old, new)
+        if not problem or problem.count("?") > 1:
+            continue
+        if BLOCKED_PROMPT_RE.search(problem):
             continue
         reference = canonical_reference(row.get(answer_key))
         if reference is None:
             continue
         candidates.append(
-            {"problem": problem, "reference": reference, "source": source}
+            {
+                "problem": problem,
+                "fixed_problem": fixed_problem,
+                "reference": reference,
+                "source": source,
+                "source_id": source_id,
+            }
         )
     return candidates
 
@@ -315,18 +483,35 @@ def _candidates_from_scibench(paths: dict[str, Path], source: dict) -> list[dict
     candidates = []
     for subject, path in sorted(paths.items()):
         for row in json.loads(path.read_text()):
-            problem = _problem_text(row.get("problem_text", ""))
-            if not problem:
+            problem_id = str(row.get("problemid", "")).strip()
+            key = (subject, problem_id)
+            if key in SCIENCE_DROPS:
                 continue
-            reference = canonical_reference(row.get("answer_number"))
+            problem = _problem_text(row.get("problem_text", ""))
+            if not problem or problem.count("?") > 1:
+                continue
+            if BLOCKED_PROMPT_RE.search(problem):
+                continue
+            fix = SCIENCE_FIXES.get(key, {})
+            if "reference" not in fix and not latex_matches_number(
+                row.get("answer_latex"), row.get("answer_number")
+            ):
+                continue
+            reference = canonical_reference(
+                fix.get("reference", row.get("answer_number"))
+            )
             if reference is None or Decimal(reference) == 0:
                 continue
+            unit = render_unit(fix.get("unit", row.get("unit")))
             candidates.append(
                 {
                     "problem": problem,
                     "reference": reference,
                     "source": source,
                     "subject": subject,
+                    "unit": unit,
+                    "note": fix.get("note"),
+                    "source_id": problem_id,
                 }
             )
     return candidates
@@ -336,24 +521,24 @@ def build_math(cache_dir: Path, count: int) -> list[dict]:
     groups = {}
     for name, source in (("amc", AMC), ("aime", AIME)):
         path = fetch(source, next(iter(source["files"])), cache_dir)
-        items = _candidates_from_parquet(path, source, "answer")
-        groups[name] = dedupe(items)
+        groups[name] = dedupe(_candidates_from_parquet(path, source, "answer"))
+    for name, source in (("amc", AMC), ("aime", AIME)):
+        groups[name] = dedupe_near(stable_rank(groups[name], source["revision"], name))
 
     quotas = proportional_quotas(
         {name: len(items) for name, items in groups.items()}, count
     )
     tasks = []
     for name in sorted(groups):
-        source = {"amc": AMC, "aime": AIME}[name]
-        ranked = stable_rank(groups[name], source["revision"], name)
-        for index, item in enumerate(ranked[: quotas[name]]):
+        for index, item in enumerate(groups[name][: quotas[name]]):
             tasks.append(
                 _make_task(
                     task_id=f"math-{name}-{index:03d}",
                     category="math",
                     source=item["source"],
-                    prompt=math_prompt(item["problem"]),
+                    prompt=math_prompt(item.get("fixed_problem", item["problem"])),
                     reference=item["reference"],
+                    source_id=item.get("source_id"),
                 )
             )
     return tasks
@@ -367,22 +552,29 @@ def build_science(cache_dir: Path, count: int) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for item in dedupe(_candidates_from_scibench(paths, SCIBENCH)):
         groups.setdefault(item["subject"], []).append(item)
+    for subject in sorted(groups):
+        groups[subject] = dedupe_near(
+            stable_rank(groups[subject], SCIBENCH["revision"], subject)
+        )
 
     quotas = proportional_quotas(
         {subject: len(items) for subject, items in groups.items()}, count
     )
     tasks = []
     for subject in sorted(groups):
-        ranked = stable_rank(groups[subject], SCIBENCH["revision"], subject)
-        for index, item in enumerate(ranked[: quotas[subject]]):
+        for index, item in enumerate(groups[subject][: quotas[subject]]):
             tasks.append(
                 _make_task(
                     task_id=f"science-{subject}-{index:03d}",
                     category="science",
                     source=SCIBENCH,
-                    prompt=science_prompt(item["problem"]),
+                    prompt=science_prompt(
+                        item["problem"], item["unit"], item.get("note")
+                    ),
                     reference=item["reference"],
                     rel_tol=SCIENCE_REL_TOL,
+                    unit=item["unit"],
+                    source_id=item.get("source_id"),
                 )
             )
     return tasks
@@ -407,6 +599,13 @@ def validate_tasks(tasks: list[dict], score_numeric) -> list[str]:
             if fingerprint in seen_prompts:
                 errors.append(f"{label}: duplicate prompt")
             seen_prompts.add(fingerprint)
+            if prompt.count("?") > 1:
+                errors.append(f"{label}: prompt asks more than one question")
+            if BLOCKED_PROMPT_RE.search(prompt):
+                errors.append(f"{label}: prompt points at missing figure/table/example")
+            unit = task.get("unit")
+            if unit and not prompt_contains(prompt, unit):
+                errors.append(f"{label}: unit {unit!r} is not rendered in the prompt")
         if task.get("check") != "numeric":
             errors.append(
                 f"{label}: check is {task.get('check')!r}, expected 'numeric'"
@@ -465,7 +664,7 @@ def source_manifest() -> list[dict]:
     return records
 
 
-def write_manifest(outputs: dict[str, dict], path: Path) -> None:
+def write_manifest(outputs: dict[str, dict], path: Path, selection: dict) -> None:
     manifest = {
         "schema_version": 1,
         "generator": "tools/benchsuite/build/build_numeric.py",
@@ -474,6 +673,7 @@ def write_manifest(outputs: dict[str, dict], path: Path) -> None:
             "science_rel_tol": SCIENCE_REL_TOL,
         },
         "sources": source_manifest(),
+        "selection": selection,
         "outputs": outputs,
     }
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -549,12 +749,22 @@ def main() -> int:
 
     math_sha = write_jsonl(math_tasks, args.out_dir / "math.jsonl")
     science_sha = write_jsonl(science_tasks, args.out_dir / "science.jsonl")
+    selection = {
+        "math_sources": dict(Counter(task["source"] for task in math_tasks)),
+        "science_subjects": dict(
+            Counter(task["id"].split("-")[1] for task in science_tasks)
+        ),
+        "dropped_science": sorted(f"{s}:{p}" for s, p in SCIENCE_DROPS),
+        "fixed_science": sorted(f"{s}:{p}" for s, p in SCIENCE_FIXES),
+        "fixed_math": sorted(MATH_FIXES),
+    }
     write_manifest(
         {
             "math.jsonl": {"tasks": len(math_tasks), "sha256": math_sha},
             "science.jsonl": {"tasks": len(science_tasks), "sha256": science_sha},
         },
         args.out_dir / "manifest.json",
+        selection,
     )
 
     print(f"BENCHSUITE: math={len(math_tasks)} sha256={math_sha[:16]}")
