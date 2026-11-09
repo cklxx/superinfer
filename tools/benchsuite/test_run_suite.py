@@ -1502,12 +1502,17 @@ def test_request_speed_and_decode_exclude_local_tools_and_check_invalid_samples(
 
 
 # ---------------------------------------------------------------- requirements
-def test_a_missing_requirement_makes_the_task_invalid_without_calling(endpoint):
+@pytest.mark.parametrize(
+    "requirement", ["definitely-not-installed-benchsuite==1.0", "numpy==0"]
+)
+def test_an_unmet_requirement_makes_the_task_invalid_without_calling(
+    endpoint, requirement
+):
     task = {
         "prompt": "unused",
         "files": {"test_solution.py": "def test_x():\n    assert True\n"},
         "reference": "test_solution.py",
-        "requires": ["definitely-not-installed-benchsuite==1.0"],
+        "requires": [requirement],
     }
     workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
     rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
@@ -2223,6 +2228,8 @@ def test_real_http_coding_inherits_budget_and_keeps_solution_after_2048_tokens(
     task = json.loads(
         (RUNNER.parent / "data/code-edit.jsonl").read_text().splitlines()[0]
     )
+    # Requirement/version gating is covered by the unmet-requirement tests.
+    task.pop("requires")
     units = ["# padding\n"] * 3000 + [
         "def similar_elements(test_tup1, test_tup2):\n",
         "    return tuple(set(test_tup1) & set(test_tup2))\n",
