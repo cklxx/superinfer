@@ -1,0 +1,76 @@
+{
+  "buckets": {
+    "100k": {
+      "depths": {
+        "end": 10,
+        "middle": 10,
+        "start": 10
+      },
+      "kinds": {
+        "base": 8,
+        "constant": 8,
+        "default": 7,
+        "param_count": 7
+      },
+      "target_tokens": 100000,
+      "tasks": 30,
+      "tokens": {
+        "max": 100001,
+        "median": 100000.0,
+        "min": 99989
+      }
+    },
+    "10k": {
+      "depths": {
+        "end": 10,
+        "middle": 10,
+        "start": 10
+      },
+      "kinds": {
+        "base": 8,
+        "constant": 8,
+        "default": 7,
+        "param_count": 7
+      },
+      "target_tokens": 10000,
+      "tasks": 30,
+      "tokens": {
+        "max": 10001,
+        "median": 10000.0,
+        "min": 9999
+      }
+    },
+    "1k": {
+      "depths": {
+        "end": 10,
+        "middle": 10,
+        "start": 10
+      },
+      "kinds": {
+        "base": 10,
+        "constant": 10,
+        "default": 1,
+        "param_count": 9
+      },
+      "target_tokens": 1000,
+      "tasks": 30,
+      "tokens": {
+        "max": 1001,
+        "median": 1000.0,
+        "min": 999
+      }
+    }
+  },
+  "generator": "tools/benchsuite/build/build_repo_qa.py",
+  "license": "Apache-2.0",
+  "output": {
+    "path": "repo-qa.jsonl",
+    "sha256": "d6f9ba473b8ea8d8fc060c4526fb61a38143c2d3dc6db55174aff00b8f19dabc",
+    "tasks": 90
+  },
+  "schema_version": 1,
+  "source": "cklxx/superinfer",
+  "source_revision": "bfcdbe3a76bcff129acc1a9d96f329278b5a59de",
+  "tokenizer": "/Users/flora/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json",
+  "tokenizer_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+}
