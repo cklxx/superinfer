@@ -128,10 +128,14 @@ errors and malformed/empty streams are endpoint failures.
 `max_error_rate` (plan, default `0.0`; the shipped plan sets `0.01`) makes a headline
 cell `SWEEP-FAIL` when `(failed + http_429 + timeout) / requests` exceeds it; these are
 endpoint-side failures. An all-failed cell therefore cannot print as `AA-CELL` and
-exit 0. Client-side failures (invalid request/response shape) are excluded from that
-rate and from the speed, and are printed as `client_failed=`; a cell with no
-measurable request is `FAIL`. A successful request that misses the fixed output length
-is also `FAIL`.
+exit 0. **Any** client-side failure (invalid request/response shape, e.g. a 4xx on a
+request our fixed client and prompts produced) also makes a headline cell
+`SWEEP-FAIL`, with the kinds and counts in the reason
+(`client_failed=1 (http_4xx=1); the client and prompts are fixed, so the server
+rejected a valid request`). Diagnostic cells print the same `SWEEP-FAIL` line but do
+not fail the run. Client-side failures remain excluded from the AA speed and are
+counted in `client_failed=` / `client_failures`; a cell with no measurable request is
+`FAIL`. A successful request that misses the fixed output length is also `FAIL`.
 
 ### Deviations a reader must apply
 
@@ -276,7 +280,8 @@ readable result the driver writes `--out/cells/<cell>.json` (`schema_version: 1`
   `missing_usage`, `http_4xx`, `client_invalid`. `endpoint_failure` is authoritative.
 - `speed_p50`/`speed_mean` follow AA v3: output tokens / full duration including
   TTFT; endpoint failures are 0 and stay in N; client-side failures are excluded
-  from the speed and counted in `client_failures`.
+  from the speed and counted in `client_failures`. A headline cell with any
+  `client_failures > 0` is `SWEEP-FAIL` (diagnostics only print it).
 - `wall_clock_s` is the bench `duration` (summed over runs), failures included;
   `aggregate_throughput` is `output_tokens_total / wall_clock_s`.
 - Missing results (no per-request arrays) write no cell file, so the scorecard sees
@@ -295,8 +300,8 @@ and 1 on any of:
 
 - `SWEEP FAIL` or `SWEEP TIMEOUT`;
 - a headline cell that is `SWEEP-FAIL` (requests below `num_prompts × runs`, an
-  endpoint error rate above `max_error_rate`, no measurable request, a successful
-  request missing the fixed output length, or a failure file);
+  endpoint error rate above `max_error_rate`, any client-side failure, no measurable
+  request, a successful request missing the fixed output length, or a failure file);
 - a headline cell that is `NOT-AA` (no result, no per-request data, input shape miss);
   a diagnostic (`c=4/8/16`) cell with the same problem is printed but does not fail
   the run;

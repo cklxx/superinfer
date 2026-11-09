@@ -954,29 +954,21 @@ def test_hand_computed_cell_record_matches_aa_v3_and_writes_the_manifest(
     out = tmp_path / "out"
     write_all_valid(real_sweep, out, plan)
     count = 32
-    successes = count - 2
-    # 30 successes alternating 0.5 s and 1.0 s for 1000 tokens; one 429; one
-    # client-side traceback that merely mentions line 429.
-    ttfts = [0.5 if index % 2 == 0 else 1.0 for index in range(successes)] + [
-        0.2,
-        0.2,
-    ]
+    successes = count - 1
+    # 16 successes at 1.0 s, 15 at 0.5 s (1000 tokens each), one endpoint 429.
+    ttfts = [1.0] * 16 + [0.5] * 15 + [0.2]
     result = {
         "ttfts": ttfts,
-        "itls": [[0.0] * 999 for _ in range(successes)] + [[], []],
-        "output_lens": [1000] * successes + [0, 0],
+        "itls": [[0.0] * 999 for _ in range(successes)] + [[]],
+        "output_lens": [1000] * successes + [0],
         "input_lens": [1000] * count,
-        "errors": [None] * successes
-        + [
-            "HTTP 429 Too Many Requests",
-            'Traceback (most recent call last):\n  File "client.py", line 429, in send',
-        ],
+        "errors": [None] * successes + ["HTTP 429 Too Many Requests"],
         "latencies": ttfts,
         "duration": 10.0,
         "completed": successes,
         "num_prompts": count,
         "total_output_tokens": 1000 * successes,
-        "output_throughput": 3000.0,
+        "output_throughput": 3100.0,
     }
     write_cell(real_sweep, out, plan, "aa-1k-c1", result)
     proc = _run_main(
@@ -988,9 +980,9 @@ def test_hand_computed_cell_record_matches_aa_v3_and_writes_the_manifest(
         env_extra={"SUPERINFER_PRICE_PER_HOUR": "29.3887"},
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    # Speeds: 15 x 1000/0.5, 15 x 1000/1.0, the 429 is 0; the 31-value median is 1000.
+    # Speeds: 16 x 1000, 15 x 2000, one 0; the 32-value median is 1000.
     assert "output_speed_p50=1000.00tok/s" in proc.stdout
-    assert "client_failed=1" in proc.stdout
+    assert "client_failed=0" in proc.stdout
     assert "CELLS: wrote=15" in proc.stdout
 
     record = json.loads((out / "cells" / "aa-1k-c1.json").read_text())
@@ -998,30 +990,25 @@ def test_hand_computed_cell_record_matches_aa_v3_and_writes_the_manifest(
     assert [row["request_id"] for row in requests] == [
         f"run0-p{index}" for index in range(count)
     ]
-    assert [row["output_tokens"] for row in requests] == [1000] * successes + [
-        None,
-        None,
-    ]
+    assert [row["output_tokens"] for row in requests] == [1000] * successes + [None]
     assert requests[0]["prompt_tokens"] == 1000
     assert [row["duration_s"] for row in requests] == ttfts
     assert [row["ttft_s"] for row in requests] == ttfts
-    assert [row["ok"] for row in requests] == [True] * successes + [False, False]
-    assert requests[-2]["error_kind"] == "http_429"
-    assert requests[-2]["endpoint_failure"] is True
-    assert requests[-1]["error_kind"] == "client_invalid"
-    assert requests[-1]["endpoint_failure"] is False
+    assert [row["ok"] for row in requests] == [True] * successes + [False]
+    assert requests[-1]["error_kind"] == "http_429"
+    assert requests[-1]["endpoint_failure"] is True
     assert record["workload"] == "1k" and record["concurrency"] == 1
     assert record["headline"] is True
     assert record["wall_clock_s"] == 10.0
     assert record["output_tokens_total"] == 1000 * successes
-    assert record["aggregate_throughput"] == pytest.approx(3000.0)
+    assert record["aggregate_throughput"] == pytest.approx(3100.0)
     assert record["speed_p50"] == pytest.approx(1000.0)
     expected_speeds = [1000 / ttft for ttft in ttfts[:successes]] + [0.0]
     assert record["speed_mean"] == pytest.approx(
         sum(expected_speeds) / len(expected_speeds)
     )
     assert record["endpoint_failures"] == 1
-    assert record["client_failures"] == 1
+    assert record["client_failures"] == 0
     assert record["plan_hash"] and len(record["plan_hash"]) == 64
     assert record["serving_hash"] and len(record["serving_hash"]) == 64
     assert record["sampling_profile"] == "temperature=0.6,top_p=1.0"
@@ -1091,6 +1078,57 @@ def test_a_cell_that_is_all_failures_exits_nonzero(real_sweep, tmp_path):
     assert "SWEEP-FAIL: workload=1k cell=aa-1k-c1" in proc.stdout
     assert "error_rate=1.0000 > max_error_rate=0.0100" in proc.stdout
     assert "AA-CELL: workload=1k cell=aa-1k-c1 concurrency=1 " not in proc.stdout
+
+
+def _one_client_failure(count: int = 32) -> dict:
+    return make_result(
+        ttft=0.5,
+        tokens=[1000] * (count - 1) + [0],
+        itl=0.001,
+        input_tokens=1000,
+        errors=[None] * (count - 1) + ["HTTP 400 Bad Request"],
+    )
+
+
+def test_a_client_side_failure_fails_a_headline_cell(real_sweep, tmp_path):
+    plan_path = _copy_plan(tmp_path)
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    write_cell(real_sweep, out, plan, "aa-1k-c1", _one_client_failure())
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
+    assert proc.returncode != 0
+    assert "SWEEP-FAIL: workload=1k cell=aa-1k-c1" in proc.stdout
+    assert "client_failed=1 (http_4xx=1)" in proc.stdout
+    assert "server rejected a valid request" in proc.stdout
+
+
+def test_a_client_side_failure_on_a_diagnostic_cell_only_prints(real_sweep, tmp_path):
+    plan_path = _copy_plan(tmp_path)
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    write_cell(real_sweep, out, plan, "aa-1k-c4", _one_client_failure())
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
+    assert proc.returncode == 0, proc.stdout
+    assert "SWEEP-FAIL: workload=1k cell=aa-1k-c4" in proc.stdout
+    assert "diagnostic=true" in proc.stdout
+    assert "client_failed=1 (http_4xx=1)" in proc.stdout
+
+
+def test_client_side_failures_are_excluded_from_the_record_speed():
+    result = {
+        "ttfts": [1.0, 2.0, 0.1],
+        "itls": [[0.0] * 99, [0.0] * 99, []],
+        "output_lens": [100, 100, 0],
+        "input_lens": [1000] * 3,
+        "errors": [None, None, "HTTP 400 Bad Request"],
+        "latencies": [1.0, 2.0, 0.1],
+    }
+    records = rp.request_records(result, 100)
+    assert [record["error_kind"] for record in records] == [None, None, "http_4xx"]
+    assert records[-1]["endpoint_failure"] is False
+    assert rp.request_speeds(records) == [pytest.approx(100.0), pytest.approx(50.0)]
 
 
 def test_a_planned_run_missing_from_disk_fails_the_expected_count(real_sweep, tmp_path):

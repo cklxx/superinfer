@@ -959,6 +959,7 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
     speed: list[float] = []
     total_100_ms: list[float] = []
     counts = {"failed": 0, "http_429": 0, "timeout": 0, "client_failed": 0}
+    client_kinds: dict[str, int] = {}
     chunk_gap = 0
     output_mismatch = 0
     for index, (ttft, itl, tokens) in enumerate(zip(ttfts, itls, outputs)):
@@ -988,6 +989,7 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
             speed.append(0.0)
         else:
             counts["client_failed"] += 1
+            client_kinds[kind] = client_kinds.get(kind, 0) + 1
     measured_inputs = [
         value for value in inputs if isinstance(value, int) and value > 0
     ]
@@ -1000,6 +1002,7 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
         "http_429": counts["http_429"],
         "timeout": counts["timeout"],
         "client_failed": counts["client_failed"],
+        "client_failed_kinds": client_kinds,
         "ttft_p50_ms": statistics.median(ttft_ms) if ttft_ms else None,
         "output_speed_p50": statistics.median(speed) if speed else None,
         "output_speed_mean": statistics.mean(speed) if speed else None,
@@ -1051,6 +1054,16 @@ def cell_problem(
             f"error_rate={error_rate:.4f} > max_error_rate={max_error_rate:.4f} "
             f"({error_count}/{metrics['requests']} endpoint failures, "
             f"{metrics['client_failed']} client-side)",
+        )
+    if metrics["client_failed"] > 0:
+        kinds = ", ".join(
+            f"{kind}={count}"
+            for kind, count in sorted(metrics["client_failed_kinds"].items())
+        )
+        return (
+            "FAIL",
+            f"client_failed={metrics['client_failed']} ({kinds}); the client and "
+            "prompts are fixed, so the server rejected a valid request",
         )
     if metrics["output_speed_p50"] is None:
         return (
