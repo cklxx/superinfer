@@ -81,6 +81,15 @@ JSON
     if [ -f "$R/instance" ] && [ "$n" -le "${AA_FAKE_HIDE_N:-0}" ]; then
       echo '[]'
     elif [ -f "$R/instance" ]; then
+      if [ -f "$R/lag" ]; then
+        l=$(cat "$R/lag")
+        if [ "$l" -le 0 ]; then
+          rm -f "$R/instance" "$R/lag"
+          echo '[]'
+          exit 0
+        fi
+        echo $((l - 1)) > "$R/lag"
+      fi
       sed 's/^/[/; s/$/]/' "$R/instance"
     else
       echo '[]'
@@ -91,7 +100,11 @@ JSON
     echo "$3" >> "$R/destroy.log"
     [ -z "${AA_FAKE_DESTROY_SLEEP:-}" ] || sleep "$AA_FAKE_DESTROY_SLEEP"
     if [ "${AA_FAKE_DESTROY_FAIL:-0}" = 1 ]; then exit 1; fi
-    rm -f "$R/instance"
+    if [ -n "${AA_FAKE_DESTROY_LAG_N:-}" ]; then
+      echo "${AA_FAKE_DESTROY_LAG_N}" > "$R/lag"
+    else
+      rm -f "$R/instance"
+    fi
     exit 0
     ;;
   *) exit 0 ;;
@@ -139,7 +152,8 @@ echo "scp-argv $*" >> "$R/scp-argv.log"
 # Only the payload upload hangs (the deadman must go first).
 case "$*" in
   *pack.tgz* | *tools.tgz*)
-    [ -z "${AA_FAKE_SCP_SLEEP:-}" ] || sleep "$AA_FAKE_SCP_SLEEP"
+    # exec so a timeout can kill the sleep itself (no orphan holding the pipe)
+    [ -z "${AA_FAKE_SCP_SLEEP:-}" ] || exec sleep "$AA_FAKE_SCP_SLEEP"
     ;;
 esac
 dest="${!#}"
@@ -1156,6 +1170,81 @@ def test_a_lost_create_response_retries_the_label_lookup(harness):
     assert "CLEANUP: DESTROYED instance=123456" in result.stdout
 
 
+def test_a_lost_create_that_never_shows_starts_a_late_reaper(harness):
+    # No id in the response and the listing hides the instance for the whole
+    # local search. The launcher must not claim "no instance": it leaves a
+    # reaper polling the label and says the cleanup is unconfirmed.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_OUT="Error: timeout",
+        AA_FAKE_CREATE_RC="1",
+        AA_FAKE_HIDE_N="99",
+        AA_LABEL_WAIT="0",
+        AA_LABEL_TOTAL_S="1",
+        AA_REAPER_TRIES="1",
+        AA_REAPER_WAIT="0",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLEANUP: UNCONFIRMED (late reaper pid " in result.stdout
+    assert "NO-INSTANCE" not in result.stdout + result.stderr
+    assert destroy_ids(harness) == []
+    reaper = harness.out / "run" / "late-reaper.sh"
+    assert reaper.exists()
+    text = reaper.read_text()
+    assert "show instances" in text and "destroy instance" in text
+
+
+def test_a_known_create_id_is_destroyed_once_when_the_label_also_lists_it(harness):
+    # The response id and the label listing name the same instance; the
+    # normalised id set must destroy it once, not twice.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_OUT='{"success": false, "new_contract": 123456}',
+        AA_LABEL_WAIT="0",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert destroy_ids(harness) == ["123456"]
+    assert "CLEANUP: DESTROYED instance=123456" in result.stdout
+
+
+def test_a_destroy_with_a_lagging_listing_is_not_issued_twice(harness):
+    # The destroy is accepted but the listing shows the instance for two more
+    # reads. The launcher must verify with retries, not send a second destroy.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_OUT='{"success": false, "new_contract": 123456}',
+        AA_FAKE_DESTROY_LAG_N="2",
+        AA_LABEL_WAIT="0",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert destroy_ids(harness) == ["123456"]
+    assert "CLEANUP: DESTROYED instance=123456" in result.stdout
+    assert "CLEANUP: LEAKED" not in result.stdout + result.stderr
+
+
+def test_a_window_too_small_for_evidence_and_a_useful_run_is_refused(harness):
+    # 20 minutes total cannot hold a 20-minute evidence margin plus a useful
+    # run: refuse after the ssh check, before uploading, and destroy.
+    env = launcher_env(harness, AA_EVIDENCE_MARGIN_S="1200", AA_MIN_USEFUL_S="600")
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "LAUNCH: REFUSED" in result.stdout + result.stderr
+    assert not any("nohup" in line for line in calls(harness, "ssh"))
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_a_wedged_scp_upload_is_bounded_and_fails_closed(harness):
+    env = launcher_env(harness, AA_SCP_TIMEOUT="1", AA_FAKE_SCP_SLEEP="30")
+    started = time.time()
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert time.time() - started < 25
+    assert destroy_ids(harness) == ["123456"]
+
+
 def test_the_deadman_is_started_with_the_instance_id(harness):
     result = run_launcher(harness, "--yes", env=launcher_env(harness))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1341,15 +1430,23 @@ def test_the_watchdog_runs_under_nohup(harness):
 
 
 def test_the_remote_timeout_ends_before_the_deadman(harness):
-    started = time.time()
+    # Both clocks are durations. The remote's run ends EVIDENCE_MARGIN_S before
+    # the deadman fires, so evidence.tgz is written and pulled while the box is
+    # still up; a skewed box clock cannot move either boundary.
     result = run_launcher(harness, "--yes", env=launcher_env(harness))
     assert result.returncode == 0, result.stdout + result.stderr
     launch = next(line for line in calls(harness, "ssh") if "nohup timeout" in line)
-    timeout_min = int(launch.split("nohup timeout ")[1].split("m")[0])
-    deadline = int(launch.split("AA_DEADLINE_EPOCH=")[1].split()[0].strip("'"))
-    # The deadman fires at `deadline`; the remote must end at least 8 minutes
-    # earlier, and there must be evidence time inside that margin.
-    assert timeout_min * 60 + 8 * 60 <= deadline - started + 5
+    assert "nohup timeout -k 60 " in launch, launch
+    run_seconds = int(launch.split("AA_RUN_SECONDS='")[1].split("'")[0])
+    assert f"timeout -k 60 {run_seconds}s " in launch, launch
+    deadman = next(
+        line for line in calls(harness, "ssh") if "nohup bash /data/deadman.sh" in line
+    )
+    delay = int(deadman.split("/data/deadman.sh '")[1].split("'")[0])
+    # The deadman is not handed an absolute epoch.
+    assert delay < 420 * 60 + 5, deadman
+    assert run_seconds + 480 <= delay + 5, (run_seconds, delay)
+    assert run_seconds > 0
 
 
 def test_the_replay_reserve_covers_both_arms():
