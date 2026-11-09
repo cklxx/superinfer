@@ -10,6 +10,7 @@ makes the driver exit nonzero.
 
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 import os
@@ -105,8 +106,8 @@ def _write_fake_venv(directory: Path) -> Path:
 
 def _prompt_dir(directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    for source in TESTDATA.glob("aa-prompts-*.jsonl"):
-        (directory / source.name).write_text(source.read_text())
+    for source in TESTDATA.glob("aa-prompts-*"):
+        (directory / source.name).write_bytes(source.read_bytes())
     return directory
 
 
@@ -247,9 +248,11 @@ def test_cells_are_workloads_times_the_concurrency_axis(plan):
     assert {cell["_concurrency"] for cell in cells} == {1, 4, 8, 10, 16}
 
 
-def test_bench_params_use_custom_prompts_and_drop_stale_result_wiring(plan):
+def test_bench_params_use_custom_prompts_and_drop_stale_result_wiring(tmp_path):
+    plan = rp.load_plan(_copy_plan(tmp_path))
     cells, _ = rp.bench_cells(plan)
-    prompts = rp.prompt_paths(plan)
+    prompts, problems, missing = rp.prepare_prompts(plan, tmp_path / "out", False)
+    assert problems == [] and missing == []
     rows = rp.bench_params(plan, cells, prompts)
     assert len(rows) == 15
     assert all(row["dataset_name"] == "custom" for row in rows)
@@ -275,18 +278,21 @@ def test_prompt_files_are_unique_and_counted(tmp_path):
     usable, problems, missing = rp.prepare_prompts(plan, tmp_path / "out", False)
     assert problems == [] and missing == []
     assert usable["1k"].is_file()
-    assert "aa-prompts-1k" in usable["1k"].name
-    source = Path(plan["prompt_dir"]) / "aa-prompts-1k.jsonl"
-    assert source.read_text().count('"prompt"') == 32
+    assert usable["1k"].suffix == ".jsonl"
+    source = Path(plan["prompt_dir"]) / "aa-prompts-1k.jsonl.gz"
+    assert source.exists()
+    with gzip.open(source, "rt", encoding="utf-8") as handle:
+        rows = [json.loads(line) for line in handle if line.strip()]
+    assert len(rows) == 32
+    assert len({row["prompt"] for row in rows}) == 32
 
 
 def test_too_few_unique_prompts_is_a_preflight_problem(tmp_path):
     prompts = tmp_path / "prompts"
     prompts.mkdir()
     for wid in ("1k", "10k", "100k"):
-        (prompts / f"aa-prompts-{wid}.jsonl").write_text(
-            json.dumps({"prompt": "only one"}) + "\n"
-        )
+        with gzip.open(prompts / f"aa-prompts-{wid}.jsonl.gz", "wt") as handle:
+            handle.write(json.dumps({"prompt": "only one"}) + "\n")
     plan = rp.load_plan(_copy_plan(tmp_path, prompt_dir=prompts))
     _, problems, missing = rp.prepare_prompts(plan, tmp_path / "out", False)
     assert missing == []
@@ -294,8 +300,6 @@ def test_too_few_unique_prompts_is_a_preflight_problem(tmp_path):
 
 
 def test_gzip_prompts_are_decompressed_for_the_custom_loader(tmp_path):
-    import gzip
-
     prompts = tmp_path / "prompts"
     prompts.mkdir()
     for wid, count in (("1k", 32), ("10k", 16), ("100k", 16)):

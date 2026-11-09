@@ -45,9 +45,10 @@ not a failed cell.
 ## Prompts
 
 Prompts come from the custom JSONL files built by the benchmark dataset work:
-`tools/benchsuite/data/aa-prompts-{1k,10k,100k}.jsonl` (or the same name with `.jsonl.gz`,
-which the driver decompresses under `--out/prompts/`). The plan's `prompt_dir` points at
-their directory.
+`tools/benchsuite/data/aa-prompts-{1k,10k,100k}.jsonl.gz`, decompressed under
+`--out/prompts/` (the custom loader only accepts a `.jsonl` path). The plan's
+`prompt_file` entries name the shipped `.gz` files; plain `.jsonl` is also accepted when
+present. `prompt_dir` points at their directory.
 
 - `vllm bench serve --dataset-name custom --dataset-path <file>` is used; the random
   dataset is no longer involved.
