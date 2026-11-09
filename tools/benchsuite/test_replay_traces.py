@@ -548,6 +548,16 @@ def test_cached_tokens_and_cost_use_actual_usage(kit, fake_server):
     assert first["output_tokens"] == 12
     assert first["cache_hit_fraction"] == pytest.approx(0.5)
     assert first["cost_usd"] == pytest.approx(16.236e-6)
+    valid_turns = [turn for turn in first["turns"] if turn["error"] is None]
+    assert first["ok"] is True
+    assert first["endpoint_failure"] is False
+    assert first["answered_requests"] == len(valid_turns)
+    assert first["answered_output_tokens"] == first["scored_output_tokens"]
+    answering_time = sum(turn["request_s"] for turn in valid_turns)
+    assert first["answering_time_s"] == pytest.approx(answering_time)
+    assert first["answering_speed_tok_s"] == pytest.approx(
+        first["answered_output_tokens"] / answering_time
+    )
     second = sessions["swe-smith:sess-b"]
     assert second["cost_usd"] == pytest.approx(5.106e-6)
     summary = json.loads((kit[0] / "out/summary.json").read_text())

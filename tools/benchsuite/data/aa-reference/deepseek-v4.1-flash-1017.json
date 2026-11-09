@@ -1,0 +1,1001 @@
+{
+  "cache_hit_rate": {
+    "fetched_at": "2026-11-09",
+    "note": "Median across multi-turn agentic session runs in the last four weeks, updated Oct 26, 2026",
+    "source": "[DP] payload cacheHitRate",
+    "tag": "VERIFIED",
+    "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017/providers",
+    "value": 0.97942
+  },
+  "checks": {
+    "cost_per_task_usd_from_evals": {
+      "fetched_at": "2026-11-09",
+      "note": "Self-check value; must match the reference cost within 1%",
+      "source": "sum_i w_i * published cost_per_task_i",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 0.60212
+    },
+    "output_tokens_total_from_evals": {
+      "fetched_at": "2026-11-09",
+      "note": "Integer-rounded payload tokens; AA canonical total is 174,355,958",
+      "source": "sum_i tasks_i * OutTok_i",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 174356944
+    },
+    "time_per_task_s_from_evals": {
+      "fetched_at": "2026-11-09",
+      "note": "Self-check value; must match the reference time within 0.1%",
+      "source": "sum_i w_i * OutTok_i / S",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+      "value": 961.247268
+    },
+    "weights_sum": {
+      "fetched_at": "2026-11-09",
+      "note": "Must be exactly 1.0",
+      "source": "sum weights",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+      "value": 1.0
+    }
+  },
+  "cost_model": {
+    "api_price_fallback": {
+      "fetched_at": "2026-11-09",
+      "note": "Used when per-eval input/cached tokens are absent. Exact token formula is used when they are supplied; r=1 reproduces the AA reference cost.",
+      "source": "scorecard policy",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": "weighted published cost_per_task_usd * r"
+    },
+    "cache_write_price_policy": {
+      "fetched_at": "2026-11-09",
+      "reason": "Cache writes are not priced separately because AA does not publish the price; the published per-eval cost already contains a cache-write component.",
+      "source": "[D] payload",
+      "tag": "UNKNOWN",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": null
+    },
+    "input_tokens_meaning": {
+      "fetched_at": "2026-11-09",
+      "source": "AA LaTeX formula [MJS]",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/methodology",
+      "value": "non-cached input tokens; cached tokens are counted separately"
+    },
+    "per_eval_input_cached_tokens_published": {
+      "fetched_at": "2026-11-09",
+      "note": "Only aggregate input tokens and a cost breakdown are published; per-eval input/cached tokens are null",
+      "source": "[D] payload",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": false
+    }
+  },
+  "evals": [
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "knowledge_work"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.678
+      },
+      "id": "aa-briefcase",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "AA-Briefcase v1.1"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 201620
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 1394.7
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 91
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 1394.676406
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.15
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "knowledge_work"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.174
+      },
+      "id": "automationbench-aa",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "AutomationBench-AA"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 63396
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 438.5
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 657
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 438.532415
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.05
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "knowledge_work"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.042
+      },
+      "id": "gdp-pdf",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "GDP.pdf"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 16372
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 113.2
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 100
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 113.250879
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.05
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "coding"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.519
+      },
+      "id": "frontiercode-2-0",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "FrontierCode 2.0"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 116102
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 803.1
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 132
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 803.118342
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.15
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "coding"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.88
+      },
+      "id": "terminalbench-4-0",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "Terminal-Bench 4.0"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 218213
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 1509.5
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 66
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 1509.456019
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.1
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "science"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 1.982
+      },
+      "id": "terminal-bench-science",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "Terminal-Bench-Science 0.1"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 321469
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 2223.7
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 70
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 2223.714064
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.15
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "science"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.2
+      },
+      "id": "critpt-v2-hard",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "CritPt v2 (Hard Subset)"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 119220
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 824.7
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 40
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 824.686644
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.1
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "general"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.0018
+      },
+      "id": "omniscience",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "AA-Omniscience v1.1"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 1472
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 10.2
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 3000
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 10.182341
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.15
+      }
+    },
+    {
+      "cached_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes a live cache-hit rate and aggregate cache-read cost; per-eval cached tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "category": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 category",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "general"
+      },
+      "cost_per_task_usd": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval cost per task; includes a cache-write component whose price is UNKNOWN",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 0.062
+      },
+      "id": "hle-diamond",
+      "input_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "reason": "AA publishes only the aggregate input token count (19,783,376,740) and a cost breakdown; per-eval input tokens are not published.",
+        "source": "[D] payload",
+        "tag": "UNKNOWN",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": null
+      },
+      "name": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 eval name",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": "HLE-Diamond"
+      },
+      "output_tokens_per_task": {
+        "fetched_at": "2026-11-09",
+        "note": "Answer + reasoning output tokens per task, provider-reported; integer rounding in the payload",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 51306
+      },
+      "published_time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "Published per-eval time per task",
+        "source": "[D] payload",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+        "value": 354.9
+      },
+      "tasks": {
+        "fetched_at": "2026-11-09",
+        "note": "Unique task count used by the Index (repeats excluded)",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 1000
+      },
+      "time_per_task_s": {
+        "fetched_at": "2026-11-09",
+        "note": "output_tokens_per_task / S; matches the published value within payload rounding",
+        "source": "[MJS] formula + [D] output/S",
+        "tag": "COMPUTED",
+        "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+        "value": 354.901635
+      },
+      "weight": {
+        "fetched_at": "2026-11-09",
+        "note": "Index v5.0.1 weight",
+        "source": "[I] table",
+        "tag": "VERIFIED",
+        "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+        "value": 0.1
+      }
+    }
+  ],
+  "fetched_at": "2026-11-09",
+  "index_version": {
+    "fetched_at": "2026-11-09",
+    "note": "Intelligence Index v5.0.1, November 2026 to current",
+    "source": "[I] version table",
+    "tag": "VERIFIED",
+    "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+    "value": "5.0.1"
+  },
+  "kind": "aa-intelligence-index-reference-profile",
+  "model": {
+    "fetched_at": "2026-11-09",
+    "note": "AA current model variant; effort slug max",
+    "source": "[D] page title",
+    "tag": "VERIFIED",
+    "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+    "value": "DeepSeek V4.1 Flash 1017 (Max)"
+  },
+  "notes": [
+    "Values are taken from /tmp/aa-per-task-methodology.md, which was verified against the AA pages on 2026-11-09. No value is invented.",
+    "Per-eval input/cached token counts are null because AA does not publish them; the exact cost formula is available only when a caller supplies those tokens.",
+    "Cache-write pricing is UNKNOWN; the published per-eval cost already includes it.",
+    "The 5-day mean of 6-hourly runs is AA methodology; a single-run scorecard is not an AA measurement."
+  ],
+  "prices_usd_per_mtok": {
+    "cache_write": {
+      "fetched_at": "2026-11-09",
+      "reason": "AA payload cacheWritePrice is null; the cache-write price is UNKNOWN.",
+      "source": "[D] payload",
+      "tag": "UNKNOWN",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": null
+    },
+    "cached_input": {
+      "fetched_at": "2026-11-09",
+      "note": "98% cache discount: 0.30 * 0.02",
+      "source": "[D] payload cacheHitPrice",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 0.006
+    },
+    "input": {
+      "fetched_at": "2026-11-09",
+      "note": "First-party DeepSeek input price",
+      "source": "[D] page text",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 0.3
+    },
+    "output": {
+      "fetched_at": "2026-11-09",
+      "note": "First-party DeepSeek output price",
+      "source": "[D] page text",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 1.2
+    }
+  },
+  "reference": {
+    "cost_per_task_usd": {
+      "fetched_at": "2026-11-09",
+      "note": "AA Cost per Intelligence Index task; page text says $0.60",
+      "source": "[D] payload",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 0.602105
+    },
+    "endpoint_error_rate": {
+      "fetched_at": "2026-11-09",
+      "note": "DeepSeek endpoint error rate",
+      "source": "[DP] payload",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017/providers",
+      "value": 0.05769
+    },
+    "output_speed_tok_s": {
+      "fetched_at": "2026-11-09",
+      "note": "Headline output speed; page text rounds to 145 tok/s",
+      "source": "[D] payload headline",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 144.564
+    },
+    "time_per_task_s": {
+      "fetched_at": "2026-11-09",
+      "note": "AA Time per Intelligence Index task; page text says 16.0 minutes",
+      "source": "[D] payload",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 961.244
+    },
+    "total_input_tokens": {
+      "fetched_at": "2026-11-09",
+      "note": "Canonical Intelligence Index input token count",
+      "source": "[D] payload",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 19783376740
+    },
+    "total_output_tokens": {
+      "fetched_at": "2026-11-09",
+      "note": "Canonical Intelligence Index output token count (answer 39,888,665 + reasoning 134,467,293)",
+      "source": "[D] payload",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": 174355958
+    },
+    "total_tasks": {
+      "fetched_at": "2026-11-09",
+      "note": "Sum of unique task counts over the nine evals",
+      "source": "[I] table sum",
+      "tag": "COMPUTED",
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+      "value": 5156
+    }
+  },
+  "schema_version": 1,
+  "sources": {
+    "D": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "D",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017",
+      "value": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017"
+    },
+    "DP": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "DP",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017/providers",
+      "value": "https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017/providers"
+    },
+    "I": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "I",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
+      "value": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "M": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "M",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/methodology",
+      "value": "https://artificialanalysis.ai/methodology"
+    },
+    "MJS": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "MJS",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js",
+      "value": "https://artificialanalysis.ai/_next/static/chunks/app/%5Blocale%5D/methodology/page-ee22c98e89702d51.js"
+    },
+    "P": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "P",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/methodology/performance-benchmarking",
+      "value": "https://artificialanalysis.ai/methodology/performance-benchmarking"
+    },
+    "V5": {
+      "fetched_at": "2026-11-09",
+      "note": "AA page fetched 2026-11-09",
+      "source": "V5",
+      "tag": "VERIFIED",
+      "url": "https://artificialanalysis.ai/articles/artificial-analysis-intelligence-index-v5",
+      "value": "https://artificialanalysis.ai/articles/artificial-analysis-intelligence-index-v5"
+    }
+  }
+}
