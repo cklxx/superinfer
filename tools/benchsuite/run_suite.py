@@ -56,6 +56,7 @@ import atexit
 import contextlib
 import gzip
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -1232,6 +1233,7 @@ def aggregate(
                 "cost_per_task_usd": _rounded(cost_per_task, 12),
                 "cost_label": "TOKEN_USAGE",
                 "cost_status": cost_status,
+                "time_per_task_kind": "DIAGNOSTIC-NOT-AA(clean-request-spans)",
                 "cost_denominator": "attempted (AA unspecified)",
                 "priced": cost_status == "PRICED",
                 "known_cost_per_task_usd": (
@@ -1325,14 +1327,15 @@ def verdict_lines(summary: dict) -> list[str]:
         measured = (
             "NO-COMPLETED-TASKS"
             if not row.get("completed", row["valid"])
-            else "PARTIAL-CELL(completed-task wall-clock)"
+            else "PARTIAL-CELL-DIAGNOSTIC-NOT-AA(clean-request-spans)"
             if row.get("status") == "TRUNCATED-BY-DEADLINE"
-            else "FAILED-CELL(completed-task wall-clock)"
+            else "FAILED-CELL-DIAGNOSTIC-NOT-AA(clean-request-spans)"
             if row.get("status") == "FAILED"
-            else "MEASURED(completed-task wall-clock)"
+            else "DIAGNOSTIC-NOT-AA(clean-request-spans)"
         )
         lines.append(
-            f"SUITE: workload={row['workload']} status={row.get('status', 'MEASURED')} "
+            f"SUITE: workload={row['workload']} "
+            f"status={row.get('status', 'DIAGNOSTIC')} "
             f"accuracy_all={acc_all} "
             f"accuracy_valid={acc_valid} acc_spread={acc_spread_text} "
             f"time_per_task={t} time_per_task_p50={t} "
@@ -1582,8 +1585,10 @@ def _failure_fields(exc: BaseException, timeout_s: float) -> dict:
         timed_out=timed_out,
         client_timed_out=client_timed_out,
         http_status=getattr(exc, "http_status", None),
-        wall_s=duration,
-        request_wall_s=duration,
+        wall_s=observed,
+        request_wall_s=observed,
+        request_spans_s=[observed] if completion is not None else [],
+        censored_wall_s=duration,
         observed_wall_s=observed,
         ttft_s=completion.ttft_s if completion else None,
         error=repr(exc)[:200],
@@ -1628,7 +1633,57 @@ def _normalise_tool_calls(calls) -> list[dict]:
     return normalised
 
 
-def _deadline_lines(response, deadline: float):
+class _RequestClock:
+    def __init__(self, on_send=None):
+        self.on_send = on_send
+        self.started = None
+        self.last_byte = None
+        self.failed_at = None
+
+    def elapsed(self, failed=False):
+        if self.started is None:
+            return 0.0
+        end = (
+            (self.failed_at or time.monotonic())
+            if failed
+            else (self.last_byte or time.monotonic())
+        )
+        return max(0.0, end - self.started)
+
+
+def _timed_opener(clock: _RequestClock):
+    class TimedConnection:
+        def send(self, data):
+            if self.sock is None:
+                self._establishing = True
+                try:
+                    self.connect()
+                finally:
+                    self._establishing = False
+            if not getattr(self, "_establishing", False) and clock.started is None:
+                if clock.on_send is not None:
+                    clock.on_send(time.monotonic())
+                clock.started = time.monotonic()
+            return super().send(data)
+
+    class HTTPConnection(TimedConnection, http.client.HTTPConnection):
+        pass
+
+    class HTTPSConnection(TimedConnection, http.client.HTTPSConnection):
+        pass
+
+    class HTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, request):
+            return self.do_open(HTTPConnection, request)
+
+    class HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            return self.do_open(HTTPSConnection, request, context=self._context)
+
+    return urllib.request.build_opener(HTTPHandler(), HTTPSHandler())
+
+
+def _deadline_lines(response, deadline: float, clock: _RequestClock | None = None):
     """Read bounded chunks so partial lines cannot evade the request deadline."""
     pending = b""
     while True:
@@ -1640,6 +1695,8 @@ def _deadline_lines(response, deadline: float):
         if connection is not None:
             connection.settimeout(remaining)
         chunk = response.read1(65536)
+        if chunk and clock is not None:
+            clock.last_byte = time.monotonic()
         if time.monotonic() >= deadline:
             raise TimeoutError("whole-request deadline exceeded")
         if not chunk:
@@ -1672,6 +1729,7 @@ class DeadlineTruncated(RuntimeError):
 def _deadline_row(row: dict, status: str, completion=None) -> dict:
     row.update(status=status, passed=None, invalid_reason="deadline")
     if completion is not None:
+        row["request_spans_s"] = [completion.wall_s]
         row.update(
             _usage_row(completion),
             wall_s=completion.wall_s,
@@ -1711,13 +1769,16 @@ def _isolated_completion(arguments: dict, budget: RunBudget) -> Completion:
             process.communicate()
     partial = None
     terminal = None
+    admitted = False
     started = None
     for line in output.splitlines():
         try:
             record = json.loads(line)
         except ValueError:
             continue
-        if record["kind"] == "started":
+        if record["kind"] == "admitted":
+            admitted = True
+        elif record["kind"] == "started":
             started = record["value"]
         elif record["kind"] == "snapshot":
             partial = Completion(**record["value"])
@@ -1728,7 +1789,7 @@ def _isolated_completion(arguments: dict, budget: RunBudget) -> Completion:
         partial = (partial or _completion("", None, elapsed, None, None, []))._replace(
             wall_s=elapsed
         )
-        raise DeadlineTruncated(partial, dispatched=started is not None)
+        raise DeadlineTruncated(partial, dispatched=admitted)
     if terminal is None:
         raise EndpointError(
             f"HTTP worker failed: {error[-200:]}", endpoint_failure=False
@@ -1750,6 +1811,7 @@ def _http_worker() -> int:
     def emit(kind, value, **fields):
         print(json.dumps({"kind": kind, "value": value, **fields}), flush=True)
 
+    emit("admitted", None)
     try:
         result = chat_completion(
             **arguments,
@@ -1822,6 +1884,8 @@ def chat_completion(
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
+    clock = _RequestClock(_on_dispatch)
+    opener = _timed_opener(clock)
     started = time.monotonic()
     parts: list[str] = []
     raw: list[str] = []
@@ -1831,11 +1895,11 @@ def chat_completion(
     streamed_calls: dict[int, dict] = {}
     calls = []
 
-    def snapshot() -> Completion:
+    def snapshot(failed=False) -> Completion:
         return _completion(
             "".join(parts),
             usage,
-            time.monotonic() - started,
+            clock.elapsed(failed),
             ttft,
             finish_reason,
             calls or [streamed_calls[i] for i in sorted(streamed_calls)],
@@ -1843,11 +1907,19 @@ def chat_completion(
 
     if _dispatch_cutoff is not None and time.monotonic() >= _dispatch_cutoff:
         raise DeadlineTruncated(dispatched=False)
-    if _on_dispatch is not None:
-        _on_dispatch(started)
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            for raw_line in _deadline_lines(response, started + timeout_s):
+        with opener.open(request, timeout=timeout_s) as response:
+            received_lines = []
+            read_error = None
+            try:
+                for raw_line in _deadline_lines(response, started + timeout_s, clock):
+                    received_lines.append((raw_line, clock.last_byte))
+                    if raw_line.strip() == b"data: [DONE]":
+                        break
+            except Exception as exc:
+                clock.failed_at = time.monotonic()
+                read_error = exc
+            for raw_line, received_at in received_lines:
                 line = raw_line.decode("utf-8", "replace").strip()
                 if not line or line.startswith(":"):
                     continue
@@ -1872,7 +1944,9 @@ def chat_completion(
                         finish_reason = choice["finish_reason"]
                     delta = choice.get("delta") or {}
                     if delta_has_output(delta) and ttft is None:
-                        ttft = time.monotonic() - started
+                        ttft = (received_at or time.monotonic()) - (
+                            clock.started or started
+                        )
                         if _progress is not None:
                             _progress(snapshot()._replace(text="", tool_calls=[]))
                     if delta.get("content"):
@@ -1880,6 +1954,8 @@ def chat_completion(
                     for call in delta.get("tool_calls") or []:
                         if isinstance(call, dict):
                             _merge_tool_call(streamed_calls, call)
+            if read_error is not None:
+                raise read_error
         calls = [streamed_calls[i] for i in sorted(streamed_calls)]
         if not parts and not calls and raw:
             body = json.loads("".join(raw))
@@ -1898,13 +1974,15 @@ def chat_completion(
         status = exc.code if isinstance(exc, urllib.error.HTTPError) else None
         if isinstance(exc, urllib.error.HTTPError):
             with contextlib.suppress(ValueError, OSError):
-                body = json.loads(b"\n".join(_deadline_lines(exc, started + timeout_s)))
+                body = json.loads(
+                    b"\n".join(_deadline_lines(exc, started + timeout_s, clock))
+                )
                 if body.get("usage") is not None:
                     usage = body["usage"]
         endpoint_failure = status is None or status in (408, 429) or status >= 500
         raise EndpointError(
             f"{type(exc).__name__}: {exc}",
-            completion=snapshot(),
+            completion=snapshot(failed=_is_timeout(exc)),
             timed_out=_is_timeout(exc) or status == 408,
             client_timed_out=_is_timeout(exc),
             http_status=status,
@@ -1927,6 +2005,11 @@ def _new_row(workload: dict, index: int, repeat: int) -> dict:
         "passed": False,
         "wall_s": 0.0,
         "request_wall_s": 0.0,
+        "request_spans_s": [],
+        "tool_time_s": 0.0,
+        "parent_wall_s": 0.0,
+        "reasoning_tokens": None,
+        "cached_tokens": None,
         "usage_complete": False,
         "endpoint_failure": False,
         "http_status": None,
@@ -2024,7 +2107,10 @@ def run_tool_task(
     tools = task.get("tools") or []
     wall_total = 0.0
     task_started = time.monotonic()
-    timeout_adjustment = 0.0
+    request_spans = []
+    tool_time = 0.0
+    reasoning_total = 0
+    reasoning_complete = True
     totals = {
         key: 0
         for key in (
@@ -2043,6 +2129,11 @@ def run_tool_task(
 
     def add_usage(completion):
         nonlocal usage_complete, cached_assumed, last_completion
+        nonlocal reasoning_total, reasoning_complete
+        reasoning_complete = (
+            reasoning_complete and completion.reasoning_tokens is not None
+        )
+        reasoning_total += completion.reasoning_tokens or 0
         last_completion = completion
         values = _usage_row(completion)
         usage_complete = usage_complete and values["usage_complete"]
@@ -2057,8 +2148,14 @@ def run_tool_task(
             else {}
         )
         row.update(
-            wall_s=max(0.0, time.monotonic() - task_started + timeout_adjustment),
+            wall_s=wall_total,
             request_wall_s=wall_total,
+            request_spans_s=list(request_spans),
+            tool_time_s=tool_time,
+            parent_wall_s=max(0.0, time.monotonic() - task_started),
+            reasoning_tokens=reasoning_total
+            if reasoning_complete and last_completion
+            else None,
             ttft_s=turn_ttft[0] if turn_ttft else None,
             turns=turns,
             turn_ttft_s=turn_ttft,
@@ -2119,6 +2216,7 @@ def run_tool_task(
             if exc.completion is not None:
                 add_usage(exc.completion)
                 wall_total += exc.completion.wall_s
+                request_spans.append(exc.completion.wall_s)
             finish_row(
                 status="TRUNCATED" if turns or exc.dispatched else "NOT-DISPATCHED",
                 invalid_reason="deadline",
@@ -2128,7 +2226,7 @@ def run_tool_task(
         except Exception as exc:  # Preserve prior turns and failed-request usage.
             failure = _failure_fields(exc, timeout_s)
             wall_total += failure["request_wall_s"]
-            timeout_adjustment = failure["wall_s"] - failure.get("observed_wall_s", 0)
+            request_spans.append(failure["request_wall_s"])
             partial = getattr(exc, "completion", None)
             if partial is not None:
                 add_usage(partial)
@@ -2146,6 +2244,7 @@ def run_tool_task(
             return row
         turns += 1
         wall_total += completion.wall_s
+        request_spans.append(completion.wall_s)
         turn_ttft.append(completion.ttft_s)
         add_usage(completion)
         if completion.finish_reason:
@@ -2169,7 +2268,11 @@ def run_tool_task(
         for call in calls:
             try:
                 name, arguments = _parse_tool_call(call)
-                observation = environment.execute(name, arguments)
+                tool_started = time.monotonic()
+                try:
+                    observation = environment.execute(name, arguments)
+                finally:
+                    tool_time += time.monotonic() - tool_started
                 content = json.dumps(observation, sort_keys=True)
             except ToolError as exc:
                 content = json.dumps({"error": str(exc)}, sort_keys=True)
@@ -2237,6 +2340,7 @@ def run_workload(
     def run_attempt(repeat: int, index: int, task: dict) -> dict:
         max_tokens = task.get("max_tokens", default_max_tokens)
         row = _new_row(workload, index, repeat)
+        parent_started = time.monotonic()
         if budget is not None and budget.expired():
             return _deadline_row(row, "NOT-DISPATCHED")
         problems = _requirement_problems(task, grader_python)
@@ -2281,9 +2385,12 @@ def run_workload(
             )
         except Exception as exc:
             row.update(_failure_fields(exc, timeout_s))
+            row["parent_wall_s"] = time.monotonic() - parent_started
             return row
         row.update(
             **_usage_row(completion),
+            request_spans_s=[completion.wall_s],
+            parent_wall_s=time.monotonic() - parent_started,
             wall_s=completion.wall_s,
             request_wall_s=completion.wall_s,
             ttft_s=completion.ttft_s,
@@ -2327,6 +2434,15 @@ def run_workload(
 
     def record(repeat, index, row):
         row["concurrency"] = concurrency
+        row.update(
+            c=concurrency,
+            correct=None
+            if row["status"] in ("NOT-DISPATCHED", "TRUNCATED")
+            else bool(row["passed"]),
+            prompt_tokens=row.get("tokens_in"),
+            completion_tokens=row.get("tokens_out"),
+        )
+        row["wall_s"] = row["request_wall_s"] = sum(row["request_spans_s"])
         row["evaluation"] = {
             **settings,
             "max_tokens": tasks[index].get("max_tokens", default_max_tokens),
@@ -2538,6 +2654,16 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--url", required=True)
     parser.add_argument("--model", required=True)
+    parser.add_argument(
+        "--model-revision",
+        default=None,
+        help="immutable served-model revision for comparison provenance",
+    )
+    parser.add_argument(
+        "--plan-hash",
+        default=None,
+        help="launcher plan identifier (default: hash resolved suite plan)",
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
         "--max-tokens",
@@ -2651,6 +2777,41 @@ def main() -> int:
         cutoff = time.monotonic() + args.deadline_min * 60
         budget = RunBudget(cutoff, cutoff + args.deadline_grace_s)
     args.out.mkdir(parents=True, exist_ok=True)
+    datasets = {}
+    for workload in suite["workloads"]:
+        path = resolve_dataset_path(workload, args.root, args.suite)
+        datasets[workload["name"]] = (
+            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        )
+    suite_hash = hashlib.sha256(args.suite.read_bytes()).hexdigest()
+    execution_plan = dict(
+        suite_hash=suite_hash,
+        datasets=datasets,
+        concurrencies=args.concurrency,
+        settings=configurations,
+    )
+    execution_hash = hashlib.sha256(
+        json.dumps(execution_plan, sort_keys=True).encode()
+    ).hexdigest()
+    manifest = dict(
+        schema_version=1,
+        run_id=secrets.token_hex(12),
+        model=args.model,
+        model_revision=args.model_revision,
+        suite_hash=suite_hash,
+        plan_hash=args.plan_hash or execution_hash,
+        plan_hash_source="cli" if args.plan_hash else "resolved-suite-plan",
+        execution_plan_hash=execution_hash,
+        dataset_hashes=datasets,
+        sampling_profile={
+            "profile": args.profile or suite.get("profile", "default"),
+            "workloads": {
+                w["name"]: s for w, s in zip(suite["workloads"], configurations)
+            },
+        },
+        task_rows="tasks.jsonl",
+    )
+    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     stop_event = threading.Event()
     previous_sigint = None
     if threading.current_thread() is threading.main_thread():
@@ -2688,6 +2849,8 @@ def main() -> int:
             deadline_grace_s=args.deadline_grace_s,
             transport_mode="isolated-http" if budget is not None else "direct-http",
             grader_python=args.grader_python,
+            run_id=manifest["run_id"],
+            manifest="manifest.json",
             concurrencies=args.concurrency,
             concurrency=args.concurrency[0]
             if len(args.concurrency) == 1
