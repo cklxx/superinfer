@@ -85,9 +85,9 @@ shape; everything else prints `NOT-AA` with the reason.
 | Prompts | The integration task suite's real prompts plus random-token 1K/10K/100K sweep cells | Published workload shapes (1K/10K/100K + multi-turn agentic); prompt content is not published |
 | Window | One boot per session; one median per run | 5-day median of 6-hourly runs |
 | Concurrency | Sweep cells at c=1, 4, 8, 10, 16; replay sessions at c=1 or c=8; suite sequential | Concurrent sustained load at an unpublished level |
-| Cache hit rate | We report the server's cached prompt tokens when available; the open-loop replay's cache hit is a lower bound | AA prices a 7:2:1 cache-hit blend and does not publish a run's cache hit rate |
+| Cache hit rate | We report the server's cached prompt tokens when available; the replay runs closed-loop by default so later turns reuse the prefixes the server actually saw (the open-loop mode is the lower bound) | AA prices a 7:2:1 cache-hit blend and does not publish a run's cache hit rate |
 | Token caps | Suite caps at 32,768 output tokens; replay uses the recorded output length; sweep cells use fixed output lengths | Perf caps at 65,536 (128,000 for long reasoners); evals at 16,384 for non-reasoning |
-| Reasoning effort and temperature | Served default reasoning effort; replay temperature 0; suite requests carry no temperature field | "max" effort (undefined); temperature 0 or 0.6 by model type |
+| Reasoning effort and temperature | Served default reasoning effort; the sweep sends temperature 0.6 with top_p 1 (AA's reasoning rule, but the lab-recommended value for our weights is unverified); replay temperature 0; suite requests carry no temperature field | "max" effort (undefined); temperature 0 or 0.6 by model type |
 | Token accounting | OpenAI API usage; reasoning is included in `completion_tokens`; the answer/reasoning split is unavailable | Provider usage including reasoning |
 | Model identity | `superinfer/pins.yaml`: `deepseek-ai/DeepSeek-V4.1-Flash` revision `314113f8a7…`, 475 GiB | The current model is "DeepSeek V4.1 Flash 1017" (October 2026); plain "V4.1 Flash" (September 2026) is deprecated |
 

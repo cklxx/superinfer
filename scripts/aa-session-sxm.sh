@@ -46,6 +46,7 @@ TOKENIZER=${AA_TOKENIZER:-$HOME/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1
 SUITE_CONCURRENCY=1
 SUITE_AA_SPEED=""
 REPLAY_CONCURRENCY=8
+REPLAY_DEADLINE_MIN=45
 
 usage() {
   cat <<'EOF'
@@ -68,6 +69,7 @@ usage: scripts/aa-session-sxm.sh [options]
   --suite-aa-speed N    pass --aa-output-speed N to run_suite.py (default unset:
                         the derived time prints NOT-AA)
   --replay-concurrency N  replay session concurrency (default 8)
+  --replay-deadline-min N whole-run replay deadline (default 45)
   --notify              start the progress notifier even without a webhook (stdout)
   --pack PATH           upload a prebuilt pack_overlay.sh tarball instead of packing
                         here (pack_overlay.sh needs GNU tools; build it in Linux)
@@ -95,6 +97,7 @@ while (($#)); do
     --suite-concurrency) SUITE_CONCURRENCY=${2:?}; shift ;;
     --suite-aa-speed) SUITE_AA_SPEED=${2:?}; shift ;;
     --replay-concurrency) REPLAY_CONCURRENCY=${2:?}; shift ;;
+    --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
     --notify) NOTIFY=1 ;;
     --pack) PACK=${2:?}; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -112,6 +115,8 @@ python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$ASSUME_D
 [ -z "$SUITE_AA_SPEED" ] ||
   python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$SUITE_AA_SPEED" ||
   die "--suite-aa-speed must be positive"
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$REPLAY_DEADLINE_MIN" ||
+  die "--replay-deadline-min must be positive"
 
 # The model identity comes from the pin, not from this script.
 pin() { grep -m1 -E "^[[:space:]]*$1:" "$ROOT/superinfer/pins.yaml" |
@@ -301,6 +306,7 @@ HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
 SUITE_CONCURRENCY=\${AA_SUITE_CONCURRENCY:-1}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCY=\${AA_REPLAY_CONCURRENCY:-8}
+REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
 TOKENIZER_FILE=\${AA_TOKENIZER_FILE:-/data/tokenizer.json}
 export TMPDIR=\${AA_TMPDIR:-/data/tmp}
 export DEBIAN_FRONTEND=noninteractive
@@ -528,6 +534,10 @@ start_or_die serve start_serving
 
 AA_SUITE_SPEED_ARGS=""
 [ -z "\$SUITE_AA_SPEED" ] || AA_SUITE_SPEED_ARGS="--aa-output-speed \$SUITE_AA_SPEED"
+# TODO(aa/metrics, superinfer-45): when run_suite.py lands --profile aa,
+# --concurrency 1,10 and --price-profile deepseek-v4.1-flash-1017, replace the
+# flags below with those; the suite minutes are then priced per concurrency 1
+# and 10. Until then this runs the current single-concurrency interface.
 run_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
   --suite tools/benchsuite/suite.json --url "http://127.0.0.1:\$PORT" \\
   --model "\$MODEL_ID" --out "\$OUTROOT/suite" --concurrency "\$SUITE_CONCURRENCY" \\
@@ -535,11 +545,27 @@ run_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
 grep -q '^SUITE: ' "\$EVIDENCE/suite.log" ||
   { echo "STEP: suite FAIL reason=no-SUITE-line"; exit 1; }
 
-# The sweep starts and stops its own servers on port 8000, so ours must be down.
+# Teardown ownership: the launcher owns destroy. The sweep's own self_destruct
+# is an instance-scoped stop, so it is disabled in a plan copy for this run;
+# no VAST_INSTANCE_ID filtering is needed. The sweep starts and stops its own
+# servers on port 8000, so ours must be down first.
 stop_serving
-run_step sweep env -u VAST_INSTANCE_ID "\$VENV_PY" tools/sweep/run_plan.py \\
-  --plan tools/sweep/plan.json --out "\$OUTROOT/sweep"
-# run_plan.py returns 0 after printing its verdicts, so read its own line.
+"\$VENV_PY" - "\$REPO/tools/sweep/plan.json" "\$OUTROOT/sweep-plan.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    plan = json.load(handle)
+plan["self_destruct"] = False
+with open(sys.argv[2], "w") as handle:
+    json.dump(plan, handle, indent=2)
+print("SWEEP-PLAN: self_destruct=false (launcher owns teardown)")
+PY
+run_step sweep "\$VENV_PY" tools/sweep/run_plan.py \\
+  --plan "\$OUTROOT/sweep-plan.json" --out "\$OUTROOT/sweep"
+# The exit code above is the primary gate: the driver exits nonzero on a sweep
+# failure, a FAIL/NOT-AA cell, an extra failure, a budget stop, a stale result
+# dir or a failed self-destruct. The line checks are secondary evidence.
 grep -q '^SWEEP-RUN: PASS' "\$EVIDENCE/sweep.log" ||
   { echo "STEP: sweep FAIL reason=no-SWEEP-RUN-PASS"; exit 1; }
 grep -q '^AA-CELL: ' "\$EVIDENCE/sweep.log" ||
@@ -555,11 +581,30 @@ else
   echo "REPLAY-VERIFY: SKIPPED reason=no-tokenizer-file"
 fi
 run_step replay "\$VENV_PY" tools/benchsuite/replay_traces.py \\
+  --mode closed-loop --deadline-min "\$REPLAY_DEADLINE_MIN" \\
+  --price-profile deepseek-v4.1-flash-1017 \\
   --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
   --out "\$OUTROOT/agentic-replay" --concurrency "\$REPLAY_CONCURRENCY" \\
   \$REPLAY_VERIFY_ARGS
 grep -q '^AA-V3: ' "\$EVIDENCE/replay.log" ||
   { echo "STEP: replay FAIL reason=no-AA-V3-line"; exit 1; }
+if ! "\$VENV_PY" - "\$OUTROOT/agentic-replay/summary.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    summary = json.load(handle)
+rate = summary.get("endpoint_error_rate")
+print(
+    f"REPLAY-GATE: endpoint_error_rate={rate} "
+    f"failed_sessions={summary.get('failed_sessions')}"
+)
+sys.exit(0 if rate is not None and rate <= 0.01 else 1)
+PY
+then
+  echo "STEP: replay FAIL reason=endpoint_error_rate"
+  exit 1
+fi
 
 stop_serving
 echo "REMOTE: DONE \$(date -u +%FT%TZ)"
@@ -592,7 +637,7 @@ print_plan() {
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
-+ (on box) VAST_API_KEY=\$CONTAINER_API_KEY uv tool run vastai stop instance \$CONTAINER_ID   # after PULLED or a 5m grace
++ (on box) VAST_API_KEY=\$CONTAINER_API_KEY uv tool run vastai stop instance \$CONTAINER_ID   # after PULLED or a 5m grace; the launcher owns destroy and disables the sweep self_destruct
 + vastai destroy instance "\$INSTANCE_ID" -y
 + vastai show instances --raw   # -> CLEANUP: DESTROYED | LEAKED
 EOF
@@ -754,7 +799,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_CONCURRENCY='$SUITE_CONCURRENCY' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_CONCURRENCY='$SUITE_CONCURRENCY' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
