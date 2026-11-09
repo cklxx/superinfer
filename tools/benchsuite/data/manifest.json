@@ -2,16 +2,17 @@
   "generator": "tools/benchsuite/build/build_numeric.py",
   "outputs": {
     "math.jsonl": {
-      "sha256": "314671784d68582e824f0d3a3f46cc34b4c90723e26fc87273ec5ab537afb9ea",
+      "sha256": "8ff1d38399e454c68b49adafcd047ea63a2315b10cf16c0f2c5311f68d6b2618",
       "tasks": 100
     },
     "science.jsonl": {
-      "sha256": "0c7a7cec2bc13908709f160e1f6d8c96ddd29d704b4be85c27ba43d050db0493",
+      "sha256": "e77cb058fea9ac601217ed3e768e2e839d229b40dbb625110ce05f0005940e8e",
       "tasks": 100
     }
   },
   "reference_policy": {
     "check": "numeric",
+    "scaled_references": "full value in base unit",
     "science_rel_tol": 0.05
   },
   "schema_version": 1,
@@ -43,9 +44,10 @@
       "thermo:18.14"
     ],
     "math_sources": {
-      "project-numina/aimo-validation-aime": 54,
-      "project-numina/aimo-validation-amc": 46
+      "project-numina/aimo-validation-aime": 52,
+      "project-numina/aimo-validation-amc": 48
     },
+    "science_scaled": 17,
     "science_subjects": {
       "atkins": 15,
       "calculus": 8,
