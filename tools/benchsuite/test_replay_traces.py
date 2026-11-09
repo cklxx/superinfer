@@ -91,6 +91,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if STATE.mode == "malformed":
+                self.wfile.write(b"data: {not json\n\n")
+                self.wfile.flush()
+                with STATE.lock:
+                    STATE.active[session] = False
+                    entry["ended"] = time.monotonic()
+                return
             total = payload["max_tokens"]
             if STATE.mode != "no_tokens":
                 for _ in range(total):
@@ -316,6 +323,25 @@ def test_endpoint_errors_are_counted_and_suppress_the_metrics(kit, fake_server):
     assert summary["error_rate"] == 1.0
     assert summary["errors"] == 4
     assert "NOT-AA reason=errors=4" in result.stdout
+    # A mid-session error does not abort the session: every recorded turn was sent.
+    assert len(state.requests) == 4
+    rows = read_jsonl(kit[0] / "out/turns.jsonl")
+    assert len(rows) == 4 and all(row["error"] for row in rows)
+
+
+def test_a_malformed_chunk_is_recorded_and_the_outputs_are_still_written(
+    kit, fake_server
+):
+    url, state = fake_server
+    state.mode = "malformed"
+    result = run_client(kit, url, False, "--concurrency", "1")
+    assert result.returncode == 0, result.stderr
+    rows = read_jsonl(kit[0] / "out/turns.jsonl")
+    assert len(rows) == 4
+    assert all("ReplayError" in row["error"] for row in rows)
+    assert (kit[0] / "out/sessions.jsonl").exists()
+    assert "NOT-AA reason=errors=4" in result.stdout
+    assert "REPLAY-ERROR:" in result.stdout
 
 
 def test_a_corrupt_archive_pin_fails_closed(kit, fake_server):
