@@ -197,14 +197,15 @@ proportions.
 * If flips are uneven but not unanimous — e.g. 9 vs 1 — the exact two-sided
   p-value is `0.021`. Splits near 8 vs 2 (`p ≈ 0.11`) need more tasks or more
   repeats.
-* With `repeats = 3` in `suite.json`, define the per-task outcome as the
-  majority (or all-repeat) result before applying McNemar, so sampling noise
-  from a single generation does not create false discordance.
+* `suite.json` has eight workloads at `repeats = 1`. A multi-repeat run can
+  define the per-task outcome as the majority (or all-repeat) result before
+  applying McNemar, so sampling noise from a single generation does not create
+  false discordance.
 
-Three points per task, 100 tasks, four workloads is a few GPU-hours at chat
-lengths. That is the budget: enough power for a serving regression, small
-enough to run on every candidate build. Multi-step tool-use stays smaller
-because each task costs several requests.
+Eight workloads (499 tasks) at one repeat is a few GPU-hours at chat lengths.
+That is the budget: enough power for a serving regression, small enough to run
+on every candidate build. Multi-step tool-use stays smaller because each task
+costs several requests.
 
 ## Sha pinning and determinism
 
@@ -340,9 +341,9 @@ candidates; the model must resolve the entity. The distractor's value is stored
 as `wrong_answer` and must not appear in `reference`.
 
 Answers are exact strings; `reference` holds raw and quoted variants. The
-runner is being updated to score the last `ANSWER:` line when present, so
-reasoning models that add prose still pass; until that lands, `exact-match`
-compares the whole response. There is no judge model.
+runner scores the last `ANSWER:` line when present (landed), so reasoning
+models that add prose still pass; without that line, `exact-match` compares the
+whole response. There is no judge model.
 
 Validation (run by the builder and re-run in `--check-only` and the pytest):
 

@@ -46,6 +46,7 @@ TOKENIZER=${AA_TOKENIZER:-$HOME/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1
 SUITE_AA_SPEED=""
 REPLAY_CONCURRENCY=8
 REPLAY_DEADLINE_MIN=45
+ALLOW_UNVERIFIED=0
 
 usage() {
   cat <<'EOF'
@@ -68,6 +69,8 @@ usage: scripts/aa-session-sxm.sh [options]
                         the derived time prints NOT-AA)
   --replay-concurrency N  replay session concurrency (default 8)
   --replay-deadline-min N whole-run replay deadline (default 45)
+  --allow-unverified-replay  run the replay with --no-verify when the tokenizer is
+                        missing (default: refuse before renting)
   --notify              start the progress notifier even without a webhook (stdout)
   --pack PATH           upload a prebuilt pack_overlay.sh tarball instead of packing
                         here (pack_overlay.sh needs GNU tools; build it in Linux)
@@ -95,6 +98,7 @@ while (($#)); do
     --suite-aa-speed) SUITE_AA_SPEED=${2:?}; shift ;;
     --replay-concurrency) REPLAY_CONCURRENCY=${2:?}; shift ;;
     --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
+    --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
     --notify) NOTIFY=1 ;;
     --pack) PACK=${2:?}; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -138,6 +142,15 @@ DESTROYED=0
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
+HOST=""
+PORT=""
+EVIDENCE_PULLED=0
+EVIDENCE_OK=1
+
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o ConnectTimeout=10 -o ServerAliveInterval=30)
+SCP_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o ConnectTimeout=10)
 
 # Test seams: all are ignored unless set, and none change the default schedule.
 POLL_SECONDS=${AA_POLL_SECONDS:-20}
@@ -177,10 +190,42 @@ check_gone() {
   return 1
 }
 
+quick_pull() {
+  # Best effort on interruption/failure: stop the remote so its trap writes
+  # evidence, then pull with a short bounded wait.
+  [ "$CREATED" = 1 ] && [ -n "$HOST" ] && [ "$EVIDENCE_PULLED" = 0 ] || return 0
+  mkdir -p "$OUT" 2>/dev/null
+  ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+    'pkill -TERM -f /data/run-remote.sh' >/dev/null 2>&1 || true
+  local i
+  for ((i = 0; i < 10; i++)); do
+    ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'test -f /data/STATUS' \
+      >/dev/null 2>&1 && break
+    sleep 1
+  done
+  (
+    scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz \
+      "$OUT/evidence-interrupted.tgz" >/dev/null 2>&1 &&
+      scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz.sha256 \
+        "$OUT/evidence-interrupted.tgz.sha256" >/dev/null 2>&1
+  ) &
+  local pid=$!
+  for ((i = 0; i < 15; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'touch /data/PULLED' \
+    >/dev/null 2>&1 || true
+  echo "EVIDENCE: interruption pull attempted -> $OUT"
+}
+
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
   set +e
+  quick_pull
   if [ -n "$NOTIFY_PID" ]; then
     kill "$NOTIFY_PID" 2>/dev/null || true
     wait "$NOTIFY_PID" 2>/dev/null || true
@@ -224,7 +269,7 @@ import sys
 dph, minutes = float(sys.argv[1]), float(sys.argv[2])
 print(
     f"COST-ESTIMATE: ${dph:.2f}/h x {minutes / 60:.2f}h (hard cap {minutes:.0f}m) "
-    f"= ${dph * minutes / 60:.2f}; the planned session is ~292 min"
+    f"= ${dph * minutes / 60:.2f}; the planned session is ~295 min"
 )
 PY
 }
@@ -393,8 +438,9 @@ trap collect EXIT
 
 echo "REMOTE: run=\$RUN_ID git=\$GIT_SHA model=\$MODEL_ID@\$MODEL_REV start \$(date -u +%FT%TZ)"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
-python3 --version
 
+# The base image has no python3; everything below that needs it runs after the
+# setup block (or the rehearsal's venv shim is on PATH).
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
   apt-get update -qq
   apt-get install -y -qq python3 python3.12-dev gcc libc6-dev curl ca-certificates git
@@ -402,8 +448,15 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     curl -LsSf https://astral.sh/uv/install.sh |
       env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
   fi
-  superinfer/align/runtime_venv.sh /data/venv
-  /data/venv.dl/uv/uv pip install -q --python /data/venv/bin/python pandas
+  superinfer/align/runtime_venv.sh /data/venv 2>&1 | tee "\$EVIDENCE/runtime_venv.log"
+  grep -q '^RUNTIME-VENV PASS' "\$EVIDENCE/runtime_venv.log" ||
+    { echo "STEP: runtime_venv FAIL reason=no-RUNTIME-VENV-PASS"; exit 1; }
+  # pandas is not in runtime.lock.txt; pin it and install from a generated,
+  # hash-locked requirement so the install is reproducible.
+  printf 'pandas==2.2.3\n' |
+    /data/venv.dl/uv/uv pip compile - --generate-hashes -o /data/pandas.lock
+  /data/venv.dl/uv/uv pip install -q --python /data/venv/bin/python \
+    --require-hashes -r /data/pandas.lock
   if /data/venv.dl/uv/uv tool install --quiet vastai 2>/dev/null; then
     :
   else
@@ -415,6 +468,15 @@ VENV_PY=\${VENV_PY:-/data/venv/bin/python}
 VENV_BIN=\$(dirname "\$VENV_PY")
 export VENV_PY
 export PATH="\$VENV_BIN:\$PATH"
+command -v python3 >/dev/null ||
+  { echo "STEP: python3 FAIL reason=missing-after-setup"; exit 1; }
+python3 --version
+if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
+  "\$VENV_PY" -c 'import pandas; print("PANDAS: PASS version=" + pandas.__version__)' |
+    tee "\$EVIDENCE/pandas.log"
+  grep -q '^PANDAS: PASS' "\$EVIDENCE/pandas.log" ||
+    { echo "STEP: pandas FAIL"; exit 1; }
+fi
 
 run_step() {
   local name=\$1 rc=0
@@ -530,17 +592,50 @@ start_or_die serve start_serving
 
 AA_SUITE_SPEED_ARGS=""
 [ -z "\$SUITE_AA_SPEED" ] || AA_SUITE_SPEED_ARGS="--aa-output-speed \$SUITE_AA_SPEED"
-# The aa profile requires superinfer-45's aa/metrics. Until it merges into this
-# branch, run_suite.py exits nonzero on the unknown flag and the session fails
-# closed (evidence is still pulled).
+# suite.json dataset paths are repo-relative, so --root is the repo root (not
+# tools/benchsuite). The aa profile needs aa/metrics; if this branch lacks it the
+# step exits nonzero on the unknown flag and the session fails closed.
 run_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
-  --suite tools/benchsuite/suite.json --root "\$REPO/tools/benchsuite" \\
+  --suite tools/benchsuite/suite.json --root "\$REPO" \\
   --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" --out "\$OUTROOT/suite" \\
-  --profile aa --concurrency 1,10 \\
+  --profile aa --concurrency 1,10 --max-error-rate 0.01 \\
   --price-profile deepseek-v4.1-flash-1017 \\
   \$AA_SUITE_SPEED_ARGS
-grep -q '^SUITE: ' "\$EVIDENCE/suite.log" ||
-  { echo "STEP: suite FAIL reason=no-SUITE-line"; exit 1; }
+# The exit code is the gate. Secondary: no NOT-RUN line, and one SUITE line for
+# every suite workload at every requested concurrency.
+if grep -q 'NOT-RUN' "\$EVIDENCE/suite.log"; then
+  echo "STEP: suite FAIL reason=NOT-RUN"
+  exit 1
+fi
+"\$VENV_PY" - "\$REPO/tools/benchsuite/suite.json" "\$EVIDENCE/suite.log" <<'PYGATE'
+import json
+import re
+import sys
+
+with open(sys.argv[1]) as handle:
+    suite = json.load(handle)
+names = [workload["name"] for workload in suite["workloads"]]
+found = set()
+pattern = re.compile(r"^SUITE: workload=(\S+) concurrency=(\d+) ")
+with open(sys.argv[2]) as handle:
+    for line in handle:
+        match = pattern.match(line)
+        if match:
+            found.add((match.group(1), match.group(2)))
+missing = [
+    (name, concurrency)
+    for name in names
+    for concurrency in ("1", "10")
+    if (name, concurrency) not in found
+]
+print(
+    f"SUITE-GATE: workloads={len(names)} concurrencies=2 "
+    f"lines={len(found)} missing={len(missing)}"
+)
+if missing:
+    print("SUITE-GATE: FAIL missing " + " ".join(f"{n}@c{c}" for n, c in missing))
+    sys.exit(1)
+PYGATE
 
 # Teardown ownership: the launcher owns destroy. The sweep's own self_destruct
 # is an instance-scoped stop, so it is disabled in a plan copy for this run;
@@ -554,9 +649,16 @@ import sys
 with open(sys.argv[1]) as handle:
     plan = json.load(handle)
 plan["self_destruct"] = False
+plan["max_error_rate"] = 0.01
+extras = plan.get("extra") or []
+plan["extra"] = []
 with open(sys.argv[2], "w") as handle:
     json.dump(plan, handle, indent=2)
-print("SWEEP-PLAN: self_destruct=false (launcher owns teardown)")
+print(
+    "SWEEP-PLAN: self_destruct=false (launcher owns teardown) "
+    f"extras=0 (dropped {len(extras)} optional: real160-p95/gsm8k-c1; AA-only) "
+    "max_error_rate=0.01"
+)
 PY
 run_step sweep "\$VENV_PY" tools/sweep/run_plan.py \\
   --plan "\$OUTROOT/sweep-plan.json" --out "\$OUTROOT/sweep"
@@ -570,21 +672,23 @@ grep -q '^AA-CELL: ' "\$EVIDENCE/sweep.log" ||
 
 stop_serving
 start_or_die serve2 start_serving
-REPLAY_VERIFY_ARGS=""
 if [ -f "\$TOKENIZER_FILE" ]; then
   REPLAY_VERIFY_ARGS="--tokenizer \$TOKENIZER_FILE"
-else
+elif [ "\${AA_ALLOW_NO_VERIFY:-0}" = 1 ]; then
   REPLAY_VERIFY_ARGS="--no-verify"
-  echo "REPLAY-VERIFY: SKIPPED reason=no-tokenizer-file"
+  echo "REPLAY-VERIFY: SKIPPED reason=no-tokenizer-file (AA_ALLOW_NO_VERIFY=1)"
+else
+  echo "STEP: replay FAIL reason=no-tokenizer-file"
+  exit 1
 fi
 run_step replay "\$VENV_PY" tools/benchsuite/replay_traces.py \\
   --mode closed-loop --deadline-min "\$REPLAY_DEADLINE_MIN" \\
-  --price-profile deepseek-v4.1-flash-1017 \\
+  --max-error-rate 0.01 --price-profile deepseek-v4.1-flash-1017 \\
   --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
   --out "\$OUTROOT/agentic-replay" --concurrency "\$REPLAY_CONCURRENCY" \\
   \$REPLAY_VERIFY_ARGS
-grep -q '^AA-V3: ' "\$EVIDENCE/replay.log" ||
-  { echo "STEP: replay FAIL reason=no-AA-V3-line"; exit 1; }
+grep -Eq '^(AA-SHAPED|AA-V3): ' "\$EVIDENCE/replay.log" ||
+  { echo "STEP: replay FAIL reason=no-AA-SHAPED-line"; exit 1; }
 if ! "\$VENV_PY" - "\$OUTROOT/agentic-replay/summary.json" <<'PY'
 import json
 import sys
@@ -592,14 +696,15 @@ import sys
 with open(sys.argv[1]) as handle:
     summary = json.load(handle)
 rate = summary.get("endpoint_error_rate")
+client = summary.get("client_invalid_rate")
 print(
-    f"REPLAY-GATE: endpoint_error_rate={rate} "
+    f"REPLAY-GATE: endpoint_error_rate={rate} client_invalid_rate={client} "
     f"failed_sessions={summary.get('failed_sessions')}"
 )
-sys.exit(0 if rate is not None and rate <= 0.01 else 1)
+sys.exit(0 if rate is not None and rate <= 0.01 and client == 0 else 1)
 PY
 then
-  echo "STEP: replay FAIL reason=endpoint_error_rate"
+  echo "STEP: replay FAIL reason=endpoint_error_rate_or_client_invalid"
   exit 1
 fi
 
@@ -665,8 +770,48 @@ for tool in vastai ssh scp git python3 tar; do
   command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 [ -f "$SSH_KEY" ] || die "SSH public key not found: $SSH_KEY"
-[ -f "$TOKENIZER" ] || echo "WARN: no tokenizer at $TOKENIZER; the replay will run with --no-verify"
+if [ ! -f "$TOKENIZER" ]; then
+  [ "$ALLOW_UNVERIFIED" = 1 ] ||
+    die "tokenizer not found: $TOKENIZER (pass --tokenizer, or --allow-unverified-replay to run the replay with --no-verify)"
+  echo "WARN: no tokenizer at $TOKENIZER; the replay will run with --no-verify"
+fi
 mkdir -p "$OUT"
+
+# Build both packs before any rental. pack_overlay.sh needs GNU tar/sed, so on a
+# non-GNU host the pack must be prebuilt (--pack) and this fails before spending.
+if [ -n "$PACK" ]; then
+  cp "$PACK" "$TMP/pack.tgz"
+else
+  if ! tar --version 2>/dev/null | grep -qi 'GNU tar' ||
+    ! sed --version 2>/dev/null | grep -qi 'GNU sed'; then
+    die "pack_overlay.sh needs GNU tar/sed; build the pack in Linux or pass --pack before renting"
+  fi
+  bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
+fi
+PACK_SHA=$(python3 - "$TMP/pack.tgz" <<'PY'
+import hashlib
+import sys
+
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as handle:
+    for chunk in iter(lambda: handle.read(1 << 20), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+PY
+)
+printf '%s  pack.tgz\n' "$PACK_SHA" >"$OUT/pack.sha256"
+PACK_REV=""
+if tar -xzOf "$TMP/pack.tgz" ./superinfer/align/overlay.list >"$TMP/overlay.list" 2>/dev/null ||
+  tar -xzOf "$TMP/pack.tgz" superinfer/align/overlay.list >"$TMP/overlay.list" 2>/dev/null; then
+  PACK_REV=$(sed -n 's/^# rev //p' "$TMP/overlay.list" | head -1)
+fi
+if [ -n "$PACK_REV" ] && [ "$PACK_REV" != "$GIT_SHA" ]; then
+  die "pack rev $PACK_REV != git $GIT_SHA; rebuild the pack from this commit"
+fi
+echo "PACK: sha256=$PACK_SHA rev=${PACK_REV:-unrecorded}"
+note "pack sha=$PACK_SHA rev=${PACK_REV:-unrecorded}"
+git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
+  tools/benchsuite tools/sweep tools/notify
 
 printf '+ vastai search offers ...\n'
 vastai search offers 'gpu_name=H200 SXM rentable=true driver_version>=580.0.0' \
@@ -706,24 +851,51 @@ fi
 
 printf '+ vastai create instance %s --image %s --disk %s --ssh --direct\n' \
   "$OFFER_ID" "$IMAGE" "$DISK_GB"
+CREATE_RC=0
 CREATE_JSON=$(vastai create instance "$OFFER_ID" --image "$IMAGE" --disk "$DISK_GB" \
-  --ssh --direct --label "$RUN_ID" --raw)
+  --ssh --direct --label "$RUN_ID" --raw) || CREATE_RC=$?
 printf '%s\n' "$CREATE_JSON" >"$OUT/create.json"
-read -r CREATE_OK CREATE_ID <<<"$(python3 -c '
+read -r CREATE_OK CREATE_ID <<<"$(printf '%s' "$CREATE_JSON" | python3 -c '
 import json
 import sys
 
-data = json.load(sys.stdin)
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    data = {}
 ok = "true" if data.get("success", True) else "false"
 print(ok, data.get("new_contract") or data.get("instance_id") or "")
-' <<<"$CREATE_JSON")"
-# success:false can still bill storage; keep the id so cleanup destroys it.
+')"
+# success:false (or a nonzero command) can still have created and billed an
+# instance. Keep the id if present, and look up any instance by this run label.
 if [ -n "$CREATE_ID" ]; then
   INSTANCE_ID=$CREATE_ID
   CREATED=1
 fi
-if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ]; then
-  die "create failed (success=$CREATE_OK); cleanup destroys any instance"
+if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ] || [ "$CREATE_RC" != 0 ]; then
+  echo "CREATE: failed rc=$CREATE_RC success=$CREATE_OK; looking up label=$RUN_ID"
+  ORPHANS=$(vastai show instances --raw 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    rows = []
+for row in rows:
+    if str(row.get("label")) == sys.argv[1]:
+        print(row.get("id"))
+' "$RUN_ID" 2>/dev/null || true)
+  for orphan in $ORPHANS; do
+    echo "DESTROY-ORPHAN: $orphan"
+    vastai destroy instance "$orphan" -y || true
+  done
+  if [ -z "$INSTANCE_ID" ] && [ -n "$ORPHANS" ]; then
+    INSTANCE_ID=$(echo "$ORPHANS" | head -1)
+    CREATED=1
+  fi
+  die "create failed (rc=$CREATE_RC success=$CREATE_OK); any label instance was destroyed"
 fi
 echo "INSTANCE: id=$INSTANCE_ID"
 note "instance=$INSTANCE_ID created"
@@ -739,11 +911,6 @@ echo "WATCHDOG: pid=$WATCHDOG_PID hard destroy at ${MAX_MIN}m"
 
 printf '+ vastai attach ssh %s <public key>\n' "$INSTANCE_ID"
 vastai attach ssh "$INSTANCE_ID" "$(cat "$SSH_KEY")"
-
-SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-  -o ConnectTimeout=10 -o ServerAliveInterval=30)
-SCP_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-  -o ConnectTimeout=10)
 
 URL=""
 for ((i = 0; i < SSH_URL_RETRIES; i++)); do
@@ -775,13 +942,6 @@ done
 # The box uses Vast's instance-scoped CONTAINER_API_KEY/CONTAINER_ID; the account
 # key never leaves this machine. pack_overlay.sh needs GNU tools, so --pack can
 # upload a tarball built in Linux before renting.
-if [ -n "$PACK" ]; then
-  cp "$PACK" "$TMP/pack.tgz"
-else
-  bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
-fi
-git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
-  tools/benchsuite tools/sweep tools/notify
 printf '+ scp packs, tokenizer and remote script\n'
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
@@ -796,19 +956,34 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
 STATUS=""
+DEAD=0
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  ALIVE=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+    "pgrep -f '/data/run-remote.sh' >/dev/null 2>&1 && echo alive || echo gone" \
+    2>/dev/null || echo unknown)
   STATUS=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
     'cat /data/STATUS 2>/dev/null || true' 2>/dev/null || true)
   ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
     'tail -n 200 /data/run.log 2>/dev/null' >"$OUT/remote.log" 2>/dev/null || true
   [ -n "$STATUS" ] && break
+  if [ "$ALIVE" = "gone" ]; then
+    # The remote may have finished between the two ssh calls; check once more.
+    sleep 1
+    STATUS=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+      'cat /data/STATUS 2>/dev/null || true' 2>/dev/null || true)
+    [ -n "$STATUS" ] && break
+    DEAD=1
+    echo "REMOTE: died without STATUS"
+    break
+  fi
   sleep "$POLL_SECONDS"
 done
+[ "$DEAD" = 0 ] || STATUS="dead"
 echo "REMOTE: status=${STATUS:-timeout}"
 
 mkdir -p "$OUT"
@@ -830,9 +1005,11 @@ with open(sys.argv[1], "rb") as handle:
 print(digest.hexdigest())
 PY
 )
+  EVIDENCE_PULLED=1
   if [ "$REMOTE_SHA" = "$LOCAL_SHA" ]; then
     echo "EVIDENCE: $OUT/evidence.tgz sha256=$LOCAL_SHA OK"
   else
+    EVIDENCE_OK=0
     echo "EVIDENCE: sha256 MISMATCH remote=$REMOTE_SHA local=$LOCAL_SHA"
   fi
 else
@@ -844,5 +1021,6 @@ if [ -f "$OUT/evidence/run.log" ]; then
   cp "$OUT/evidence/run.log" "$OUT/remote.log"
 fi
 note "remote status=${STATUS:-timeout}"
+[ "$EVIDENCE_OK" = 1 ] || die "evidence sha256 mismatch; evidence in $OUT"
 [ "$STATUS" = "0" ] || die "remote rc=${STATUS:-timeout}; evidence in $OUT"
 echo "AA-SESSION-DONE: out=$OUT"

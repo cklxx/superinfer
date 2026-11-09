@@ -24,8 +24,13 @@ IMAGE = "aa-session-rehearsal:test"
 
 DOCKERFILE = """\
 FROM ubuntu:24.04
+# Keep an interpreter in /opt, off the default PATH: the remote must not use
+# python3 before its setup block (or the venv shim) puts it on PATH.
 RUN apt-get update -qq \\
     && apt-get install -y -qq python3 curl procps ca-certificates gzip \\
+    && mkdir -p /opt/py/bin \\
+    && ln -s /usr/bin/python3.12 /opt/py/bin/python3 \\
+    && rm -f /usr/bin/python3 \\
     && rm -rf /var/lib/apt/lists/*
 """
 
@@ -51,7 +56,7 @@ sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "{fail}" else 0)
 """
 
 SUITE = """\
-import os, sys, time
+import json, os, sys, time
 
 argv = sys.argv
 
@@ -67,6 +72,8 @@ if value("--concurrency") != "1,10":
     problems.append(f"--concurrency={value('--concurrency')}")
 if value("--price-profile") != "deepseek-v4.1-flash-1017":
     problems.append(f"--price-profile={value('--price-profile')}")
+if value("--max-error-rate") != "0.01":
+    problems.append(f"--max-error-rate={value('--max-error-rate')}")
 for flag in ("--suite", "--root", "--url", "--model"):
     if flag not in argv:
         problems.append(f"missing {flag}")
@@ -77,10 +84,62 @@ print("SUITE-ARGS: PASS")
 out = argv[argv.index("--out") + 1]
 os.makedirs(out, exist_ok=True)
 open(os.path.join(out, "summary.json"), "w").write('{{"ok": true}}\\n')
-print("SUITE: rehearsal")
+if os.environ.get("AA_SUITE_NOT_RUN"):
+    print("SUITE: workload=math concurrency=1 NOT-RUN reason=fixture")
+    sys.exit(0)
+if os.environ.get("AA_SUITE_HIGH_RATE"):
+    print("SUITE: workload=math concurrency=1 error_rate=0.5")
+    sys.exit(3)
+with open(value("--suite")) as handle:
+    suite = json.load(handle)
+for workload in suite["workloads"]:
+    for concurrency in ("1", "10"):
+        print(
+            f"SUITE: workload={workload['name']} concurrency={concurrency} "
+            "accuracy_all=1.0000 error_rate=0.0"
+        )
 if os.environ.get("AA_STEP_SLEEP"):
     time.sleep(float(os.environ["AA_STEP_SLEEP"]))
 sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "suite" else 0)
+"""
+
+REPLAY = """\
+import json, os, sys, time
+
+argv = sys.argv
+
+
+def value(flag):
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+if value("--max-error-rate") != "0.01":
+    print("REPLAY-ARGS: FAIL max-error-rate")
+    sys.exit(2)
+if value("--mode") != "closed-loop":
+    print("REPLAY-ARGS: FAIL mode")
+    sys.exit(2)
+out = argv[argv.index("--out") + 1]
+os.makedirs(out, exist_ok=True)
+if os.environ.get("AA_REPLAY_HIGH_RATE"):
+    sys.exit(3)
+client = 0.01 if os.environ.get("AA_REPLAY_CLIENT_INVALID") else 0.0
+with open(os.path.join(out, "summary.json"), "w") as handle:
+    json.dump(
+        {
+            "endpoint_error_rate": 0.0,
+            "client_invalid_rate": client,
+            "failed_sessions": 0,
+        },
+        handle,
+    )
+print(
+    "AA-SHAPED: replay endpoint_error_rate=0.0000 "
+    "failed_sessions=0 MEASURED(run=rehearsal)"
+)
+if os.environ.get("AA_STEP_SLEEP"):
+    time.sleep(float(os.environ["AA_STEP_SLEEP"]))
+sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "replay" else 0)
 """
 
 SWEEP = """\
@@ -174,14 +233,16 @@ def work(tmp_path, rehearsal_image):
         "model:\n  id: test-model\n  revision: deadbeef\n"
     )
     (repo / "tools/benchsuite/run_suite.py").write_text(SUITE)
-    (repo / "tools/benchsuite/replay_traces.py").write_text(
-        STEP.format(tag="AA-V3: replay", fail="replay")
+    (repo / "tools/benchsuite/replay_traces.py").write_text(REPLAY)
+    (repo / "tools/benchsuite/suite.json").write_text(
+        '{"workloads": [{"name": "math"}, {"name": "science"}]}\n'
     )
     (repo / "tools/sweep/run_plan.py").write_text(SWEEP)
     (repo / "tools/sweep/plan.json").write_text('{"self_destruct": true}\n')
     venv_bin = root / "venv/bin"
     venv_bin.mkdir(parents=True)
-    (venv_bin / "python").symlink_to("/usr/bin/python3")
+    (venv_bin / "python").symlink_to("/opt/py/bin/python3")
+    (venv_bin / "python3").symlink_to("/opt/py/bin/python3")
     (venv_bin / "vllm").write_text(VLLM)
     (venv_bin / "vllm").chmod(0o755)
     shims = root / "shims"
@@ -190,6 +251,7 @@ def work(tmp_path, rehearsal_image):
     (shims / "nvidia-smi").chmod(0o755)
     data = root / "data"
     data.mkdir()
+    (data / "tokenizer.json").write_text("{}\n")
     remote = subprocess.run(
         ["bash", str(LAUNCHER), "--print-remote"],
         capture_output=True,
@@ -341,3 +403,34 @@ def test_without_nvidia_smi_the_script_fails_closed(work, rehearsal_image):
     assert result.returncode != 0
     assert status(work) == "127"
     assert (work.data / "evidence/git-sha.txt").is_file()
+
+
+def test_a_not_run_suite_fails_the_session(work, rehearsal_image):
+    result = run_remote(work, {"AA_SUITE_NOT_RUN": "1"})
+    assert result.returncode != 0
+    assert status(work) == "1"
+    assert "STEP: suite FAIL reason=NOT-RUN" in result.stdout
+    assert not (work.data / "evidence/agentic-replay").exists()
+
+
+def test_a_high_suite_error_rate_fails_the_session(work, rehearsal_image):
+    result = run_remote(work, {"AA_SUITE_HIGH_RATE": "1"})
+    assert result.returncode != 0
+    assert status(work) == "3"
+    assert "STEP: suite FAIL rc=3" in result.stdout
+    assert not (work.data / "evidence/agentic-replay").exists()
+
+
+def test_a_high_replay_error_rate_fails_the_session(work, rehearsal_image):
+    result = run_remote(work, {"AA_REPLAY_HIGH_RATE": "1"})
+    assert result.returncode != 0
+    assert status(work) == "3"
+    assert "STEP: replay FAIL rc=3" in result.stdout
+
+
+def test_a_client_invalid_replay_rate_fails_the_session(work, rehearsal_image):
+    result = run_remote(work, {"AA_REPLAY_CLIENT_INVALID": "1"})
+    assert result.returncode != 0
+    assert status(work) == "1"
+    reason = "STEP: replay FAIL reason=endpoint_error_rate_or_client_invalid"
+    assert reason in result.stdout

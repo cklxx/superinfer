@@ -34,13 +34,24 @@ JSON
     ;;
   "show user") echo "{\"credit\": ${AA_FAKE_CREDIT:-500.0}}" ;;
   "create instance")
+    label=""
+    prev=""
+    for arg in "$@"; do
+      [ "$prev" = "--label" ] && label=$arg
+      prev=$arg
+    done
+    printf '{"id": 123456, "label": "%s"}\n' "$label" > "$R/instance"
+    if [ "${AA_FAKE_CREATE_ERROR:-0}" = 1 ]; then exit 1; fi
     echo '{"success": true, "new_contract": 123456}'
-    echo 123456 > "$R/instance"
     ;;
   "attach ssh") exit 0 ;;
   "ssh-url "*) echo "ssh://root@127.0.0.1:2222" ;;
   "show instances")
-    if [ -f "$R/instance" ]; then echo '[{"id": 123456}]'; else echo '[]'; fi
+    if [ -f "$R/instance" ]; then
+      sed 's/^/[/; s/$/]/' "$R/instance"
+    else
+      echo '[]'
+    fi
     ;;
   "destroy instance")
     if [ "${AA_FAKE_DESTROY_FAIL:-0}" = 1 ]; then exit 1; fi
@@ -60,6 +71,11 @@ case "$cmd" in
   *"tail -n 200 /data/run.log"*) [ -f "$R/run.log" ] && cat "$R/run.log"; exit 0 ;;
   *"test -f /data/evidence.tgz"*) [ -f "$R/evidence.tgz" ] && exit 0; exit 1 ;;
   *"touch /data/PULLED"*) touch "$R/PULLED"; exit 0 ;;
+  *"pgrep -f"*)
+    if [ "${AA_FAKE_REMOTE_DIES:-0}" = 1 ]; then echo gone; else echo alive; fi
+    exit 0
+    ;;
+  *"test -f /data/STATUS"*) [ -f "$R/STATUS" ] && exit 0; exit 1 ;;
   *"nohup timeout"*)
     if [ "${AA_FAKE_STATUS:-0}" != hold ] && [ ! -f "$R/STATUS" ]; then
       printf '%s\n' "${AA_FAKE_STATUS:-0}" > "$R/STATUS"
@@ -79,7 +95,13 @@ for a in "$@"; do case "$a" in root@*:*) src="${a#*:}" ;; esac; done
 echo "scp $src -> $dest" >> "$R/scp.log"
 case "$src" in
   /data/evidence.tgz) cp "$R/evidence.tgz" "$dest" ;;
-  /data/evidence.tgz.sha256) cp "$R/evidence.tgz.sha256" "$dest" ;;
+  /data/evidence.tgz.sha256)
+    if [ "${AA_FAKE_EVIDENCE_SHA_BAD:-0}" = 1 ]; then
+      printf '%064d  evidence.tgz\n' 0 > "$dest"
+    else
+      cp "$R/evidence.tgz.sha256" "$dest"
+    fi
+    ;;
   /data/evidence) rm -rf "$dest"; cp -r "$R/evidence" "$dest" ;;
   *) exit 0 ;;
 esac
@@ -123,12 +145,15 @@ def harness(tmp_path):
     pack.write_text("not a real pack\n")
     ssh_key = tmp_path / "key.pub"
     ssh_key.write_text("ssh-ed25519 AAAAtest\n")
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text("{}\n")
     return SimpleNamespace(
         bin=bin_dir,
         remote=remote,
         out=out,
         pack=pack,
         ssh_key=ssh_key,
+        tokenizer=tokenizer,
         tmp=tmp_path,
     )
 
@@ -139,7 +164,7 @@ def launcher_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
         {
             "PATH": f"{h.bin}:{env['PATH']}",
             "AA_FAKE_REMOTE": str(h.remote),
-            "AA_TOKENIZER": str(h.tmp / "missing-tokenizer.json"),
+            "AA_TOKENIZER": str(h.tokenizer),
             "AA_POLL_SECONDS": "0",
             "AA_DEADLINE_SECONDS": "3",
             "SSH_KEY": str(h.ssh_key),
@@ -197,8 +222,11 @@ def test_print_remote_emits_only_the_remote_script(harness):
     assert result.stdout.rstrip().endswith('echo "REMOTE: DONE $(date -u +%FT%TZ)"')
     assert "CLEANUP:" not in result.stdout
     assert "\nPLAN: " not in result.stdout
-    assert "--profile aa --concurrency 1,10" in result.stdout
+    assert '--root "$REPO"' in result.stdout
+    assert "--profile aa --concurrency 1,10 --max-error-rate 0.01" in result.stdout
     assert "--price-profile deepseek-v4.1-flash-1017" in result.stdout
+    assert "--max-error-rate 0.01 --price-profile" in result.stdout
+    assert "^(AA-SHAPED|AA-V3): " in result.stdout
     script = harness.tmp / "remote.sh"
     script.write_text(result.stdout)
     assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
@@ -323,3 +351,91 @@ def test_notifier_starts_with_the_wall_start(harness):
     assert "SUPERINFER_RUN_STARTED_AT=" in result.stdout
     notify = harness.out / "run/notify.out"
     assert notify.is_file() and notify.read_text().strip()
+
+
+def _gnu_host() -> bool:
+    tar = subprocess.run(["tar", "--version"], capture_output=True, text=True)
+    sed = subprocess.run(["sed", "--version"], capture_output=True, text=True)
+    return "GNU tar" in tar.stdout and "GNU sed" in sed.stdout
+
+
+@pytest.mark.skipif(_gnu_host(), reason="a GNU host can build the pack locally")
+def test_a_non_gnu_host_refuses_before_renting_without_pack(harness):
+    result = subprocess.run(
+        [
+            "bash",
+            str(LAUNCHER),
+            "--max-min",
+            "20",
+            "--out-dir",
+            str(harness.out),
+            "--run-id",
+            "run",
+            "--yes",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=launcher_env(harness),
+    )
+    assert result.returncode != 0
+    assert "pack_overlay.sh needs GNU" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_create_error_destroys_the_label_instance(harness):
+    env = launcher_env(harness, AA_FAKE_CREATE_ERROR="1")
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "DESTROY-ORPHAN: 123456" in result.stdout
+    log = calls(harness, "vastai")
+    assert any("show instances" in line for line in log)
+    assert any("destroy instance 123456" in line for line in log)
+    assert not any("create instance" in line and "label" not in line for line in log)
+
+
+def test_a_dead_remote_fails_fast_and_destroys(harness):
+    env = launcher_env(
+        harness,
+        AA_POLL_SECONDS="0",
+        AA_DEADLINE_SECONDS="60",
+        AA_FAKE_STATUS="hold",
+        AA_FAKE_REMOTE_DIES="1",
+    )
+    result = run_launcher(harness, "--yes", env=env, timeout=60)
+    assert result.returncode != 0
+    assert "REMOTE: died without STATUS" in result.stdout
+    assert any("destroy instance" in line for line in calls(harness, "vastai"))
+
+
+def test_missing_tokenizer_refuses_before_renting(harness):
+    env = launcher_env(harness, AA_TOKENIZER=str(harness.tmp / "missing.json"))
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "tokenizer not found" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_allow_unverified_replay_passes_the_flag(harness):
+    result = run_launcher(
+        harness, "--yes", "--allow-unverified-replay", env=launcher_env(harness)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches and "AA_ALLOW_NO_VERIFY='1'" in launches[0]
+    assert (harness.out / "run/pack.sha256").is_file()
+
+
+def test_an_evidence_sha_mismatch_exits_nonzero(harness):
+    env = launcher_env(harness, AA_FAKE_EVIDENCE_SHA_BAD="1")
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "evidence sha256 mismatch" in result.stderr
+    assert any("destroy instance" in line for line in calls(harness, "vastai"))
+
+
+def test_success_records_the_pack_sha(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    sha = (harness.out / "run/pack.sha256").read_text().split()[0]
+    assert len(sha) == 64 and "PACK: sha256=" + sha in result.stdout

@@ -55,7 +55,8 @@ quotations.
 - **AgentPerf (hardware benchmark).** A different speed definition: measured after the
   first token, with `max_tokens=16K`, fixed concurrency phases, at least 30 trajectories
   and at least 10 minutes of steady state. DeepSeek V4.1 Flash is charted on H200 x8
-  (vLLM 0.33.0, TP8/EP8) (agentperf).
+  (vLLM 0.33.0, TP8/EP8) (agentperf). These details are from the AA page; the H200
+  chart values are a secondary source and are not independently verified here.
 
 ## Our metrics mapped to AA
 
@@ -67,27 +68,28 @@ quotations.
 | `ttft_ms` | Send → first output token | TTFT | AA-shaped (one boot, not 5 days) |
 | `total_response_100_ms` | `TTFT + 100 / inclusive_speed` | Same definition | AA-shaped |
 | `e2e_ms` | `TTFT + Σ ITL` | Same definition | AA-shaped |
-| `time_per_task_s` | Measured send → final token, completion wall only | Derived from tokens ÷ output speed, not timed | **NOT-AA**; we report a measured wall instead |
-| `cost_per_task` | `node_$/h × suite_elapsed / tasks` | Provider token prices × tokens, Index-weighted | **NOT-AA**; rented-node compute, not a provider price |
-| `endpoint_error_rate` | Endpoint-invalid attempts / attempts, per request | Endpoint-side failures; an agentic session is one request; excludes truncation/invalid/safety | Deviation: our counting unit is the request, except the replay where a session is the unit; we report truncation separately |
+| `time_per_task_s` | Measured send → final token; for multi-step workloads it includes client-side tool execution | Derived: mean(answer+reasoning tokens) ÷ external output speed; tool time is excluded from the multi-turn speed | **NOT-AA** for the derived comparison; our measured wall includes tool time and is AA-shaped only in units |
+| `cost_per_task` | Token-priced from the suite price profile (`deepseek-v4.1-flash-1017`, input/cached/output per Mtok); a separate `SUITE-COMPUTE` line is node_$/h × elapsed / tasks | Input, cached-input, cache-write and output token prices × tokens, Index-weighted | Token-priced cost is AA-shaped but **not AA** (our prompts/weights; pricing assumes the pinned revision is 1017, unverified; cache-write price unknown). `SUITE-COMPUTE` is **NOT-AA** |
+| `endpoint_error_rate` | Endpoint-invalid attempts / attempts; the replay excludes client-invalid failures after the fix and counts a session as one unit; the suite counts requests | Endpoint-side failures; an agentic session is one request; excludes truncation/invalid/safety | AA-shaped with the stated counting-unit deviation; we report truncation separately |
 | Accuracy | Task checks and the token-level numerics guard | Intelligence Index, a multi-benchmark leaderboard | **NOT-AA**; different purpose and scale |
 
 The performance runner reports a derived time as `DERIVED(AA-v3)` only when
 `--aa-output-speed` is supplied; without it the line is `NOT-AA`. The sweep driver prints
-`AA-CELL:` only for cells whose measured input and output tokens are within 10% of the AA
-shape; everything else prints `NOT-AA` with the reason.
+`AA-CELL:` only for cells whose measured input P50 is within `max(50 tokens, 10%)` of
+the AA shape and whose output length is exact; everything else prints `NOT-AA` with the
+reason. There is no answer-minimum gate.
 
 ## Deviations from AA
 
 | Axis | Ours | AA |
 | --- | --- | --- |
 | Network and location | One rented 4×H200 SXM node; client on the same host (loopback) | Provider endpoints over the network; location and network path are part of the measurement |
-| Prompts | The integration task suite's real prompts plus random-token 1K/10K/100K sweep cells | Published workload shapes (1K/10K/100K + multi-turn agentic); prompt content is not published |
+| Prompts | The integration task suite's real prompts, the real-text `aa-prompts-*` sweep sets, and the SWE-smith agentic traces | Published workload shapes (1K/10K/100K + multi-turn agentic); prompt content is not published |
 | Window | One boot per session; one median per run | 5-day median of 6-hourly runs |
-| Concurrency | Sweep cells at c=1, 4, 8, 10, 16; replay sessions at c=1 or c=8; suite sequential | Concurrent sustained load at an unpublished level |
+| Concurrency | Sweep cells at c=1, 4, 8, 10, 16 (one run each); replay sessions at c=1 or c=8; suite at c=1 and c=10 | Concurrent sustained load at an unpublished level |
 | Cache hit rate | We report the server's cached prompt tokens when available; the replay runs closed-loop by default so later turns reuse the prefixes the server actually saw (the open-loop mode is the lower bound) | AA prices a 7:2:1 cache-hit blend and does not publish a run's cache hit rate |
-| Token caps | Suite caps at 32,768 output tokens; replay uses the recorded output length; sweep cells use fixed output lengths | Perf caps at 65,536 (128,000 for long reasoners); evals at 16,384 for non-reasoning |
-| Reasoning effort and temperature | Served default reasoning effort; the sweep sends temperature 0.6 with top_p 1 (AA's reasoning rule, but the lab-recommended value for our weights is unverified); replay temperature 0; suite requests carry no temperature field | "max" effort (undefined); temperature 0 or 0.6 by model type |
+| Token caps | Suite `aa` profile caps at 65,536 (default profile 32,768); replay uses the recorded output length; sweep cells use fixed output lengths | Perf caps at 65,536 (128,000 for long reasoners); evals at 16,384 for non-reasoning |
+| Reasoning effort and temperature | Suite `aa` profile sends temperature 0.6, top_p 1, `reasoning_effort=max`; the sweep sends 0.6 / top_p 1; the traces pin `high`; the replay sends 0. AA's reasoning rule is matched in form, but the lab-recommended temperature and the server's `max` mapping are unverified | "max" effort (undefined); temperature 0 or 0.6 by model type |
 | Token accounting | OpenAI API usage; reasoning is included in `completion_tokens`; the answer/reasoning split is unavailable | Provider usage including reasoning |
 | Model identity | `superinfer/pins.yaml`: `deepseek-ai/DeepSeek-V4.1-Flash` revision `314113f8a7…`, 475 GiB | The current model is "DeepSeek V4.1 Flash 1017" (October 2026); plain "V4.1 Flash" (September 2026) is deprecated |
 
