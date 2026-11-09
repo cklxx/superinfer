@@ -116,19 +116,31 @@ At c=N, at most N complete task attempts hold worker slots. Coding grading also
 holds its slot, so the number of simultaneous HTTP requests can be **less than N**.
 Compare baseline/candidate at the **same concurrency**.
 
-Each primary `SUITE` line and `summary.json` cell includes:
+Each `SUITE` line and `summary.json` cell is a **suite diagnostic**, not an AA
+headline time/cost per Intelligence Index task. AA derives time from its weighted
+evaluation token profile and representative performance speed; it does not time
+these proxy-suite evaluations. See the [verified AA methodology](./aa_methodology.md).
+The separate scorecard composes the reference profile, sweep/replay performance,
+and these machine-readable suite rows; this runner does not compute that headline.
+
+Each diagnostic cell includes:
 
 - `accuracy_all`: valid passes divided by **all attempted tasks**, including
   endpoint and check failures. `accuracy_valid` is secondary.
-- `time_per_task`/p50 and mean: elapsed first-request-to-final-response time for
-  **completed tasks only**, including local tools but excluding queueing and
-  post-answer grading. Failed attempts and requirement-INVALID rows cannot
-  dilute this sample. `completed` and `failed` counts are printed alongside it;
-  with no completions latency is unavailable, not zero. Failed-request durations
-  remain in `failed_attempt_time_p50_s` / `failed_attempt_time_mean_s`. A client
-  timeout records `max(observed_wall, timeout)`; an HTTP 408 retains observed
-  duration rather than padding a fast response to the client's timeout budget.
-  Both increment `censored` / set `timed_out`; `client_timed_out` distinguishes them.
+- `time_per_task`/p50 and mean: the sum of clean HTTP request spans for
+  **completed tasks only**, excluding tools, queueing, grading, child startup,
+  IPC, client construction, imports and response parsing. Each span starts just
+  before request bytes are sent (after connection/TLS setup) and ends at the last
+  received response-body byte; first-token latency is included. The reader records
+  byte-arrival timestamps before parsing SSE/JSON, so local parsing cannot extend
+  a completed span. `tool_time_s` separately measures simulated tool execution.
+  This measurement is explicitly `DIAGNOSTIC-NOT-AA(clean-request-spans)`, not AA
+  Time per Index Task. Failed/requirement-INVALID attempts cannot dilute the
+  completed-latency sample; `completed`/`failed` counts accompany it. Failed
+  request spans retain observed duration through failure, not a padded timeout.
+  `censored_wall_s` retains the old `max(observed, timeout)` bound separately;
+  HTTP 408 retains observed duration. Both client timeouts and 408 set `timed_out`;
+  `client_timed_out` distinguishes them.
 - Output-speed p50/mean: provider completion tokens **including reasoning**
   divided by full HTTP request duration **including TTFT**. Tool sessions sum
   request durations, excluding local tool time. Every endpoint failure,
@@ -180,9 +192,9 @@ valid/attempted counts, tasks/repeats, deadline/requirement counts, then
 Labels can contain spaces and parentheses; this is not shell-assignment syntax.
 Use `summary.json` for structured values.
 
-A passed cell uses `MEASURED(completed-task wall-clock)`. A failed cell with
-completions retains their latency values but labels them
-`FAILED-CELL(completed-task wall-clock)`, **never `MEASURED`**. With no completions,
+A passed cell uses `DIAGNOSTIC-NOT-AA(clean-request-spans)`. Failed/partial cells
+retain diagnostic latency values with `FAILED-CELL-DIAGNOSTIC-NOT-AA` or
+`PARTIAL-CELL-DIAGNOSTIC-NOT-AA`, **never `MEASURED`**. With no completions,
 latency is `n/a` and `cost_per_task=NO-COMPLETED-TASKS`, not an apparently free task.
 Its JSON cost is null, `cost_status` is `NO-COMPLETED-TASKS`, and `priced` is false;
 reported usage remains available as a labelled known-usage subtotal.
@@ -320,6 +332,47 @@ Node rental cost stays separate: set `price_node_per_hour` from an actual invoic
 `SUITE-COMPUTE` / `compute_cost_per_task_usd` uses cell wall × node price / 3600 /
 attempted tasks, labelled **NOT-AA(compute cost)**. It never replaces token cost.
 An optional `SUITE-COST` blended $/Mtok line is also distinct from $/task.
+
+## Machine-readable scorecard inputs
+
+`tasks.jsonl` is the task-row source, not the human `SUITE` lines. Each task row
+has the following stable contract (terminal run markers lack `task` and are not
+task rows):
+
+| Field | Meaning |
+| --- | --- |
+| `workload`, `c`, `task`, `repeat` | Exact workload name, concurrency, zero-based dataset index, zero-based repeat |
+| `status` | Exactly `VALID`, `INVALID`, `NOT-DISPATCHED`, or `TRUNCATED` |
+| `correct` | Boolean for `VALID`/`INVALID`; null for the two deadline statuses |
+| `prompt_tokens` | Provider total input, including cached input; null if incomplete |
+| `cached_tokens` | Cache-hit subset of input; missing cache detail assumes zero with an explicit flag |
+| `completion_tokens` | Provider total output, including reasoning; null if incomplete |
+| `reasoning_tokens` | Reasoning subset of output summed across requests, null if any detail is unknown |
+| `request_spans_s` | Ordered clean send-to-last-body-byte durations; observed failed-request spans are retained |
+| `wall_s`, `request_wall_s` | Both equal `sum(request_spans_s)`; no tools, client setup, parsing or IPC |
+| `tool_time_s` | Simulated tool execution time only; zero for single-turn tasks |
+| `parent_wall_s` | Parent task span through response handling, excluding post-answer grading; diagnostic only |
+| `endpoint_failure`, `http_status` | Failure classification, independent of correctness |
+
+Existing `concurrency`, `passed`, `tokens_in`, and `tokens_out` remain aliases.
+Unknown token counts are null, not inferred from characters. A truncated row may
+carry partial observed usage/spans for audit but is not a completed token sample.
+The runner's existing `accuracy_all` excludes deadline bookkeeping rows. A
+scorecard may instead count `correct=null` as wrong and report skipped/truncated
+counts separately; that is its explicitly labelled accuracy constraint, not a
+reinterpretation of the runner summary.
+
+`manifest.json` identifies `task_rows=tasks.jsonl`, `schema_version`, `run_id`,
+`model`, optional `model_revision`, full SHA-256 `suite_hash`, per-workload
+`dataset_hashes`, `plan_hash`, and resolved `sampling_profile`. `--model-revision`
+records the served immutable revision without guessing it from the model name.
+By default `plan_hash` hashes suite/dataset hashes, concurrency and resolved
+sampling settings; `--plan-hash` may supply the launcher's pinned identifier,
+with `plan_hash_source` and the independent `execution_plan_hash` retained.
+`sampling_profile` includes the named profile and fully resolved workload
+settings. Pair task indices only under identical dataset hashes and comparison
+profiles; run IDs identify runs, not equivalence. Missing model provenance is
+unknown, not evidence that two runs served identical weights.
 
 ## Journaling, interruption, and notifications
 
