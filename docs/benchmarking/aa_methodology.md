@@ -135,6 +135,19 @@ A value with no measured input is `NO-DATA`, never `MEASURED`; the JSON leaves
 its `value` null and gives the reason. `NOT-COMPARABLE` is reserved for a
 comparison that the inputs cannot support.
 
+The token ratio `r` does not depend on concurrency. If the suite ran at only one
+level (the session runs it at c=10), that level's measured `r` is used at the
+other level for the time and API-price formulas, and is labelled
+`(r measured at c=N)` with `source_concurrency` in the JSON. A suite with no
+rows at all still leaves the API price `NO-DATA`.
+
+Accuracy is a property of the serving numerics, not the load level, so the
+paired accuracy gate is carried the same way. If the suite has rows at only one
+concurrency, the paired delta, lower bound and pair count measured there are
+used at the other concurrency and labelled `(accuracy measured at c=N)` with
+`source_concurrency`. Accuracy remains `NOT-COMPARABLE` only when no suite rows
+exist at any concurrency (or no tasks pair).
+
 The table below is the audit trail for that code: the AA rule as verified, what
 we implement, and how the result deviates. Every number in the scorecard carries
 one of the labels below, so a reader can tell an AA formula from an AA

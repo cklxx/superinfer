@@ -570,6 +570,70 @@ def test_a_c10_only_suite_still_measures_api_cost_at_c1(tmp_path, reference):
     assert scorecard.main(["score", "--run-dir", str(run_dir), "--out", str(out)]) == 0
 
 
+def test_compare_uses_the_c10_ratio_at_c1_and_labels_it(tmp_path, reference):
+    baseline = make_run(tmp_path, "c10_ratio_base")
+    candidate = make_run(tmp_path, "c10_ratio_cand", speed_scale=0.5)
+    for run_dir in (baseline, candidate):
+        path = run_dir / "suite/tasks.jsonl"
+        rows = [
+            json.loads(line) for line in path.read_text().splitlines() if line.strip()
+        ]
+        path.write_text(
+            "\n".join(json.dumps(row) for row in rows if row["c"] == 10) + "\n",
+            encoding="utf-8",
+        )
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    token = block["gates"]["token_profile"]
+    assert token["status"] == "PASS"
+    assert token["r"] == pytest.approx(1.0)
+    assert token["source_concurrency"] == 10
+    assert "measured at c=10" in token["label"]
+    candidate_api = result["candidate_scorecard"]["per_concurrency"]["1"]["primary"][
+        "cost_per_index_task_usd"
+    ]["api_price"]
+    assert candidate_api["status"] == "MEASURED"
+    assert candidate_api["source_concurrency"] == 10
+    time_metric = result["candidate_scorecard"]["per_concurrency"]["1"]["primary"][
+        "time_per_index_task_s"
+    ]
+    assert time_metric["r"] == pytest.approx(1.0)
+    assert time_metric["token_ratio_source_concurrency"] == 10
+    assert "measured at c=10" in time_metric["token_ratio_label"]
+
+
+def test_compare_carries_the_c10_accuracy_gate_to_c1(tmp_path, reference):
+    baseline = make_run(tmp_path, "acc_carry_base")
+    candidate = make_run(tmp_path, "acc_carry_cand", speed_scale=0.5)
+    for run_dir in (baseline, candidate):
+        path = run_dir / "suite/tasks.jsonl"
+        rows = [
+            json.loads(line) for line in path.read_text().splitlines() if line.strip()
+        ]
+        path.write_text(
+            "\n".join(json.dumps(row) for row in rows if row["c"] == 10) + "\n",
+            encoding="utf-8",
+        )
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    accuracy = block["gates"]["accuracy"]
+    assert accuracy["status"] == "PASS"
+    assert accuracy["source_concurrency"] == 10
+    assert "accuracy measured at c=10" in accuracy["label"]
+    assert block["verdict"] == "BETTER"
+
+
+def test_compare_accuracy_stays_not_comparable_without_suite_rows(tmp_path, reference):
+    baseline = make_run(tmp_path, "acc_none_base")
+    candidate = make_run(tmp_path, "acc_none_cand", speed_scale=0.5)
+    for run_dir in (baseline, candidate):
+        (run_dir / "suite/tasks.jsonl").write_text("", encoding="utf-8")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    accuracy = result["per_concurrency"]["1"]["gates"]["accuracy"]
+    assert accuracy["status"] == "NOT-COMPARABLE"
+    assert "no rows at any concurrency" in accuracy["reason"]
+
+
 def test_cli_exit_4_for_worse_compare(tmp_path):
     baseline = make_run(tmp_path, "exit_base")
     candidate = make_run(tmp_path, "exit_cand", speed_scale=0.5, correct_scale=0.5)
