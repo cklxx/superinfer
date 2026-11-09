@@ -82,10 +82,13 @@ T=0 sweep would overstate DSpark speed relative to AA's setting. The values appe
 | AA scenario | AA | Our cells | `aa_scenario_published` |
 | --- | --- | --- | --- |
 | Single prompt | one request at a time | every runnable workload at `c=1` | `true` |
-| Parallel prompts | 10 concurrent requests on the 1K workload | `aa-1k-c10` | `true` |
+| Parallel prompts | a concurrent workload on the 1K workload; the level is **not published** | `aa-1k-c10` (our requested level) | `false` |
 | Throughput axis (ours) | not an AA scenario | every other cell (`c=4,8,16`, 10K/100K at `c=10`) | `false` |
 
-`AA-CELL` lines state `scenario=`, `aa_scenario_published=` and `config=`. A cell with
+AA publishes that it measures single and parallel prompts; it does not publish the
+parallel concurrency level. `c=10` is our requested value, not an AA-published one, so
+the `aa-1k-c10` line is `scenario=parallel aa_scenario_published=false`. `AA-CELL` lines
+state `scenario=`, `aa_scenario_published=` and `config=`. A cell with
 `aa_scenario_published=false` is still an AA workload measured with AA metrics, but the
 concurrency is our extension. Even a `true` cell is AA-shaped rather than an AA
 headline, because the prompts are not AA's.
@@ -107,20 +110,29 @@ cell. Summary fields (`median_ttft_ms`, `median_tpot_ms`, ...) feed only the sep
 | Answer tokens | not an AA methodology minimum | fixed `custom_output_len`; successful requests must hit it exactly | **ours**; `answer_tokens=unverified` because there is no reasoning/answer split |
 | ITL | inter-token latency | `median_itl_ms`, diagnostic | not an AA headline metric |
 
-The cell also prints `failed=`, `http_429=` and `timeout=` counts derived from the
-`errors[]` strings. A request that fails on the endpoint's side counts as 0 tok/s, so a
-column of fast successes cannot hide endpoint failures. Client-side failures are not
-separately distinguished; the counts make the assumption visible.
+The cell also prints `failed=`, `http_429=`, `timeout=` and `error_rate=` derived from
+the `errors[]` strings. A request that fails on the endpoint's side counts as 0 tok/s,
+so a column of fast successes cannot hide endpoint failures. Classification matches
+status-code and exception-type patterns, not a bare `429`: a traceback with a source
+`line 429` is `failed`, not `http_429`. File/connection errors also count as `failed`.
+
+`max_error_rate` (plan, default `0.0`; the shipped plan sets `0.01`) makes a cell
+`SWEEP-FAIL` when `(failed + http_429 + timeout) / requests` exceeds it. An all-failed
+cell therefore cannot print as `AA-CELL` and exit 0. A successful request that misses
+the fixed output length is also `FAIL`. Client-side failures are not separately
+distinguished; the counts make the assumption visible.
 
 ### Deviations a reader must apply
 
 - **Prompt content.** AA runs its own generated long-form prompts. This sweep uses the
   shared `aa-prompts` custom files at the same token lengths, so the *shape* matches and
   the content does not.
-- **Window.** AA publishes P50 over the trailing 72 hours (14 days for 100K). This sweep
-  reports over requests in one boot; the shipped plan runs one measured pass per cell
-  (`runs=1`). If `runs` is raised, the driver reads the sweep's per-run files, pools the
-  requests and medians the per-run summaries, and the line states `runs=N`.
+- **Window and aggregation.** AA's endpoint value is the mean of run medians over 5
+  days, with runs every 6 hours. This sweep reports over requests in one boot; the
+  shipped plan runs one measured pass per cell (`runs=1`). If `runs` is raised, the
+  driver reads the sweep's per-run files, pools the requests and medians the per-run
+  summaries, and the line states `runs=N`. Both windows still differ, so the printed
+  `AA-MAP: aggregation=` line labels this a deviation.
 - **Tokens.** Output tokens are the serving stack's provider-reported count from `usage`,
   which matches AA's current practice.
 - **Reasoning.** The completion count includes reasoning tokens. TTFT and output speed
@@ -133,7 +145,10 @@ The config is explicit and recorded, never inherited by accident. `plan.json` ca
 
 - `mode` is `overlay` or `stock`. `--serving stock|overlay` overrides it. A stock-wheel
   baseline is an explicit, labelled choice (`config=dspark-tp4-stock@<wheel>`), not a
-  fallback when the overlay fails.
+  fallback when the overlay fails. Before labelling a stock run the driver hashes the
+  venv's vLLM files against the wheel's `RECORD`; if overlaid files are present the
+  config becomes `<name>-stock-env-on-overlaid-venv@<wheel>` and a `SERVING: WARNING`
+  says it is not a stock wheel. An unverifiable venv is labelled `could not verify`.
 - `venv_py` is the runtime venv (`{VENV_PY}` takes the env var). The `vllm` executable is
   `<venv>/bin/vllm`; the driver no longer runs whatever `vllm` is first on `PATH`.
 - `env` is an explicit map and `_source` records where every value comes from. A value
@@ -149,7 +164,18 @@ The config is explicit and recorded, never inherited by accident. `plan.json` ca
   `SUPERINFER_ATTN_LAYER` and `SUPERINFER_ATTN_MHC_STATS` are `0`, matching their
   `default_on=False` call sites. For stock, the `SUPERINFER_*` switches are not applied
   and the line says so.
-- Inherited `SUPERINFER_*` variables are removed before the map is applied.
+- Inherited `VLLM_*` and `SUPERINFER_*` variables are removed from the child
+  environment before the map is applied. A real run **refuses to start** when an ambient
+  key of either prefix has no `serving._source` entry, rather than silently inheriting
+  it; unset it or declare it. The driver's own `SUPERINFER_*` control variables
+  (budget/notify/price/SKU/start time) are exempt. `PYTHONUNBUFFERED=1` is forced by the
+  driver (source recorded as a driver requirement) so per-cell timeout parsing sees
+  unbuffered logs.
+- `serve` values (including the pinned `--additional-config
+  '{"decode_backend":"latency_specialized"}'` from `superinfer/pins.yaml:68`) are
+  recorded in `serving.json` (`serve_sources`, `serve_values`) and printed as
+  `SERVING: serve <key>=<value> source=<file:line>`. The test runs the real
+  `ParameterSweepItem.apply_to_cmd` and compares the emitted flag to the pin.
 - The model repo and revision are recorded in `serving.json` (`model.id`,
   `model.revision`, `model.revision_source`). The revision comes from
   `superinfer/pins.yaml` and is passed as `--revision`; whether it is AA's "1017"
@@ -166,11 +192,21 @@ lines, writes `out/serving.json`, and names the configuration on every `AA-CELL`
 - `vllm bench serve` exposes no per-request timeout flag; the client's aiohttp timeout is
   a fixed 6 hours (`vllm/benchmarks/lib/endpoint_request_func.py`). The driver therefore
   enforces a hard per-cell deadline (`cell_timeout_min`, default 45) and a whole-sweep
-  deadline (`budget_min` × 60 s), both by killing the sweep's process group. A timed-out
-  run is `FAIL`, not a truncated MEASURED number.
+  deadline (`budget_min` × 60 s). A timed-out run is `FAIL`, not a truncated MEASURED
+  number.
+- `vllm serve` is started with `start_new_session=True`
+  (`vllm/benchmarks/sweep/server.py:47-53`), so it lives in a different process group
+  from the sweep. On a timeout the driver discovers the sweep's descendant process
+  groups and sends `SIGTERM` to all of them, waits a grace period, then `SIGKILL`s
+  survivors. A client timeout can no longer leave a `vllm serve` holding the GPUs.
+- A `SIGTERM`/`SIGINT` is reported as `SWEEP-RUN: FAIL SIGNAL <n>`, not as a timeout or
+  a bare `rc=-9`; the same process-group termination runs. A signal that arrives after
+  the last extra is still recorded as a failure.
+- When the sweep fails or times out, the extras are skipped (`EXTRA: SKIP all …`) so a
+  broken sweep does not burn the remaining budget.
 - Budget is checked between extras. A stop prints `BUDGET: STOP` and exits nonzero.
 - On a normal return, an exception, `SIGTERM` or `SIGINT`, the driver kills the sweep
-  process group, stops the notifier and (when `self_destruct` is on) stops its own Vast
+  process groups, stops the notifier and (when `self_destruct` is on) stops its own Vast
   instance with the instance-scoped `CONTAINER_ID`/`CONTAINER_API_KEY`. It never copies
   the account API key onto the host. The stop path is checked before the sweep starts.
 - `OSError` from the stop path is a logged `SELF-DESTRUCT: FAIL`, not a crash.
@@ -190,12 +226,14 @@ files can never print as `MEASURED`.
 It returns 1 on any of:
 
 - `SWEEP FAIL` or `SWEEP TIMEOUT`;
-- a runnable cell that is `SWEEP-FAIL` (requests below `num_prompts`, a successful
-  request missing the fixed output length, or a failure file);
+- a runnable cell that is `SWEEP-FAIL` (requests below `num_prompts × runs`, an error
+  rate above `max_error_rate`, a successful request missing the fixed output length, or
+  a failure file);
 - a runnable cell that is `NOT-AA` (no result, no per-request data, input shape miss);
-- an extra that exits nonzero, times out, or does not produce its declared output
-  (`expect.files` / `expect.json` / `expect.regex`; a non-finite value such as `AL=nan`
-  fails);
+- an extra that exits nonzero, times out, cannot run while required, or does not
+  produce its declared output (`expect.files` / `expect.json` / `expect.regex`; a
+  non-finite value such as `AL=nan` fails);
+- `SIGNAL <n>` after the sweep or extras (a stopped run is never a success);
 - `BUDGET: STOP`;
 - a refused stale output directory;
 - `SELF-DESTRUCT: FAIL`.
@@ -205,10 +243,14 @@ It returns 1 on any of:
 
 ## Extras
 
-The extras run after the sweep. `real-al` boots its own servers and its `al.txt` values
-are checked for a finite number. `real160-p95` and `gsm8k-c1` need a live `:8000`; the
-sweep's server is stopped by then, so they print `NOT-RUN` unless a future plan supplies
-a `server_cmd`. They are not silently reported as passes.
+The extras run after the sweep, each under its own timeout (`step.timeout_min`, else
+`extra_timeout_min`, default 60 minutes). The shipped plan carries no `real-al` step: it
+fails under the overlay environment and needs agentx/nsys. `real160-p95` and `gsm8k-c1`
+need a live `:8000`; the sweep's server is stopped by then, so they are
+`optional: true` and print `NOT-RUN optional` instead of being silently reported as
+passes. A `needs_server` step without `optional: true` prints `NOT-RUN required`,
+appends `EXTRA NOT-RUN <name>`, and fails the run. A failed sweep skips the extras
+entirely.
 
 ## Running it
 
