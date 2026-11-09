@@ -81,8 +81,16 @@ def redact(text: str, webhook: str = "") -> str:
     return SECRET_RE.sub(lambda match: f"{match.group(1)}=[redacted]", text)
 
 
-def tail_lines(run_dir: Path, limit: int = TAIL_BYTES) -> list[str]:
-    """Lines from the tail of the run's logs, oldest file first."""
+ERROR_MARKERS = {
+    "fail": "FAIL",
+    "traceback": "Traceback (most recent call last)",
+    "not_run": "NOT-RUN",
+    "invalid": "INVALID",
+}
+
+
+def log_paths(run_dir: Path) -> list[Path]:
+    """The run's log files, oldest first, excluding the notifier's own log."""
     candidates = [run_dir / name for name in LOG_NAMES]
     candidates += sorted(run_dir.glob("*.log"))
     paths: list[Path] = []
@@ -98,8 +106,66 @@ def tail_lines(run_dir: Path, limit: int = TAIL_BYTES) -> list[str]:
         paths.append(path)
     with contextlib.suppress(OSError):
         paths.sort(key=lambda path: path.stat().st_mtime)
+    return paths
+
+
+class ErrorCounter:
+    """Count error markers over the whole logs, resuming from per-file offsets.
+
+    A 64 KB tail makes counts fall when old lines scroll out; resuming from the last
+    offset means each line is counted once and the counts never go down. A truncated
+    file restarts that file's counts from zero.
+    """
+
+    def __init__(self) -> None:
+        self.offsets: dict[Path, int] = {}
+        self.counts: dict[Path, dict[str, int]] = {}
+        self.prefixes: dict[Path, bytes] = {}
+
+    def update(self, paths: list[Path]) -> None:
+        for path in paths:
+            try:
+                with path.open("rb") as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    prefix = handle.read(64)
+                    offset = self.offsets.get(path, 0)
+                    counts = self.counts.get(path)
+                    rewritten = (
+                        path in self.prefixes
+                        and prefix[: len(self.prefixes[path])] != self.prefixes[path]
+                    )
+                    if counts is None or size < offset or rewritten:
+                        offset = 0
+                        counts = dict.fromkeys(ERROR_MARKERS, 0)
+                        self.counts[path] = counts
+                    self.prefixes[path] = prefix
+                    if path in self.offsets and size == offset and not rewritten:
+                        continue
+                    handle.seek(offset)
+                    data = handle.read()
+            except OSError:
+                continue
+            if not data:
+                self.offsets[path] = size
+                continue
+            if not data.endswith(b"\n"):
+                continue  # keep the partial line for the next tick
+            text = data.decode("utf-8", "replace")
+            for key, marker in ERROR_MARKERS.items():
+                counts[key] += sum(marker in line for line in text.splitlines())
+            self.offsets[path] = size
+
+    def totals(self) -> dict[str, int]:
+        return {
+            key: sum(counts[key] for counts in self.counts.values())
+            for key in ERROR_MARKERS
+        }
+
+
+def tail_lines(run_dir: Path, limit: int = TAIL_BYTES) -> list[str]:
+    """Lines from the tail of the run's logs, oldest file first."""
     lines: list[str] = []
-    for path in paths:
+    for path in log_paths(run_dir):
         try:
             size = path.stat().st_size
             with path.open("rb") as handle:
@@ -111,15 +177,12 @@ def tail_lines(run_dir: Path, limit: int = TAIL_BYTES) -> list[str]:
     return lines
 
 
-def scan_run(run_dir: Path) -> dict:
-    """Current step, last tagged lines and error counts from the run's log tails."""
+def scan_run(run_dir: Path, counter: ErrorCounter | None = None) -> dict:
+    """Current step, last tagged lines and whole-log error counts."""
     lines = tail_lines(run_dir)
-    errors = {
-        "fail": sum("FAIL" in line for line in lines),
-        "traceback": sum("Traceback (most recent call last)" in line for line in lines),
-        "not_run": sum("NOT-RUN" in line for line in lines),
-        "invalid": sum("INVALID" in line for line in lines),
-    }
+    counter = counter or ErrorCounter()
+    counter.update(log_paths(run_dir))
+    errors = counter.totals()
     tagged: dict[str, str] = {}
     for line in lines:
         for tag in TAG_ORDER:
@@ -166,6 +229,7 @@ class Notifier:
             or os.environ.get("VAST_GPU_NAME", "")
             or "unknown"
         )
+        self.error_counter = ErrorCounter()
 
     def elapsed_s(self) -> float:
         return time.monotonic() - self.started
@@ -215,7 +279,7 @@ class Notifier:
             else self.args.budget_min - elapsed / 60.0
         )
         spent = elapsed / 3600.0 * self.args.price_per_hour
-        status = scan_run(self.args.run_dir)
+        status = scan_run(self.args.run_dir, self.error_counter)
         next_update = (
             None
             if kind == "exit"
