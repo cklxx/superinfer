@@ -422,6 +422,13 @@ def work(tmp_path, rehearsal_image):
     )
     (repo / "tools/sweep/run_plan.py").write_text(SWEEP)
     (repo / "tools/sweep/plan.json").write_text(json.dumps(PLAN) + "\n")
+    (repo / "tools/benchsuite/data").mkdir(parents=True)
+    (repo / "tools/benchsuite/data/task-subset-aa-session.json").write_text(
+        json.dumps(
+            {"schema_version": 1, "workloads": {name: [0] for name in WORKLOADS}}
+        )
+        + "\n"
+    )
     fixtures = root / "fixtures"
     fixtures.mkdir()
     (fixtures / "suite-ok.txt").write_text(suite_fixture())
@@ -589,6 +596,9 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
     assert len(metadata["suite_hash"]) == 64
     suite_line = next(
         line for line in result.stdout.splitlines() if "SUITE-ARGS: PASS" in line
+    )
+    assert (
+        "subset=/w/repo/tools/benchsuite/data/task-subset-aa-session.json" in suite_line
     )
     plan_hash = suite_line.split("plan_hash=")[1].split()[0]
     assert len(plan_hash) == 64
@@ -881,3 +891,12 @@ def test_a_missing_task_subset_fails_the_suite_without_running_it(
     assert status(work) == "1"
     assert "STEP: suite FAIL reason=missing-task-subset" in result.stdout
     assert not (work.data / "evidence/suite.log").exists()
+
+
+def test_full_suite_option_drops_the_task_subset(work, rehearsal_image):
+    result = run_remote(work, {"AA_TASK_SUBSET": ""})
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = next(
+        line for line in result.stdout.splitlines() if "SUITE-ARGS: PASS" in line
+    )
+    assert "subset=None" in line

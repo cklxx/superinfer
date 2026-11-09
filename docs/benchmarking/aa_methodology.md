@@ -154,9 +154,9 @@ whichever tasks are last.
 The suite's role is the accuracy guard plus the token ratio `r`; its wall time is
 diagnostic and is never reported as the AA time per task. It runs **one c=10 pass**;
 the scorecard's c=1 block therefore has no suite accuracy at that concurrency and says
-so rather than reusing the c=10 rows. If the budget cannot hold the full pass, the
-replacement is a committed, seeded, stratified `--task-subset` that is identical across
-sessions.
+so rather than reusing the c=10 rows. Every session runs the committed, seeded,
+stratified `--task-subset` by default (`--full-suite` opts out), so the task set is
+identical across sessions and a deadline trim cannot break paired comparison.
 
 With temperature 0.6 and one repeat, the paired accuracy gate (one-sided 95% bound on
 Δaccuracy ≥ −2.0 points) is sensitive to same-config flips: `SE ≈ sqrt(d/n)`, so at Δ=0

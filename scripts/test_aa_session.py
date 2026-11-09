@@ -307,8 +307,13 @@ def launcher_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
 
 
 def run_launcher(
-    h: SimpleNamespace, *args: str, env: dict | None = None, timeout: int = 120
+    h: SimpleNamespace,
+    *args: str,
+    env: dict | None = None,
+    timeout: int = 120,
+    full_suite: bool = True,
 ) -> subprocess.CompletedProcess:
+    extra = ["--full-suite"] if full_suite else []
     return subprocess.run(
         [
             "bash",
@@ -321,6 +326,7 @@ def run_launcher(
             str(h.out),
             "--run-id",
             "run",
+            *extra,
             *args,
         ],
         capture_output=True,
@@ -350,6 +356,7 @@ def spawn_launcher(
             str(h.out),
             "--run-id",
             "run",
+            "--full-suite",
             *extra_args,
         ],
         stdout=subprocess.PIPE,
@@ -460,6 +467,7 @@ def test_sigint_destroys_the_instance(harness):
             str(harness.out),
             "--run-id",
             "run",
+            "--full-suite",
             "--yes",
         ],
         stdout=subprocess.PIPE,
@@ -960,6 +968,7 @@ def test_a_missing_task_subset_is_refused_before_renting(harness):
         "--task-subset",
         str(harness.tmp / "no-subset.json"),
         env=launcher_env(harness),
+        full_suite=False,
     )
     assert result.returncode != 0
     assert "no such task subset" in result.stderr
@@ -970,10 +979,63 @@ def test_a_task_subset_is_uploaded_and_passed_to_the_suite(harness):
     subset = harness.tmp / "subset.json"
     subset.write_text('{"schema_version": 1, "workloads": {"math": [0]}}\n')
     result = run_launcher(
-        harness, "--yes", "--task-subset", str(subset), env=launcher_env(harness)
+        harness,
+        "--yes",
+        "--task-subset",
+        str(subset),
+        env=launcher_env(harness),
+        full_suite=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
     assert launches and "AA_TASK_SUBSET='/data/task-subset.json'" in launches[0]
     uploads = [line for line in calls(harness, "scp") if "task-subset" in line]
     assert uploads
+
+
+def test_full_suite_opts_out_of_the_default_subset(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches and "AA_TASK_SUBSET=''" in launches[0]
+
+
+def test_full_suite_and_task_subset_together_are_refused(harness):
+    subset = harness.tmp / "subset.json"
+    subset.write_text('{"schema_version": 1, "workloads": {"math": [0]}}\n')
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--task-subset",
+        str(subset),
+        env=launcher_env(harness),
+    )
+    assert result.returncode != 0
+    assert "mutually exclusive" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+DEFAULT_SUBSET = REPO / "tools/benchsuite/data/task-subset-aa-session.json"
+
+
+@pytest.mark.skipif(DEFAULT_SUBSET.exists(), reason="the default subset is committed")
+def test_the_default_subset_must_be_in_the_pack_before_renting(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness), full_suite=False)
+    assert result.returncode != 0
+    assert "default task subset" in result.stdout + result.stderr
+    assert "--full-suite" in result.stdout + result.stderr
+    assert calls(harness, "vastai") == []
+
+
+@pytest.mark.skipif(
+    not DEFAULT_SUBSET.exists(), reason="the default subset is not committed yet"
+)
+def test_the_default_subset_is_passed_by_default(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness), full_suite=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches
+    assert (
+        "AA_TASK_SUBSET='tools/benchsuite/data/task-subset-aa-session.json'"
+        in (launches[0])
+    )
