@@ -19,9 +19,11 @@ uv pip install --python .venv/bin/python -r tools/benchsuite/requirements-code.t
 The builder downloads the revision-pinned source and license, verifies both
 SHA-256 digests before using them, and considers the first **80 task IDs sorted
 numerically**. Each candidate's canonical solution must pass its full expanded
-upstream test. A function with the correct signature that always returns `None`
-must fail the test. Candidates failing either condition are dropped without
-replacement. The output must contain 40–100 validated tasks or the build fails.
+upstream test (pytest exit code 0). Three bad answers must each produce a test
+failure (exit code 1): the correct signature returning `None`, a wrong function
+name, and syntactically invalid Python. Candidates failing any condition are
+dropped without replacement. The output must contain 40–100 validated tasks or
+the build fails.
 
 The builder writes `code-edit.jsonl`, `code-edit.manifest.json`,
 `LICENSE-code-edit`, and `NOTICE-code-edit` under `tools/benchsuite/data/`.
@@ -44,7 +46,9 @@ Each task includes its exact function signature, two original example
 assertions, and an instruction to return only Python code. The runner writes
 that answer to `solution.py` and the task's `files` to its temporary workspace,
 then runs pytest on `reference="test_solution.py"`. The hidden test imports the
-public function with `from solution import ...`.
+public function with `from solution import ...` **inside the test body**. Missing
+functions and syntax errors in a model answer therefore fail the test instead of
+causing a collection error that would exclude the answer from accuracy.
 
 All tasks declare `requires=["pytest>=8,<10", "numpy==2.2.6"]`. Install these
 requirements **on the client running pytest**, not just on the model server.

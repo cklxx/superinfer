@@ -10,6 +10,7 @@ subprocesses, without an endpoint, model, or the full vLLM test environment.
 
 from __future__ import annotations
 
+import ast
 import gzip
 import importlib.util
 import json
@@ -69,6 +70,23 @@ def test_functions_named_test_are_not_collected_as_pytest_tests():
     assert canonical_code == 0, detail
     assert "1 passed" in detail
     assert bc.run_check(task, wrong)[0] == 1
+
+
+@pytest.mark.parametrize(
+    "answer, error",
+    [
+        ("def wrong_name(*args):\n    return None\n", "ImportError"),
+        ("", "ImportError"),
+        ("def broken(:\n    pass\n", "SyntaxError"),
+    ],
+)
+def test_missing_or_malformed_solution_is_a_test_failure_not_collection_error(
+    answer, error
+):
+    task, _, _ = bc.make_task(_record())
+    code, detail = bc.run_check(task, answer)
+    assert code == 1, detail
+    assert error in detail
 
 
 def test_modified_upstream_bytes_are_rejected_before_any_execution():
@@ -138,6 +156,9 @@ def test_committed_dataset_matches_manifest_and_runner_contract():
         assert task["check"] == "pytest"
         assert task["reference"] == "test_solution.py"
         assert task["max_tokens"] == 2048
-        assert "from solution import " in task["files"][task["reference"]]
+        test = ast.parse(task["files"][task["reference"]])
+        assert len(test.body) == 1 and isinstance(test.body[0], ast.FunctionDef)
+        assert isinstance(test.body[0].body[0], ast.ImportFrom)
+        assert test.body[0].body[0].module == "solution"
         assert task["files"]["conftest.py"] == bc.GUARDS
         assert "canonical" not in task
