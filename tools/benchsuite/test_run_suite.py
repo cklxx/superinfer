@@ -32,6 +32,23 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(500, "no scripted response")
             return
         script = self.server.scripts.pop(0)
+        if script.get("mode") == "json":
+            payload = {
+                "choices": [
+                    {
+                        "message": script["message"],
+                        "finish_reason": script.get("finish_reason", "stop"),
+                    }
+                ],
+                "usage": script.get("usage"),
+            }
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -105,6 +122,95 @@ def _text_script(
     }
 
 
+def _stream_tool_script(
+    call_id,
+    name,
+    arguments,
+    ttft_delay=0.0,
+    usage="default",
+    finish_reason="tool_calls",
+):
+    if usage == "default":
+        usage = {"prompt_tokens": 10, "completion_tokens": 3}
+    half = len(arguments) // 2
+    return {
+        "chunks": [
+            {"role": "assistant"},
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": ""},
+                    }
+                ]
+            },
+            {"tool_calls": [{"index": 0, "function": {"arguments": arguments[:half]}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": arguments[half:]}}]},
+        ],
+        "ttft_delay": ttft_delay,
+        "usage": usage,
+        "finish_reason": finish_reason,
+    }
+
+
+def _stream_tools_script(calls, usage="default"):
+    """One assistant turn that emits several tool calls, indices 0..n-1."""
+    chunks = [{"role": "assistant"}]
+    for index, (call_id, name, arguments) in enumerate(calls):
+        chunks.append(
+            {
+                "tool_calls": [
+                    {
+                        "index": index,
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": ""},
+                    }
+                ]
+            }
+        )
+        chunks.append(
+            {"tool_calls": [{"index": index, "function": {"arguments": arguments}}]}
+        )
+    if usage == "default":
+        usage = {"prompt_tokens": 10, "completion_tokens": len(calls) * 2}
+    return {"chunks": chunks, "usage": usage, "finish_reason": "tool_calls"}
+
+
+def _json_tool_script(call_id, name, arguments, usage="default"):
+    if usage == "default":
+        usage = {"prompt_tokens": 10, "completion_tokens": 3}
+    return {
+        "mode": "json",
+        "message": {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments},
+                }
+            ],
+        },
+        "usage": usage,
+        "finish_reason": "tool_calls",
+    }
+
+
+def _json_text_script(text, usage="default", finish_reason="stop"):
+    if usage == "default":
+        usage = {"prompt_tokens": 10, "completion_tokens": 2}
+    return {
+        "mode": "json",
+        "message": {"role": "assistant", "content": text},
+        "usage": usage,
+        "finish_reason": finish_reason,
+    }
+
+
 # ---------------------------------------------------------------- scoring
 def test_exact_match_ignores_case_and_padding_and_accepts_a_list():
     assert rs.score_exact_match("  Paris\n", "paris")
@@ -117,6 +223,20 @@ def test_numeric_uses_the_last_number_and_the_reference_precision():
     assert rs.score_numeric("roughly 3.14159, so 3.14", "3.14")
     assert not rs.score_numeric("no number here", 42)
     assert not rs.score_numeric("answer 43", 42)
+
+
+def test_numeric_accepts_scientific_notation_and_a_relative_tolerance():
+    assert rs.score_numeric("the value is 1.23e-5", "1.24e-5", rel_tol=0.02)
+    assert not rs.score_numeric("the value is 1.23e-5", "1.30e-5", rel_tol=0.02)
+    assert rs.score_numeric("1.23e-5", "1.24e-5", rel_tol=0.02)
+    assert rs.score_numeric("0.0004", 0, rel_tol=0.001)
+    assert not rs.score_numeric("0.002", 0, rel_tol=0.001)
+
+
+def test_a_final_answer_line_wins_over_earlier_numbers():
+    assert rs.score_numeric("I first guessed 7\nANSWER: 42", 42)
+    assert not rs.score_numeric("ANSWER: 41\nbut then 42", 42)
+    assert rs.score_numeric("ANSWER: 1.5e-3", "0.0015", rel_tol=0.01)
 
 
 def test_state_match_allows_extra_keys_but_requires_each_expected_one():
@@ -309,6 +429,156 @@ def test_a_prompt_becomes_a_single_user_message(endpoint):
     assert endpoint.requests[0]["messages"] == [{"role": "user", "content": "2+2?"}]
 
 
+# ---------------------------------------------------------------- tool use
+def _tool_task(expected, state, kind="inventory", max_turns=8):
+    return {
+        "prompt": "use the tools",
+        "tools": json.loads(json.dumps(rs.TOOL_SCHEMAS[kind])),
+        "environment": {"kind": kind, "state": state},
+        "expected_state": expected,
+        "max_turns": max_turns,
+    }
+
+
+def _tool_workload():
+    return {
+        "name": "tool-use",
+        "kind": "multi-step",
+        "dataset": "x",
+        "scorer": "state-match",
+    }
+
+
+def _run_tool(endpoint, task, max_turns=8):
+    return rs.run_workload(
+        _tool_workload(), [task], endpoint.url, "m", Path("."), 128, 10, 1, max_turns
+    )[0]
+
+
+def test_streamed_tool_loop_executes_calls_and_scores_the_final_state(endpoint):
+    endpoint.push(
+        _stream_tool_script(
+            "call_1", "set_item", json.dumps({"key": "a", "qty": 5}), ttft_delay=0.02
+        ),
+        _text_script("done", ttft_delay=0.02),
+    )
+    task = _tool_task({"items": {"a": 5}}, {"items": {"a": 1}})
+    row = _run_tool(endpoint, task, max_turns=4)
+    assert row["status"] == "VALID"
+    assert row["passed"] is True
+    assert row["turns"] == 2
+    assert len(row["turn_ttft_s"]) == 2
+    assert all(ttft is not None for ttft in row["turn_ttft_s"])
+    assert row["ttft_s"] == row["turn_ttft_s"][0]
+    assert row["tokens_in"] == 20
+    assert row["tokens_out"] == 4
+    assert endpoint.requests[0]["tools"] == task["tools"]
+    followup = endpoint.requests[1]["messages"]
+    assert followup[1]["role"] == "assistant"
+    assert followup[1]["tool_calls"][0]["function"]["name"] == "set_item"
+    assert followup[2]["role"] == "tool"
+    assert json.loads(followup[2]["content"])["qty"] == 5
+
+
+def test_non_streamed_tool_calls_are_normalised_and_executed(endpoint):
+    endpoint.push(
+        _json_tool_script("call_1", "add_item", json.dumps({"key": "a", "delta": 2})),
+        _json_text_script("done"),
+    )
+    task = _tool_task({"items": {"a": 4}}, {"items": {"a": 2}})
+    row = _run_tool(endpoint, task)
+    assert row["status"] == "VALID"
+    assert row["passed"] is True
+    assert row["turns"] == 2
+
+
+def test_several_tool_calls_in_one_turn_are_all_executed(endpoint):
+    endpoint.push(
+        _stream_tools_script(
+            [
+                ("c1", "set_item", json.dumps({"key": "a", "qty": 3})),
+                ("c2", "set_item", json.dumps({"key": "b", "qty": 4})),
+            ]
+        ),
+        _text_script("done"),
+    )
+    task = _tool_task({"items": {"a": 3, "b": 4}}, {"items": {"a": 1, "b": 1}})
+    row = _run_tool(endpoint, task)
+    assert row["passed"] is True
+    assert row["turns"] == 2
+    followup = endpoint.requests[1]["messages"]
+    assert [message["role"] for message in followup[1:]] == [
+        "assistant",
+        "tool",
+        "tool",
+    ]
+
+
+def test_a_malformed_tool_call_fails_the_task_not_invalidates_it(endpoint):
+    endpoint.push(_stream_tool_script("c1", "set_item", '{"key": "a", "qty": '))
+    row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
+    assert row["status"] == "VALID"
+    assert row["passed"] is False
+    assert "malformed tool call" in row["detail"]
+    assert len(endpoint.requests) == 1
+
+
+def test_an_unknown_tool_fails_the_task(endpoint):
+    endpoint.push(_stream_tool_script("c1", "explode", "{}"))
+    row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
+    assert row["status"] == "VALID"
+    assert row["passed"] is False
+    assert "unknown tool" in row["detail"]
+
+
+def test_hitting_max_turns_fails_the_task(endpoint):
+    endpoint.push(_stream_tool_script("c1", "get_item", '{"key": "a"}'))
+    endpoint.push(_stream_tool_script("c2", "get_item", '{"key": "a"}'))
+    task = _tool_task({"items": {"a": 9}}, {"items": {"a": 1}}, max_turns=2)
+    row = _run_tool(endpoint, task, max_turns=2)
+    assert row["status"] == "VALID"
+    assert row["passed"] is False
+    assert "max_turns" in row["detail"]
+    assert row["turns"] == 2
+
+
+def test_a_tool_loop_endpoint_error_is_invalid(endpoint):
+    row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
+    assert row["status"] == "INVALID"
+    assert row["invalid_reason"] == "endpoint"
+
+
+def test_a_model_that_never_calls_tools_fails_when_state_must_change(endpoint):
+    endpoint.push(_json_text_script("nothing to do"))
+    row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
+    assert row["status"] == "VALID"
+    assert row["passed"] is False
+    assert row["detail"].startswith("state mismatch")
+    assert row["turns"] == 1
+
+
+def test_a_turn_without_usage_makes_the_task_token_totals_unknown(endpoint):
+    endpoint.push(
+        _stream_tool_script("c1", "set_item", '{"key": "a", "qty": 5}', usage=None),
+        _text_script("done", usage=None),
+    )
+    row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
+    assert row["passed"] is True
+    assert row["tokens_in"] is None and row["tokens_out"] is None
+
+
+def test_simulated_environments_reject_bad_calls_and_escapes():
+    inventory = rs.new_environment("inventory", {"items": {"a": 1}})
+    assert inventory.execute("set_item", {"key": "a", "qty": 2})["qty"] == 2
+    with pytest.raises(rs.ToolError):
+        inventory.execute("set_item", {"key": "a", "qty": "two"})
+    with pytest.raises(rs.ToolError):
+        inventory.execute("nope", {})
+    tree = rs.new_environment("filetree", {"tree": {}})
+    with pytest.raises(rs.ToolError):
+        tree.execute("write", {"path": "../escape.txt", "content": "x"})
+
+
 # ---------------------------------------------------------------- streaming
 def test_streaming_captures_ttft_and_the_reported_token_count(endpoint):
     endpoint.push(
@@ -499,6 +769,35 @@ def test_check_failures_do_not_count_as_endpoint_errors():
     ]
     summary = rs.aggregate(rows, 0, 0, repeats=1)
     assert summary["rows"][0]["endpoint_error_rate"] == 0.0
+
+
+def test_a_high_check_invalid_rate_prints_a_loud_warning():
+    rows = [
+        _row("code-edit", False, 1.0, status="INVALID", invalid_reason="check")
+        for _ in range(2)
+    ] + [_row("code-edit", True, 1.0) for _ in range(8)]
+    lines = rs.verdict_lines(rs.aggregate(rows, 0, 0, repeats=1))
+    assert lines[0] == "SUITE-WARN: workload=code-edit check_invalid=2/10"
+    assert any(line.startswith("SUITE: workload=code-edit") for line in lines)
+
+
+def test_a_tenth_check_invalid_does_not_warn():
+    rows = [
+        _row("code-edit", False, 1.0, status="INVALID", invalid_reason="check"),
+        *[_row("code-edit", True, 1.0) for _ in range(9)],
+    ]
+    lines = rs.verdict_lines(rs.aggregate(rows, 0, 0, repeats=1))
+    assert all(not line.startswith("SUITE-WARN") for line in lines)
+
+
+def test_endpoint_invalid_does_not_trigger_the_check_warning():
+    rows = [
+        _row("math", False, 0.0, status="INVALID", invalid_reason="endpoint")
+        for _ in range(5)
+    ]
+    summary = rs.aggregate(rows, 0, 0, repeats=1)
+    assert summary["rows"][0]["check_invalid"] == 0
+    assert all(not line.startswith("SUITE-WARN") for line in rs.verdict_lines(summary))
 
 
 # ---------------------------------------------------------------- requirements

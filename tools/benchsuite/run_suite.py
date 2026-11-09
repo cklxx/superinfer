@@ -24,6 +24,13 @@ Requests are streamed so TTFT is observable. Every task is attempted `repeats` t
 rate, both of which are how a single lucky or unlucky run is kept from posing as a
 result.
 
+Multi-step workloads (`kind: multi-step`) send the task's `tools` and drive a
+deterministic in-process environment with no network or filesystem: each returned tool
+call is executed, its result appended, and the loop repeats until the model stops
+calling tools or `max_turns` is reached. The final environment state is scored. A
+malformed tool call or an exhausted turn budget is a failure; only an endpoint error is
+INVALID.
+
     python tools/benchsuite/run_suite.py --suite tools/benchsuite/suite.json \
         --url http://127.0.0.1:8000 --model deepseek-ai/DeepSeek-V4.1-Flash \
         --out /data/tmp/suite
@@ -66,19 +73,40 @@ def score_exact_match(answer: str, reference) -> bool:
     return any(got == str(r).strip().lower() for r in refs)
 
 
-def score_numeric(answer: str, reference) -> bool:
-    """Compare the last number in the answer with the reference.
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_ANSWER_LINE = re.compile(r"^\s*ANSWER:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 
-    Precision follows the reference string.
+
+def score_numeric(answer: str, reference, rel_tol=None) -> bool:
+    """Compare the final number in the answer with the reference.
+
+    A final `ANSWER: <x>` line wins over the rest of the text. With `rel_tol`, pass when
+    the relative error is within it (absolute error when the reference is zero);
+    otherwise precision follows the reference string.
     """
-    numbers = re.findall(r"-?\d+(?:\.\d+)?", (answer or "").replace(",", ""))
+    text = (answer or "").replace(",", "")
+    marked = _ANSWER_LINE.findall(text)
+    numbers = _NUMBER.findall(marked[-1]) if marked else []
     if not numbers:
-        return False
+        numbers = _NUMBER.findall(text)
+        if not numbers:
+            return False
+        candidate = numbers[-1]
+    else:
+        candidate = numbers[0]
     try:
         want = float(reference)
-        got = float(numbers[-1])
+        got = float(candidate)
     except (TypeError, ValueError):
         return False
+    if rel_tol is not None:
+        try:
+            tolerance = float(rel_tol)
+        except (TypeError, ValueError):
+            return False
+        if want == 0:
+            return abs(got - want) <= tolerance
+        return abs(got - want) <= tolerance * abs(want)
     places = len(str(reference).split(".")[1]) if "." in str(reference) else 0
     return round(got, places) == round(want, places)
 
@@ -214,6 +242,12 @@ def score_test_pass(
 ) -> tuple[bool, bool, str]:
     """Run the task's test file in a guarded, bounded subprocess.
 
+    DATASETS: a code-edit test file must import `solution` inside each test function.
+    A module-level import turns a missing function into a collection error (pytest
+    rc 2), which is correctly reported as INVALID(check) — a harness bug rather than
+    a model failure. When more than 10% of a workload is INVALID(check) the runner
+    prints a SUITE-WARN.
+
     Returns (ran, passed, detail). `ran` is False when pytest could not run the check
     at all (missing file, collection or usage error, timeout); that makes the task
     INVALID rather than failed. A normal test failure (exit code 1) is
@@ -257,6 +291,9 @@ def score_test_pass(
     return True, proc.returncode == 0, detail
 
 
+# DATASETS: test files must import `solution` inside each test function, never at
+# module level; otherwise a missing symbol is a pytest collection error (INVALID),
+# and a high check-invalid rate means the harness is being measured, not the model.
 def check_test_pass(task: dict, answer: str) -> tuple[bool, bool, str]:
     """Build a temporary workspace from the task's files and run its reference test."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -280,9 +317,375 @@ def check_test_pass(task: dict, answer: str) -> tuple[bool, bool, str]:
 
 
 SCORERS = {
-    "exact-match": lambda answer, ref, _ws: score_exact_match(answer, ref),
-    "numeric-match": lambda answer, ref, _ws: score_numeric(answer, ref),
-    "state-match": lambda answer, ref, _ws: score_state_match(answer, ref),
+    "exact-match": lambda answer, ref, _ws, _task=None: score_exact_match(answer, ref),
+    "numeric-match": lambda answer, ref, _ws, task=None: score_numeric(
+        answer, ref, (task or {}).get("rel_tol")
+    ),
+    "state-match": lambda answer, ref, _ws, _task=None: score_state_match(answer, ref),
+}
+
+
+# ---------------------------------------------------------------- environments
+class ToolError(Exception):
+    """A tool call the simulated environment rejects (unknown tool or bad arguments)."""
+
+
+def _required(args: dict, name: str):
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be a JSON object")
+    if name not in args:
+        raise ToolError(f"missing argument: {name}")
+    return args[name]
+
+
+def _as_str(args: dict, name: str) -> str:
+    value = _required(args, name)
+    if not isinstance(value, str):
+        raise ToolError(f"{name} must be a string")
+    return value
+
+
+def _as_int(args: dict, name: str) -> int:
+    value = _required(args, name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolError(f"{name} must be an integer")
+    return value
+
+
+class InventoryEnv:
+    def __init__(self, state: dict):
+        self.items = {str(k): int(v) for k, v in (state.get("items") or {}).items()}
+
+    def state(self) -> dict:
+        return {"items": dict(sorted(self.items.items()))}
+
+    def execute(self, name: str, args: dict) -> dict:
+        if name == "list_items":
+            return {"items": dict(sorted(self.items.items()))}
+        if name == "get_item":
+            key = _as_str(args, "key")
+            return {"key": key, "qty": self.items.get(key)}
+        if name == "set_item":
+            key = _as_str(args, "key")
+            qty = _as_int(args, "qty")
+            if qty < 0:
+                raise ToolError("qty must be non-negative")
+            self.items[key] = qty
+            return {"key": key, "qty": qty}
+        if name == "add_item":
+            key = _as_str(args, "key")
+            qty = self.items.get(key, 0) + _as_int(args, "delta")
+            if qty < 0:
+                raise ToolError("resulting qty must be non-negative")
+            self.items[key] = qty
+            return {"key": key, "qty": qty}
+        if name == "delete_item":
+            key = _as_str(args, "key")
+            return {"key": key, "deleted": self.items.pop(key, None) is not None}
+        raise ToolError(f"unknown tool: {name}")
+
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIME = re.compile(r"^\d{2}:\d{2}$")
+
+
+def _as_date(args: dict, name: str = "date") -> str:
+    value = _as_str(args, name)
+    if not _DATE.match(value):
+        raise ToolError(f"{name} must be YYYY-MM-DD")
+    return value
+
+
+def _as_time(args: dict, name: str) -> str:
+    value = _as_str(args, name)
+    if not _TIME.match(value):
+        raise ToolError(f"{name} must be HH:MM")
+    return value
+
+
+class CalendarEnv:
+    def __init__(self, state: dict):
+        self.events = {
+            str(key): {
+                "title": str(value["title"]),
+                "date": str(value["date"]),
+                "time": str(value["time"]),
+            }
+            for key, value in (state.get("events") or {}).items()
+        }
+
+    def state(self) -> dict:
+        return {"events": {key: dict(self.events[key]) for key in sorted(self.events)}}
+
+    def _event(self, event_id: str) -> dict:
+        if event_id not in self.events:
+            raise ToolError(f"no such event: {event_id}")
+        return self.events[event_id]
+
+    def execute(self, name: str, args: dict) -> dict:
+        if name == "list_events":
+            date = _as_date(args)
+            events = [
+                {"event_id": key, **event}
+                for key, event in sorted(self.events.items())
+                if event["date"] == date
+            ]
+            events.sort(key=lambda event: (event["time"], event["event_id"]))
+            return {"date": date, "events": events}
+        if name == "get_event":
+            event_id = _as_str(args, "event_id")
+            return {"event_id": event_id, **self._event(event_id)}
+        if name == "create_event":
+            event_id = _as_str(args, "event_id")
+            if event_id in self.events:
+                raise ToolError(f"event already exists: {event_id}")
+            self.events[event_id] = {
+                "title": _as_str(args, "title"),
+                "date": _as_date(args),
+                "time": _as_time(args, "time"),
+            }
+            return {"event_id": event_id, **self.events[event_id]}
+        if name == "delete_event":
+            event_id = _as_str(args, "event_id")
+            self._event(event_id)
+            del self.events[event_id]
+            return {"event_id": event_id, "deleted": True}
+        if name == "move_event":
+            event_id = _as_str(args, "event_id")
+            event = self._event(event_id)
+            event["date"] = _as_date(args)
+            event["time"] = _as_time(args, "time")
+            return {"event_id": event_id, **event}
+        raise ToolError(f"unknown tool: {name}")
+
+
+def _clean_path(path: str) -> str:
+    if not isinstance(path, str):
+        raise ToolError("path must be a string")
+    parts = [part for part in path.strip("/").split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise ToolError("path escapes the tree")
+    return "/".join(parts)
+
+
+class FileTreeEnv:
+    def __init__(self, state: dict):
+        self.tree = {str(k): str(v) for k, v in (state.get("tree") or {}).items()}
+
+    def state(self) -> dict:
+        return {"tree": dict(sorted(self.tree.items()))}
+
+    def execute(self, name: str, args: dict) -> dict:
+        if name == "ls":
+            path = _clean_path(_as_str(args, "path"))
+            prefix = f"{path}/" if path else ""
+            entries = {
+                prefix + key[len(prefix) :].split("/")[0]
+                for key in self.tree
+                if key.startswith(prefix)
+            }
+            return {"path": path, "entries": sorted(entries)}
+        if name == "read":
+            path = _clean_path(_as_str(args, "path"))
+            if path not in self.tree:
+                raise ToolError(f"no such file: {path}")
+            return {"path": path, "content": self.tree[path]}
+        if name == "write":
+            path = _clean_path(_as_str(args, "path"))
+            if not path:
+                raise ToolError("path must name a file")
+            content = _as_str(args, "content")
+            self.tree[path] = content
+            return {"path": path, "bytes": len(content)}
+        if name == "move":
+            src = _clean_path(_as_str(args, "src"))
+            dst = _clean_path(_as_str(args, "dst"))
+            if src not in self.tree:
+                raise ToolError(f"no such file: {src}")
+            if dst in self.tree:
+                raise ToolError(f"destination exists: {dst}")
+            self.tree[dst] = self.tree.pop(src)
+            return {"src": src, "dst": dst}
+        if name == "delete":
+            path = _clean_path(_as_str(args, "path"))
+            return {"path": path, "deleted": self.tree.pop(path, None) is not None}
+        raise ToolError(f"unknown tool: {name}")
+
+
+class TicketEnv:
+    def __init__(self, state: dict):
+        self.tickets = {
+            str(key): {
+                "summary": str(value["summary"]),
+                "status": str(value.get("status", "open")),
+                "owner": value.get("owner"),
+                "notes": [str(note) for note in value.get("notes") or []],
+            }
+            for key, value in (state.get("tickets") or {}).items()
+        }
+
+    def state(self) -> dict:
+        return {
+            "tickets": {
+                key: {
+                    **self.tickets[key],
+                    "notes": list(self.tickets[key]["notes"]),
+                }
+                for key in sorted(self.tickets)
+            }
+        }
+
+    def _ticket(self, ticket_id: str) -> dict:
+        if ticket_id not in self.tickets:
+            raise ToolError(f"no such ticket: {ticket_id}")
+        return self.tickets[ticket_id]
+
+    def execute(self, name: str, args: dict) -> dict:
+        if name == "list_tickets":
+            status = args.get("status") if isinstance(args, dict) else None
+            if status is not None and status not in ("open", "closed"):
+                raise ToolError("status must be 'open' or 'closed'")
+            return {
+                "tickets": [
+                    {"ticket_id": key, **self.tickets[key]}
+                    for key in sorted(self.tickets)
+                    if status is None or self.tickets[key]["status"] == status
+                ]
+            }
+        if name == "get_ticket":
+            ticket_id = _as_str(args, "ticket_id")
+            return {"ticket_id": ticket_id, **self._ticket(ticket_id)}
+        if name == "assign":
+            ticket_id = _as_str(args, "ticket_id")
+            ticket = self._ticket(ticket_id)
+            ticket["owner"] = _as_str(args, "owner")
+            return {"ticket_id": ticket_id, **ticket}
+        if name == "close":
+            ticket_id = _as_str(args, "ticket_id")
+            ticket = self._ticket(ticket_id)
+            ticket["status"] = "closed"
+            return {"ticket_id": ticket_id, **ticket}
+        if name == "add_note":
+            ticket_id = _as_str(args, "ticket_id")
+            ticket = self._ticket(ticket_id)
+            ticket["notes"] = [*ticket["notes"], _as_str(args, "note")]
+            return {"ticket_id": ticket_id, **ticket}
+        raise ToolError(f"unknown tool: {name}")
+
+
+ENVIRONMENTS = {
+    "inventory": InventoryEnv,
+    "calendar": CalendarEnv,
+    "filetree": FileTreeEnv,
+    "tickets": TicketEnv,
+}
+
+
+def new_environment(kind: str, state: dict):
+    environment = ENVIRONMENTS.get(kind)
+    if environment is None:
+        raise ToolError(f"unknown environment: {kind}")
+    return environment(state)
+
+
+def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+_STRING = {"type": "string"}
+_INTEGER = {"type": "integer"}
+
+TOOL_SCHEMAS = {
+    "inventory": [
+        _tool("list_items", "List every item and its quantity.", {}, []),
+        _tool("get_item", "Read one item's quantity.", {"key": _STRING}, ["key"]),
+        _tool(
+            "set_item",
+            "Set one item's quantity.",
+            {"key": _STRING, "qty": _INTEGER},
+            ["key", "qty"],
+        ),
+        _tool(
+            "add_item",
+            "Add a signed delta to one item's quantity.",
+            {"key": _STRING, "delta": _INTEGER},
+            ["key", "delta"],
+        ),
+        _tool("delete_item", "Remove one item.", {"key": _STRING}, ["key"]),
+    ],
+    "calendar": [
+        _tool(
+            "list_events",
+            "List the events on one date.",
+            {"date": _STRING},
+            ["date"],
+        ),
+        _tool("get_event", "Read one event.", {"event_id": _STRING}, ["event_id"]),
+        _tool(
+            "create_event",
+            "Create an event with an explicit id.",
+            {"event_id": _STRING, "title": _STRING, "date": _STRING, "time": _STRING},
+            ["event_id", "title", "date", "time"],
+        ),
+        _tool("delete_event", "Delete one event.", {"event_id": _STRING}, ["event_id"]),
+        _tool(
+            "move_event",
+            "Move an event to a new date and time.",
+            {"event_id": _STRING, "date": _STRING, "time": _STRING},
+            ["event_id", "date", "time"],
+        ),
+    ],
+    "filetree": [
+        _tool(
+            "ls",
+            "List immediate entries under a directory.",
+            {"path": _STRING},
+            ["path"],
+        ),
+        _tool("read", "Read a file.", {"path": _STRING}, ["path"]),
+        _tool(
+            "write",
+            "Create or overwrite a file.",
+            {"path": _STRING, "content": _STRING},
+            ["path", "content"],
+        ),
+        _tool("move", "Move a file.", {"src": _STRING, "dst": _STRING}, ["src", "dst"]),
+        _tool("delete", "Delete a file.", {"path": _STRING}, ["path"]),
+    ],
+    "tickets": [
+        _tool(
+            "list_tickets",
+            "List tickets, optionally filtered by status.",
+            {"status": _STRING},
+            [],
+        ),
+        _tool("get_ticket", "Read one ticket.", {"ticket_id": _STRING}, ["ticket_id"]),
+        _tool(
+            "assign",
+            "Assign a ticket to an owner.",
+            {"ticket_id": _STRING, "owner": _STRING},
+            ["ticket_id", "owner"],
+        ),
+        _tool("close", "Close a ticket.", {"ticket_id": _STRING}, ["ticket_id"]),
+        _tool(
+            "add_note",
+            "Append a note to a ticket.",
+            {"ticket_id": _STRING, "note": _STRING},
+            ["ticket_id", "note"],
+        ),
+    ],
 }
 
 
@@ -315,6 +718,11 @@ def aggregate(
             for r in items
             if r["status"] != "VALID" and r.get("invalid_reason") == "endpoint"
         ]
+        check_invalid = sum(
+            1
+            for r in items
+            if r["status"] != "VALID" and r.get("invalid_reason") == "check"
+        )
         attempted = len(items)
         times = [r["wall_s"] for r in valid]
         with_usage = [
@@ -324,6 +732,7 @@ def aggregate(
         ]
         usage_missing = len(valid) - len(with_usage)
         truncated = sum(1 for r in valid if r.get("finish_reason") == "length")
+        turn_counts = [r["turns"] for r in valid if r.get("turns") is not None]
 
         # AA v3 output speed covers the whole request, including the TTFT wait.
         aa_speeds = [
@@ -390,12 +799,16 @@ def aggregate(
                 "endpoint_error_rate": round(len(endpoint_errors) / attempted, 4)
                 if attempted
                 else None,
+                "check_invalid": check_invalid,
                 "cost_per_task_usd": (
                     round(cost / len(with_usage), 6) if priced and with_usage else None
                 ),
                 "priced": priced,
                 "usage_missing": usage_missing,
                 "truncated": truncated,
+                "turns_per_task": round(statistics.median(turn_counts), 2)
+                if turn_counts
+                else None,
                 "repeats": observed_repeats,
             }
         )
@@ -405,6 +818,12 @@ def aggregate(
 def verdict_lines(summary: dict) -> list[str]:
     lines = []
     for row in summary["rows"]:
+        check_invalid = row.get("check_invalid", 0)
+        if check_invalid * 10 > row["attempts"]:
+            lines.append(
+                f"SUITE-WARN: workload={row['workload']} "
+                f"check_invalid={check_invalid}/{row['attempts']}"
+            )
         rate = row.get("endpoint_error_rate")
         rate_text = "n/a" if rate is None else f"{rate:.4f}"
         if row["valid"] == 0:
@@ -427,6 +846,8 @@ def verdict_lines(summary: dict) -> list[str]:
         d_text = "n/a" if d is None else f"{d:.3f}s"
         decode = row.get("decode_tok_s")
         decode_text = "n/a" if decode is None else f"{decode:.1f}tok/s"
+        turns = row.get("turns_per_task")
+        turns_text = "n/a" if turns is None else f"{turns:.2f}"
         if not row.get("priced"):
             c = "UNPRICED"
         elif row["cost_per_task_usd"] is None:
@@ -439,7 +860,8 @@ def verdict_lines(summary: dict) -> list[str]:
             f"derived_time_per_task={d_text} DERIVED(AA-v3) "
             f"decode_tok_s={decode_text} time_spread={t_spread_text} "
             f"error_rate={rate_text} usage_missing={row.get('usage_missing', 0)} "
-            f"truncated={row.get('truncated', 0)} cost_per_task={c} "
+            f"truncated={row.get('truncated', 0)} turns_per_task={turns_text} "
+            f"cost_per_task={c} "
             f"valid={row['valid']}/{row['attempts']} tasks={row['tasks']} "
             f"repeats={row['repeats']}"
         )
@@ -480,25 +902,68 @@ class Completion(NamedTuple):
     wall_s: float
     ttft_s: float | None
     finish_reason: str | None
+    tool_calls: list[dict]
+
+
+def _merge_tool_call(calls: dict[int, dict], delta: dict) -> None:
+    """Accumulate one streamed tool-call delta, whose arguments arrive in pieces."""
+    index = delta.get("index", 0)
+    slot = calls.setdefault(
+        index,
+        {"id": None, "type": "function", "function": {"name": None, "arguments": ""}},
+    )
+    if delta.get("id"):
+        slot["id"] = delta["id"]
+    if delta.get("type"):
+        slot["type"] = delta["type"]
+    function = delta.get("function") or {}
+    if function.get("name"):
+        slot["function"]["name"] = function["name"]
+    if function.get("arguments"):
+        slot["function"]["arguments"] += function["arguments"]
+
+
+def _normalise_tool_calls(calls) -> list[dict]:
+    normalised = []
+    for call in calls or []:
+        if isinstance(call, dict):
+            function = call.get("function")
+            if isinstance(function, dict) and isinstance(
+                function.get("arguments"), dict
+            ):
+                call = {
+                    **call,
+                    "function": {
+                        **function,
+                        "arguments": json.dumps(function["arguments"]),
+                    },
+                }
+        normalised.append(call)
+    return normalised
 
 
 def chat_completion(
-    url: str, model: str, messages: list[dict], max_tokens: int, timeout_s: int
+    url: str,
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    timeout_s: int,
+    tools: list[dict] | None = None,
 ) -> Completion:
-    """Stream one completion and capture TTFT from the first token-bearing chunk."""
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": 0,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-    ).encode()
+    """Stream one completion and capture TTFT from the first output token."""
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if tools:
+        payload["tools"] = tools
     request = urllib.request.Request(
         f"{url.rstrip('/')}/v1/chat/completions",
-        data=body,
+        data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
     started = time.monotonic()
@@ -507,6 +972,7 @@ def chat_completion(
     usage: dict | None = None
     ttft = None
     finish_reason = None
+    streamed_calls: dict[int, dict] = {}
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
         for raw_line in response:
             line = raw_line.decode("utf-8", "replace").strip()
@@ -528,21 +994,30 @@ def chat_completion(
                 if choice.get("finish_reason"):
                     finish_reason = choice["finish_reason"]
                 delta = choice.get("delta") or {}
-                if (
-                    delta.get("content") or delta.get("reasoning_content")
-                ) and ttft is None:
+                first_output = (
+                    delta.get("content")
+                    or delta.get("reasoning_content")
+                    or delta.get("tool_calls")
+                )
+                if first_output and ttft is None:
                     ttft = time.monotonic() - started
                 if delta.get("content"):
                     parts.append(delta["content"])
+                for call in delta.get("tool_calls") or []:
+                    if isinstance(call, dict):
+                        _merge_tool_call(streamed_calls, call)
     wall = time.monotonic() - started
 
-    if not parts and raw:
+    calls = [streamed_calls[index] for index in sorted(streamed_calls)]
+    if not parts and not calls and raw:
         payload = json.loads("".join(raw))
         choice = (payload.get("choices") or [{}])[0]
         if payload.get("usage") is not None:
             usage = payload["usage"]
         finish_reason = choice.get("finish_reason") or finish_reason
-        parts = [(choice.get("message") or {}).get("content") or ""]
+        message = choice.get("message") or {}
+        parts = [message.get("content") or ""]
+        calls = _normalise_tool_calls(message.get("tool_calls"))
         ttft = None
 
     return Completion(
@@ -552,6 +1027,7 @@ def chat_completion(
         wall_s=wall,
         ttft_s=ttft,
         finish_reason=finish_reason,
+        tool_calls=calls,
     )
 
 
@@ -559,6 +1035,176 @@ def _messages(task: dict) -> list[dict]:
     if task.get("messages") is not None:
         return task["messages"]
     return [{"role": "user", "content": task["prompt"]}]
+
+
+def _new_row(workload: dict, index: int, repeat: int) -> dict:
+    return {
+        "workload": workload["name"],
+        "task": index,
+        "repeat": repeat,
+        "status": "VALID",
+        "passed": False,
+        "wall_s": 0.0,
+        "ttft_s": None,
+        "tokens_in": None,
+        "tokens_out": None,
+        "finish_reason": None,
+    }
+
+
+def _requirement_problems(task: dict) -> list[str]:
+    return [
+        f"{spec}: {problem}"
+        for spec in task.get("requires") or []
+        if (problem := requirement_problem(spec)) is not None
+    ]
+
+
+def _parse_tool_call(call) -> tuple[str, dict]:
+    """Validate a returned tool call; ToolError means the model produced junk."""
+    if not isinstance(call, dict):
+        raise ToolError("tool call is not an object")
+    function = call.get("function")
+    if not isinstance(function, dict):
+        raise ToolError("tool call has no function")
+    name = function.get("name")
+    arguments = function.get("arguments", "")
+    if not isinstance(name, str) or not name:
+        raise ToolError("tool call has no function name")
+    if not isinstance(arguments, str):
+        raise ToolError("tool arguments are not a string")
+    try:
+        parsed = json.loads(arguments or "{}")
+    except ValueError as exc:
+        raise ToolError(f"arguments are not JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ToolError("arguments must be a JSON object")
+    return name, parsed
+
+
+def run_tool_task(
+    workload: dict,
+    task: dict,
+    index: int,
+    repeat: int,
+    url: str,
+    model: str,
+    max_tokens: int,
+    timeout_s: int,
+    max_turns: int,
+) -> dict:
+    """Drive a tool loop against a simulated environment and score the final state."""
+    row = _new_row(workload, index, repeat)
+    row.update(turns=0, turn_ttft_s=[])
+    expected = task.get("expected_state")
+    if not isinstance(expected, dict):
+        row.update(
+            status="INVALID",
+            invalid_reason="check",
+            detail="task has no expected_state",
+        )
+        return row
+    try:
+        environment = new_environment(
+            task["environment"]["kind"], task["environment"].get("state") or {}
+        )
+    except (KeyError, ToolError) as exc:
+        row.update(
+            status="INVALID", invalid_reason="check", detail=f"environment: {exc}"
+        )
+        return row
+
+    messages = _messages(task)
+    tools = task.get("tools") or []
+    wall_total = 0.0
+    tokens_in = 0
+    tokens_out = 0
+    usage_complete = True
+    turn_ttft = []
+    finish_reasons = []
+    turns = 0
+
+    def finish_row(**fields) -> None:
+        row.update(
+            wall_s=wall_total,
+            ttft_s=turn_ttft[0] if turn_ttft else None,
+            turns=turns,
+            turn_ttft_s=turn_ttft,
+            tokens_in=tokens_in if usage_complete and turns else None,
+            tokens_out=tokens_out if usage_complete and turns else None,
+            finish_reason=(
+                "length"
+                if "length" in finish_reasons
+                else finish_reasons[-1]
+                if finish_reasons
+                else None
+            ),
+            **fields,
+        )
+
+    while True:
+        if turns >= max_turns:
+            finish_row(detail=f"max_turns ({max_turns})")
+            return row
+        try:
+            completion = chat_completion(
+                url, model, messages, max_tokens, timeout_s, tools
+            )
+        except Exception as exc:  # endpoint down, timeout, malformed response
+            finish_row(
+                status="INVALID", invalid_reason="endpoint", error=repr(exc)[:200]
+            )
+            return row
+        turns += 1
+        wall_total += completion.wall_s
+        turn_ttft.append(completion.ttft_s)
+        if completion.tokens_in is None or completion.tokens_out is None:
+            usage_complete = False
+        else:
+            tokens_in += completion.tokens_in
+            tokens_out += completion.tokens_out
+        if completion.finish_reason:
+            finish_reasons.append(completion.finish_reason)
+
+        if not completion.tool_calls:
+            break
+        calls = []
+        for position, call in enumerate(completion.tool_calls):
+            if isinstance(call, dict) and not call.get("id"):
+                call = {**call, "id": f"call_{turns}_{position}"}
+            calls.append(call)
+        messages = [
+            *messages,
+            {
+                "role": "assistant",
+                "content": completion.text or None,
+                "tool_calls": calls,
+            },
+        ]
+        for call in calls:
+            try:
+                name, arguments = _parse_tool_call(call)
+                observation = environment.execute(name, arguments)
+            except ToolError as exc:
+                finish_row(detail=f"malformed tool call: {exc}")
+                return row
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id"),
+                    "content": json.dumps(observation, sort_keys=True),
+                }
+            )
+
+    final_state = environment.state()
+    passed = score_state_match(json.dumps(final_state), expected)
+    finish_row(
+        passed=bool(passed),
+        detail=""
+        if passed
+        else f"state mismatch: {json.dumps(final_state, sort_keys=True)[:200]}",
+    )
+    return row
 
 
 def run_workload(
@@ -570,30 +1216,17 @@ def run_workload(
     default_max_tokens: int,
     timeout_s: int,
     repeats: int,
+    default_max_turns: int = 16,
 ) -> list[dict]:
     """Attempt every task `repeats` times; one row per attempt."""
     rows = []
     scorer_name = workload["scorer"]
+    multi_step = workload.get("kind") == "multi-step"
     for repeat in range(repeats):
         for index, task in enumerate(tasks):
             max_tokens = task.get("max_tokens", default_max_tokens)
-            row = {
-                "workload": workload["name"],
-                "task": index,
-                "repeat": repeat,
-                "status": "VALID",
-                "passed": False,
-                "wall_s": 0.0,
-                "ttft_s": None,
-                "tokens_in": None,
-                "tokens_out": None,
-                "finish_reason": None,
-            }
-            problems = [
-                f"{spec}: {problem}"
-                for spec in task.get("requires") or []
-                if (problem := requirement_problem(spec)) is not None
-            ]
+            row = _new_row(workload, index, repeat)
+            problems = _requirement_problems(task)
             if problems:
                 row.update(
                     status="INVALID",
@@ -602,6 +1235,23 @@ def run_workload(
                 )
                 rows.append(row)
                 continue
+            if multi_step:
+                max_turns = task.get("max_turns", default_max_turns)
+                rows.append(
+                    run_tool_task(
+                        workload,
+                        task,
+                        index,
+                        repeat,
+                        url,
+                        model,
+                        max_tokens,
+                        timeout_s,
+                        max_turns,
+                    )
+                )
+                continue
+
             try:
                 completion = chat_completion(
                     url, model, _messages(task), max_tokens, timeout_s
@@ -627,7 +1277,9 @@ def run_workload(
                     rows.append(row)
                     continue
             else:
-                passed = SCORERS[scorer_name](completion.text, task["reference"], root)
+                passed = SCORERS[scorer_name](
+                    completion.text, task["reference"], root, task
+                )
                 detail = "" if passed else completion.text[:200]
             row.update(passed=bool(passed), detail=detail)
             rows.append(row)
@@ -648,6 +1300,12 @@ def main() -> int:
         type=int,
         default=32768,
         help="default per-completion cap; a workload or task may override it",
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=16,
+        help="default tool-use turn cap; a workload or task may override it",
     )
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
@@ -678,6 +1336,7 @@ def main() -> int:
         print(f"SUITE-REQUIRES: workload={workload['name']} {status}")
         repeats = max(1, int(workload.get("repeats", suite_repeats)))
         max_tokens = int(workload.get("max_tokens", args.max_tokens))
+        max_turns = int(workload.get("max_turns", args.max_turns))
         dataset = args.root / workload["dataset"]
         print(
             f"SUITE-LOAD: workload={workload['name']} tasks={len(tasks)} "
@@ -693,6 +1352,7 @@ def main() -> int:
                 max_tokens,
                 args.timeout,
                 repeats,
+                max_turns,
             )
         )
 
