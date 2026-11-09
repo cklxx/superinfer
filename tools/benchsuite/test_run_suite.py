@@ -82,6 +82,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         time.sleep(script.get("ttft_delay", 0.0))
+        if "fragments" in script:
+            for fragment in script["fragments"]:
+                self.wfile.write(fragment)
+                self.wfile.flush()
+                time.sleep(script.get("chunk_delay", 0.0))
+            return
         last = len(script["chunks"]) - 1
         for index, delta in enumerate(script["chunks"]):
             if isinstance(delta, str):  # raw SSE line, e.g. a comment
@@ -1062,7 +1068,7 @@ def test_an_all_invalid_attempted_cell_reports_zero_accuracy_not_not_run():
     line = rs.verdict_lines(summary)[0]
     assert "NOT-RUN" not in line
     assert "accuracy_all=0.0000" in line and "accuracy_valid=n/a" in line
-    assert "time_per_task=0.000s" in line and "speed_excluded=1" in line
+    assert "time_per_task=n/a" in line and "speed_excluded=1" in line
 
 
 def test_verdict_line_carries_provenance_and_the_valid_counts():
@@ -1107,7 +1113,7 @@ def test_derived_time_needs_an_aa_speed_and_never_mixes_medians():
     decode_speed = statistics.median([100 / 1.5, 200 / 7.5])
     assert row["decode_tok_s"] == round(decode_speed, 3)
     line = rs.verdict_lines(summary)[0]
-    assert "MEASURED(wall-clock)" in line
+    assert "MEASURED(completed-task wall-clock)" in line
     assert "DERIVED(AA-v3, speed=40tok/s)" in line
 
 
@@ -1234,7 +1240,8 @@ def test_timed_out_tasks_count_against_accuracy_all_and_enter_time_censored():
     assert row["accuracy_all"] == 0.5
     assert row["accuracy_valid"] == 1.0
     assert row["censored"] == 1
-    assert row["time_per_task_s"] == 5.5  # the timeout value is in the sample
+    assert row["time_per_task_s"] == 1.0
+    assert row["failed_attempt_time_p50_s"] == 10.0
     line = rs.verdict_lines(summary)[0]
     assert "censored=1" in line
 
@@ -1313,8 +1320,9 @@ def test_attempt_metrics_match_hand_math_including_failures_and_wrong_answers():
     assert row["output_speed_mean_tok_s"] == 37.5
     assert row["task_level_output_speed_tok_s"] == 37.5
     assert row["output_speed_p50_tok_s"] == 25
-    assert row["time_per_task_mean_s"] == 4
-    assert row["time_per_task_s"] == 2.5
+    assert row["time_per_task_mean_s"] == 1.5
+    assert row["time_per_task_s"] == 1.5
+    assert row["failed_attempt_time_mean_s"] == 6.5
     assert row["endpoint_error_rate"] == row["error_rate"] == 0.5
     assert row["http_429"] == 1 and row["http_429_rate"] == 0.25
     assert row["censored"] == row["short_answer"] == 1
@@ -1323,8 +1331,8 @@ def test_attempt_metrics_match_hand_math_including_failures_and_wrong_answers():
     line = rs.verdict_lines(summary)[0]
     for metric in (
         "accuracy_all=0.2500",
-        "time_per_task_p50=2.500s",
-        "time_per_task_mean=4.000s",
+        "time_per_task_p50=1.500s",
+        "time_per_task_mean=1.500s",
         "error_rate=0.5000",
         "http_429=1",
         "output_speed_mean_tok_s=37.500",
@@ -1362,8 +1370,10 @@ def test_all_endpoint_failures_have_zero_speed_even_without_usage_or_duration():
     row = summary["rows"][0]
     assert row["output_speed_mean_tok_s"] == row["output_speed_p50_tok_s"] == 0
     assert row["speed_missing"] == row["speed_excluded"] == 0
-    assert row["throughput_tok_s"] == 0 and row["usage_missing"] == 2
-    assert row["time_per_task_s"] == row["time_per_task_mean_s"] == 5
+    assert row["throughput_tok_s"] == 0 and row["usage_missing"] == 0
+    assert row["failed_requests_without_usage"] == 2
+    assert row["time_per_task_s"] is row["time_per_task_mean_s"] is None
+    assert row["failed_attempt_time_mean_s"] == 5
     assert "accuracy_all=0.0000" in rs.verdict_lines(summary)[0]
 
 
@@ -1495,9 +1505,10 @@ def test_request_speed_and_decode_exclude_local_tools_and_check_invalid_samples(
     assert row["output_speed_mean_tok_s"] == row["output_speed_p50_tok_s"] == 25
     assert row["speed_excluded"] == 1 and row["speed_missing"] == 0
     assert row["decode_tok_s"] == 100
-    assert row["time_per_task_s"] == 3 and row["time_per_task_mean_s"] == 5
-    assert row["usage_missing"] == 1
-    assert row["cost_per_task_usd"] is None
+    assert row["time_per_task_s"] == row["time_per_task_mean_s"] == 12
+    assert row["failed_attempt_time_mean_s"] == 3
+    assert row["usage_missing"] == 0
+    assert row["cost_per_task_usd"] == 0.000089
     assert row["known_cost_per_task_usd"] == 0.000089
 
 
@@ -1645,6 +1656,8 @@ def test_main_records_the_uncompressed_hash_for_a_gzip_dataset(
             "m",
             "--out",
             str(tmp_path / "out"),
+            "--concurrency",
+            "1",
         ],
     )
     assert rs.main() == 0
@@ -1883,9 +1896,11 @@ def test_main_reports_a_missing_requirement_and_invalidates_the_task(
             str(tmp_path / "out"),
         ],
     )
-    assert rs.main() == 0
+    assert rs.main() == 3
     out = capsys.readouterr().out
     assert "SUITE-REQUIRES: workload=code-edit ok=0/1" in out
+    assert "NO-COMPLETED-TASKS" in out
+    assert "SUITE-DONE" not in out
     assert "not installed" in out
     rows = read_jsonl(tmp_path / "out" / "tasks.jsonl")
     assert rows[0]["status"] == "INVALID"
@@ -2014,14 +2029,14 @@ def test_real_http_failures_keep_zero_speeds_and_censored_timeout(endpoint):
     assert [row["http_status"] for row in rows[2:]] == [500, 429, None]
     assert all(row["endpoint_failure"] for row in rows[2:])
     assert "tim" in rows[-1]["error"].lower()
-    assert rows[-1]["wall_s"] == timeout
-    assert rows[-1]["request_wall_s"] >= timeout * 0.8
+    assert rows[-1]["wall_s"] >= max(timeout, rows[-1]["observed_wall_s"])
+    assert rows[-1]["request_wall_s"] >= timeout
     assert [row["known_tokens_out"] for row in rows[2:4]] == [999, 999]
 
     result = rs.aggregate(rows, 0, 0, repeats=1)["rows"][0]
     speeds = [row["tokens_out"] / row["request_wall_s"] for row in rows[:2]]
     speeds.extend([0.0] * 3)
-    walls = [row["wall_s"] for row in rows]
+    walls = [row["wall_s"] for row in rows[:2]]
     assert result["output_speed_mean_tok_s"] == pytest.approx(
         statistics.mean(speeds), abs=0.0005
     )
@@ -2116,6 +2131,8 @@ def test_cli_aa_matrix_keeps_cell_results_settings_and_price_metadata(
             "aa",
             "--price-profile",
             "deepseek-v4.1-flash-1017",
+            "--max-error-rate",
+            "0.34",
         ],
     )
     assert rs.main() == 0
@@ -2339,7 +2356,7 @@ def test_cli_sigint_flushes_completed_rows_and_waits_for_active_http_timeout(
         assert [row["task"] for row in completed] == [0, 1]
         assert completed[0]["passed"] is True
         assert completed[1]["endpoint_failure"] is True
-        assert completed[1]["wall_s"] == timeout
+        assert completed[1]["wall_s"] >= max(timeout, completed[1]["observed_wall_s"])
         assert all(row["concurrency"] == 1 for row in completed)
         assert [r["messages"][0]["content"] for r in endpoint.requests] == ["0", "1"]
         summary = json.loads((tmp_path / "out" / "summary.json").read_text())
@@ -2350,3 +2367,151 @@ def test_cli_sigint_flushes_completed_rows_and_waits_for_active_http_timeout(
         if process.poll() is None:
             process.kill()
         process.communicate(timeout=5)
+
+
+# ---------------------------------------------------------------- run trust gates
+@pytest.mark.parametrize("threshold", [None, 1.0])
+def test_cli_all_429_is_failed_even_when_the_error_threshold_is_one(
+    endpoint, tmp_path, monkeypatch, capsys, threshold
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
+    endpoint.push({"status": 429})
+    argv += ["--concurrency", "1"]
+    if threshold is not None:
+        argv += ["--max-error-rate", str(threshold)]
+    monkeypatch.setattr(rs.sys, "argv", argv)
+    assert rs.main() == 3
+    output = capsys.readouterr().out
+    assert "status=FAILED" in output and "SUITE-DONE" not in output
+    cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
+    assert cell["status"] == "FAILED"
+    assert cell["accuracy_all"] == 0 and cell["http_429"] == 1
+
+
+@pytest.mark.parametrize("threshold, expected", [(None, 3), (0.5, 0)])
+def test_cli_error_threshold_gates_a_mixed_cell(
+    endpoint, tmp_path, monkeypatch, threshold, expected
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [{"prompt": "a", "reference": "7"}, {"prompt": "b", "reference": "7"}],
+    )
+    endpoint.push(_text_script("7"), {"status": 429})
+    argv += ["--concurrency", "1"]
+    if threshold is not None:
+        argv += ["--max-error-rate", str(threshold)]
+    monkeypatch.setattr(rs.sys, "argv", argv)
+    assert rs.main() == expected
+
+
+@pytest.mark.parametrize("missing", [True, False])
+@pytest.mark.parametrize("not_landed", [True, False])
+def test_cli_absent_or_empty_requested_workload_is_not_a_success(
+    endpoint, tmp_path, monkeypatch, missing, not_landed
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [], workload={"not_landed": not_landed})
+    if missing:
+        (tmp_path / "tasks.jsonl").unlink()
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--concurrency", "1"])
+    assert rs.main() == (0 if not_landed else 3)
+    assert endpoint.requests == []
+    cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
+    assert cell["not_run"] is True and cell["not_landed"] == not_landed
+
+
+def test_cli_repository_relative_dataset_survives_benchsuite_root(
+    endpoint, tmp_path, monkeypatch
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [],
+        workload={"dataset": "tools/benchsuite/data/math.jsonl", "tasks": 1},
+    )
+    argv[argv.index("--root") + 1] = str(RUNNER.parent)
+    first = json.loads((RUNNER.parent / "data/math.jsonl").read_text().splitlines()[0])
+    endpoint.push(_text_script("ANSWER: " + str(first["reference"])))
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--concurrency", "1"])
+    assert rs.main() == 0
+    assert len(endpoint.requests) == 1
+    assert read_jsonl(tmp_path / "out/tasks.jsonl")[0]["passed"] is True
+
+
+def test_failed_no_usage_request_costs_zero_without_hiding_success_cost(
+    endpoint, tmp_path, monkeypatch, capsys
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [{"prompt": "a", "reference": "7"}, {"prompt": "b", "reference": "7"}],
+    )
+    endpoint.push(
+        _text_script("7", usage={"prompt_tokens": 10, "completion_tokens": 5}),
+        {"status": 429},
+    )
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + [
+            "--concurrency",
+            "1",
+            "--max-error-rate",
+            "0.5",
+            "--price-profile",
+            "deepseek-v4.1-flash-1017",
+        ],
+    )
+    assert rs.main() == 0
+    cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
+    assert cell["cost_status"] == "PRICED"
+    assert cell["cost_per_task_usd"] == pytest.approx(0.0000045)
+    assert cell["failed_requests_priced_at"] == 0
+    assert "failed_requests_priced_at=0" in capsys.readouterr().out
+
+
+def test_timeout_duration_never_erases_already_observed_wall_time():
+    partial = rs.Completion("", None, None, 0.9, None, None, [])
+    error = rs.EndpointError("late timeout", completion=partial, timed_out=True)
+    fields = rs._failure_fields(error, 0.3)
+    assert fields["wall_s"] == fields["request_wall_s"] == 0.9
+    assert fields["wall_s"] - fields["observed_wall_s"] >= 0
+
+
+@pytest.mark.parametrize("partial_line", [False, True])
+def test_continuously_streaming_endpoint_obeys_the_whole_request_deadline(
+    endpoint, partial_line
+):
+    script = (
+        {"fragments": [b'data: {"' + b"x" * 10] * 40, "chunk_delay": 0.02}
+        if partial_line
+        else _text_script("7" * 40, pieces=40, chunk_delay=0.02)
+    )
+    endpoint.push(script)
+    row = rs.run_workload(
+        {"name": "math", "scorer": "numeric-match"},
+        [{"prompt": "q", "reference": "7"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        0.15,
+        1,
+    )[0]
+    assert row["endpoint_failure"] is True and row["timed_out"] is True
+    assert 0.15 <= row["wall_s"] < 0.6
+    assert row["wall_s"] >= row["observed_wall_s"]
+
+
+def test_completed_latency_is_not_diluted_by_429_or_requirement_failures():
+    rows = [_row("math", True, 2), _row("math", False, 4)]
+    rows += [
+        _row("math", False, 0.001, status="INVALID", invalid_reason="endpoint"),
+        _row("math", False, 0, status="INVALID", invalid_reason="check"),
+    ]
+    rows[2]["http_status"] = 429
+    cell = rs.aggregate(rows)["rows"][0]
+    assert cell["time_per_task_s"] == cell["time_per_task_mean_s"] == 3
+    assert cell["completed"] == 2 and cell["failed"] == 2
+    assert cell["failed_attempt_time_mean_s"] == 0.001

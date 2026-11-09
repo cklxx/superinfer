@@ -922,6 +922,15 @@ def _rounded(value: float | None, places: int) -> float | None:
     return None if value is None else round(value, places)
 
 
+def _endpoint_failure(row: dict) -> bool:
+    return bool(
+        row.get("endpoint_failure")
+        or row.get("invalid_reason") == "endpoint"
+        or row.get("timed_out")
+        or row.get("http_status") == 429
+    )
+
+
 def aggregate(
     results: list[dict],
     price_in: float | None = None,
@@ -953,12 +962,7 @@ def aggregate(
         speeds = []
         completed = []
         for row in items:
-            endpoint_failure = (
-                row.get("endpoint_failure", row.get("invalid_reason") == "endpoint")
-                or row.get("timed_out", False)
-                or row.get("http_status") == 429
-            )
-            if endpoint_failure:
+            if _endpoint_failure(row):
                 endpoint_errors += 1
                 speeds.append(0.0)
             elif row["status"] != "VALID":
@@ -978,10 +982,17 @@ def aggregate(
         speed_p50 = statistics.median(speeds) if speeds and not speed_missing else None
         times = [
             r["wall_s"]
-            for r in items
+            for r in completed
             if r.get("wall_s") is not None and 0 <= r["wall_s"] < float("inf")
         ]
-        time_missing = attempted - len(times)
+        failed_times = [
+            r["wall_s"]
+            for r in items
+            if _endpoint_failure(r)
+            and r.get("wall_s") is not None
+            and 0 <= r["wall_s"] < float("inf")
+        ]
+        time_missing = len(completed) - len(times)
         usage_missing = sum(
             not r.get(
                 "usage_complete",
@@ -989,6 +1000,14 @@ def aggregate(
             )
             or r.get("tokens_in") is None
             or r.get("tokens_out") is None
+            for r in completed
+        )
+        failed_unreported = sum(
+            _endpoint_failure(r)
+            and r.get("tokens_in") is None
+            and r.get("tokens_out") is None
+            and not r.get("known_tokens_in")
+            and not r.get("known_tokens_out")
             for r in items
         )
         check_invalid = sum(
@@ -1034,15 +1053,15 @@ def aggregate(
             timed_in_repeat = [
                 r["wall_s"]
                 for r in in_repeat
-                if r.get("wall_s") is not None and 0 <= r["wall_s"] < float("inf")
+                if r["status"] == "VALID"
+                and r.get("wall_s") is not None
+                and 0 <= r["wall_s"] < float("inf")
             ]
             by_repeat_acc[repeat] = sum(
                 r["status"] == "VALID" and r["passed"] for r in in_repeat
             ) / len(in_repeat)
             by_repeat_time[repeat] = (
-                statistics.median(timed_in_repeat)
-                if len(timed_in_repeat) == len(in_repeat)
-                else None
+                statistics.median(timed_in_repeat) if timed_in_repeat else None
             )
 
         repeats_seen = {r.get("repeat") for r in items}
@@ -1115,11 +1134,25 @@ def aggregate(
                 "accuracy_valid": round(len(passed) / len(valid), 4) if valid else None,
                 "accuracy_spread": _rounded(_spread(by_repeat_acc), 4),
                 "time_per_task_s": (
-                    _rounded(statistics.median(times), 3) if not time_missing else None
+                    _rounded(statistics.median(times), 3)
+                    if times and not time_missing
+                    else None
                 ),
                 "time_per_task_mean_s": (
-                    _rounded(statistics.mean(times), 3) if not time_missing else None
+                    _rounded(statistics.mean(times), 3)
+                    if times and not time_missing
+                    else None
                 ),
+                "completed": len(completed),
+                "failed": attempted - len(completed),
+                "failed_attempt_time_mean_s": _rounded(statistics.mean(failed_times), 3)
+                if failed_times
+                else None,
+                "failed_attempt_time_p50_s": _rounded(
+                    statistics.median(failed_times), 3
+                )
+                if failed_times
+                else None,
                 "time_missing": time_missing,
                 "time_per_task_spread_s": _rounded(_spread(by_repeat_time), 3),
                 "censored": sum(bool(r.get("timed_out")) for r in items),
@@ -1144,6 +1177,7 @@ def aggregate(
                     if decode_speeds
                     else None
                 ),
+                "endpoint_failures": endpoint_errors,
                 "endpoint_error_rate": round(endpoint_errors / attempted, 4),
                 "error_rate": round(endpoint_errors / attempted, 4),
                 "http_429": http_429,
@@ -1166,6 +1200,8 @@ def aggregate(
                 ),
                 "token_priced": token_priced,
                 "usage_missing": usage_missing,
+                "failed_requests_priced_at": 0,
+                "failed_requests_without_usage": failed_unreported,
                 "cached_tokens_assumed_uncached": cache_assumptions,
                 "truncated": sum(r.get("finish_reason") == "length" for r in valid),
                 "short_answer": sum(r.get("short_answer") is True for r in items),
@@ -1188,6 +1224,12 @@ def aggregate(
 def verdict_lines(summary: dict) -> list[str]:
     lines = []
     for row in summary["rows"]:
+        if row.get("not_run"):
+            lines.append(
+                f"SUITE: workload={row['workload']} concurrency={row['concurrency']} "
+                f"NOT-RUN status={row['status']} dataset={row['dataset']}"
+            )
+            continue
         check_invalid = row.get("check_invalid", 0)
         if check_invalid * 10 > row["attempts"]:
             lines.append(
@@ -1230,12 +1272,21 @@ def verdict_lines(summary: dict) -> list[str]:
             if row.get("cost_per_task_usd") is None
             else f"${row['cost_per_task_usd']:.12f}"
         )
+        measured = (
+            "MEASURED(completed-task wall-clock)"
+            if row.get("completed", row["valid"])
+            else "NO-COMPLETED-TASKS"
+        )
         lines.append(
-            f"SUITE: workload={row['workload']} accuracy_all={acc_all} "
+            f"SUITE: workload={row['workload']} status={row.get('status', 'MEASURED')} "
+            f"accuracy_all={acc_all} "
             f"accuracy_valid={acc_valid} acc_spread={acc_spread_text} "
             f"time_per_task={t} time_per_task_p50={t} "
-            f"time_per_task_mean={t_mean_text} MEASURED(wall-clock) "
+            f"time_per_task_mean={t_mean_text} {measured} "
+            f"completed={row.get('completed', row['valid'])} "
+            f"failed={row.get('failed', row['attempts'] - row['valid'])} "
             f"cost_per_task={c} {row.get('cost_label')} "
+            f"failed_requests_priced_at={row.get('failed_requests_priced_at', 0)} "
             f"error_rate={rate_text} http_429={row.get('http_429', 0)} "
             f"throughput_tok_s={throughput_text} "
             f"output_speed_p50_tok_s={speed_p50_text} "
@@ -1288,8 +1339,31 @@ def sha256_gzip_content(path: Path) -> str:
     return digest.hexdigest()[:16]
 
 
-def load_workload(workload: dict, root: Path) -> list[dict]:
-    path = root / workload["dataset"]
+def resolve_dataset_path(
+    workload: dict, root: Path, suite_path: Path | None = None
+) -> Path:
+    """Anchor repository paths at the checkout; allow suite-local custom datasets."""
+    path = Path(workload["dataset"])
+    if path.is_absolute():
+        return path
+    if path.parts[:2] == ("tools", "benchsuite"):
+        starts = [suite_path.resolve().parent] if suite_path is not None else []
+        starts.extend([root.resolve(), Path(__file__).resolve().parents[2]])
+        for start in starts:
+            for parent in (start, *start.parents):
+                if (parent / "tools/benchsuite").is_dir():
+                    return parent / path
+    candidate = root / path
+    if candidate.exists() or suite_path is None:
+        return candidate
+    local = suite_path.resolve().parent / path
+    return local if local.exists() else candidate
+
+
+def load_workload(
+    workload: dict, root: Path, suite_path: Path | None = None
+) -> list[dict]:
+    path = resolve_dataset_path(workload, root, suite_path)
     if not path.exists():
         return []
     if path.suffix == ".gz":
@@ -1431,7 +1505,7 @@ def _failure_fields(exc: BaseException, timeout_s: float) -> dict:
     timed_out = _is_timeout(exc)
     completion = getattr(exc, "completion", None)
     observed = completion.wall_s if completion else 0.0
-    duration = timeout_s if timed_out else observed
+    duration = max(observed, timeout_s) if timed_out else observed
     fields = _usage_row(completion) if completion else {"usage_complete": False}
     endpoint_failure = getattr(exc, "endpoint_failure", True)
     fields.update(
@@ -1487,6 +1561,30 @@ def _normalise_tool_calls(calls) -> list[dict]:
     return normalised
 
 
+def _deadline_lines(response, deadline: float):
+    """Read bounded chunks so partial lines cannot evade the request deadline."""
+    pending = b""
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("whole-request deadline exceeded")
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        connection = getattr(raw, "_sock", None)
+        if connection is not None:
+            connection.settimeout(remaining)
+        chunk = response.read1(65536)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("whole-request deadline exceeded")
+        if not chunk:
+            if pending:
+                yield pending
+            return
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            yield line
+
+
 def chat_completion(
     url: str,
     model: str,
@@ -1538,7 +1636,7 @@ def chat_completion(
 
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            for raw_line in response:
+            for raw_line in _deadline_lines(response, started + timeout_s):
                 line = raw_line.decode("utf-8", "replace").strip()
                 if not line or line.startswith(":"):
                     continue
@@ -1585,7 +1683,7 @@ def chat_completion(
         status = exc.code if isinstance(exc, urllib.error.HTTPError) else None
         if isinstance(exc, urllib.error.HTTPError):
             with contextlib.suppress(ValueError, OSError):
-                body = json.loads(exc.read())
+                body = json.loads(b"\n".join(_deadline_lines(exc, started + timeout_s)))
                 if body.get("usage") is not None:
                     usage = body["usage"]
         endpoint_failure = status is None or status in (408, 429) or status >= 500
@@ -2174,7 +2272,18 @@ def main() -> int:
         help="override the inherited completion cap",
     )
     parser.add_argument("--max-turns", type=int, default=16)
-    parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=600,
+        help="whole-request deadline in seconds, including streaming",
+    )
+    parser.add_argument(
+        "--max-error-rate",
+        type=float,
+        default=0.0,
+        help="maximum endpoint error fraction per cell (default: 0)",
+    )
     parser.add_argument(
         "--concurrency",
         type=parse_concurrencies,
@@ -2204,6 +2313,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
+        if not math.isfinite(args.max_error_rate) or not 0 <= args.max_error_rate <= 1:
+            raise ValueError("--max-error-rate must be finite and between 0 and 1")
         if not math.isfinite(args.timeout) or args.timeout <= 0:
             raise ValueError("--timeout must be finite and positive")
         if args.max_turns < 1:
@@ -2235,6 +2346,7 @@ def main() -> int:
     results: list[dict] = []
     elapsed_by_cell = {}
     cell_settings = {}
+    not_run_cells = []
     current_cell = None
     summary = {}
 
@@ -2264,6 +2376,19 @@ def main() -> int:
         )
         for row in output["rows"]:
             row["evaluation"] = cell_settings[(row["workload"], row["concurrency"])]
+            failed = row["completed"] == 0 or (
+                row["endpoint_failures"] / row["attempts"] > args.max_error_rate
+            )
+            row["status"] = "FAILED" if failed else "PASSED"
+        output["rows"].extend(not_run_cells)
+        output["max_error_rate"] = args.max_error_rate
+        output["status"] = (
+            "INTERRUPTED"
+            if stop_event.is_set()
+            else "FAILED"
+            if any(row["status"] == "FAILED" for row in output["rows"])
+            else "PASSED"
+        )
         return output
 
     try:
@@ -2279,14 +2404,25 @@ def main() -> int:
             for workload, settings in zip(suite["workloads"], configurations):
                 if stop_event.is_set():
                     break
-                tasks = load_workload(workload, args.root)
+                tasks = load_workload(workload, args.root, args.suite)
                 if not tasks:
                     for concurrency in args.concurrency:
-                        print(
-                            f"SUITE: workload={workload['name']} "
-                            f"concurrency={concurrency} NOT-RUN "
-                            f"dataset missing at {workload['dataset']}",
-                            flush=True,
+                        not_landed = workload.get("not_landed") is True
+                        not_run_cells.append(
+                            {
+                                "workload": workload["name"],
+                                "concurrency": concurrency,
+                                "not_run": True,
+                                "not_landed": not_landed,
+                                "status": "NOT-LANDED" if not_landed else "FAILED",
+                                "dataset": str(
+                                    resolve_dataset_path(
+                                        workload, args.root, args.suite
+                                    )
+                                ),
+                                "attempts": 0,
+                                "valid": 0,
+                            }
                         )
                     continue
                 requires = workload_requirements(tasks)
@@ -2309,7 +2445,7 @@ def main() -> int:
                 )
                 repeats = max(1, int(workload.get("repeats", suite_repeats)))
                 max_turns = int(workload.get("max_turns", args.max_turns))
-                dataset = args.root / workload["dataset"]
+                dataset = resolve_dataset_path(workload, args.root, args.suite)
                 hashes = f"sha256={sha256_file(dataset)}"
                 if dataset.suffix == ".gz":
                     hashes += f" uncompressed_sha256={sha256_gzip_content(dataset)}"
@@ -2364,6 +2500,9 @@ def main() -> int:
         if stop_event.is_set():
             print(f"SUITE-INTERRUPTED: tasks={len(results)} out={args.out}", flush=True)
             return 130
+        if summary["status"] == "FAILED":
+            print(f"SUITE-FAILED: tasks={len(results)} out={args.out}", flush=True)
+            return 3
         print(f"SUITE-DONE: tasks={len(results)} out={args.out}", flush=True)
         return 0
     finally:
