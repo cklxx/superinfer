@@ -8,6 +8,8 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import math
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -165,3 +167,150 @@ def test_check_only_mode_passes():
     if tokenizer is None:
         pytest.skip("DeepSeek-V4.1-Flash tokenizer not available")
     assert build.check_shipped(DATA, tokenizer) == 0
+
+
+subset_build = _load(
+    "build_task_subset", ROOT / "tools/benchsuite/build_task_subset.py"
+)
+
+
+def test_session_subset_is_deterministic_and_byte_equal_to_committed_output(tmp_path):
+    """The real CPU CLI must reproduce the artifact, not just equivalent JSON."""
+    committed = subset_build.OUTPUT.read_bytes()
+    assert subset_build.render_subset() == subset_build.render_subset() == committed
+    output = tmp_path / "subset.json"
+    command = [sys.executable, "-I", subset_build.__file__, "--output", str(output)]
+    for _ in range(2):
+        subprocess.run(command, check=True, capture_output=True)
+        assert output.read_bytes() == committed
+    before = output.stat().st_mtime_ns
+    subprocess.run([*command, "--check-only"], check=True, capture_output=True)
+    assert output.stat().st_mtime_ns == before
+    output.write_bytes(committed + b"\n")
+    before = output.stat().st_mtime_ns
+    result = subprocess.run([*command, "--check-only"], capture_output=True)
+    assert result.returncode == 1
+    assert output.read_bytes() == committed + b"\n"
+    assert output.stat().st_mtime_ns == before
+    output.unlink()
+    result = subprocess.run([*command, "--check-only"], capture_output=True)
+    assert result.returncode == 1
+    assert not output.exists()
+
+
+def test_session_subset_counts_hashes_and_strata_preserve_shipped_families():
+    subset = subset_build.build_subset()
+    datasets, _ = subset_build.load_datasets()
+    expected_counts = {
+        "code-edit": 48,
+        "math": 69,
+        "science": 69,
+        "tool-use": 34,
+        "repo-qa-1k": 20,
+        "repo-qa-10k": 20,
+        "repo-qa-100k": 20,
+        "repo-qa-closed": 60,
+    }
+    expected_strata = {
+        "code-edit": {f"prompt-length-tertile-{index}" for index in (1, 2, 3)},
+        "math": {
+            "project-numina/aimo-validation-amc",
+            "project-numina/aimo-validation-aime",
+        },
+        "science": {
+            "atkins",
+            "calculus",
+            "chemmc",
+            "class",
+            "diff",
+            "fund",
+            "matter",
+            "quan",
+            "stat",
+            "thermo",
+        },
+        "tool-use": {"calendar", "inventory", "filetree", "tickets"},
+    }
+    suite = json.loads(subset_build.SUITE.read_text())
+    assert subset["schema_version"] == 1
+    assert set(subset["workloads"]) == set(expected_counts)
+    assert set(subset["dataset_hashes"]) == set(expected_counts)
+    for workload in suite["workloads"]:
+        name = workload["name"]
+        ids = subset["workloads"][name]
+        rows = datasets[name]
+        assert len(ids) == len(set(ids)) == expected_counts[name]
+        assert len(ids) >= 20
+        assert set(ids) <= {row["id"] for row in rows}
+        assert (
+            subset["dataset_hashes"][name]
+            == hashlib.sha256((ROOT / workload["dataset"]).read_bytes()).hexdigest()
+        )
+        if name == "repo-qa-closed":
+            continue
+        assert len(ids) == max(20, math.floor(len(rows) * min(0.70, 250 / 359)))
+        groups = subset_build.group_rows(name, rows)
+        if name in expected_strata:
+            assert set(groups) == expected_strata[name]
+        else:
+            assert {row["kind"] for row in rows} == {
+                "base",
+                "constant",
+                "default",
+                "param_count",
+            }
+            assert {row["depth"] for row in rows} == {"start", "middle", "end"}
+        for label, group in groups.items():
+            actual = len({row["id"] for row in group} & set(ids))
+            assert actual > 0
+            # Keeping every rare stratum can displace a whole proportional seat.
+            assert abs(actual - len(ids) * len(group) / len(rows)) <= 1
+            assert subset["selection"]["strata"][name][label] == {
+                "available": len(group),
+                "selected": actual,
+            }
+        # Input ordering must not change stable-ID selection.
+        assert (
+            subset_build.stratified_ids(name, list(reversed(rows)), subset_build.SEED)[
+                0
+            ]
+            == ids
+        )
+    other = subset_build.build_subset(subset_build.SEED + 1)
+    assert other["workloads"]["code-edit"] != subset["workloads"]["code-edit"]
+    assert {
+        name: len(ids) for name, ids in other["workloads"].items()
+    } == expected_counts
+
+
+def test_session_subset_closed_book_is_exactly_the_selected_question_twins():
+    subset = subset_build.build_subset()
+    datasets, _ = subset_build.load_datasets()
+    selected = subset["workloads"]
+    context = {
+        row["question"]: row["reference"]
+        for name in subset_build.CONTEXT_WORKLOADS
+        for row in datasets[name]
+        if row["id"] in selected[name]
+    }
+    closed = {
+        row["question"]: row["reference"]
+        for row in datasets["repo-qa-closed"]
+        if row["id"] in selected["repo-qa-closed"]
+    }
+    assert len(context) == len(closed) == 60
+    assert closed == context
+    # Matching must follow actual question identity even with unrelated ID formats.
+    context_row = {"id": "context-anything", "question": "Which?", "reference": ["x"]}
+    closed_row = {**context_row, "id": "unrelated-closed-id"}
+    assert subset_build.paired_closed_ids([context_row], [closed_row]) == [
+        "unrelated-closed-id"
+    ]
+    for invalid in (
+        [],
+        [closed_row, {**closed_row, "id": "duplicate-question"}],
+        [{**closed_row, "question": "Different?"}],
+        [{**closed_row, "reference": ["wrong"]}],
+    ):
+        with pytest.raises(ValueError):
+            subset_build.paired_closed_ids([context_row], invalid)

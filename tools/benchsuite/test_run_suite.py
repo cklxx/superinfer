@@ -50,6 +50,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if callable(script):
             script = script(request)
+        if script.get("no_delay"):
+            import socket
+
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if script.get("trickle_headers"):
             self.wfile.write(b"HTTP/1.0 200 OK\r\n")
             for _ in range(100):
@@ -1085,7 +1089,7 @@ def test_verdict_line_carries_provenance_and_the_valid_counts():
     line = rs.verdict_lines(summary)[0]
     assert "accuracy_all=0.5000" in line
     assert "accuracy_valid=0.5000" in line
-    assert "valid=2/2" in line and "MEASURED(" in line
+    assert "valid=2/2" in line and "DIAGNOSTIC-NOT-AA(" in line
     assert "concurrency=1" in line
     assert line.index("accuracy_all") < line.index("accuracy_valid")
 
@@ -1123,7 +1127,7 @@ def test_derived_time_needs_an_aa_speed_and_never_mixes_medians():
     decode_speed = statistics.median([100 / 1.5, 200 / 7.5])
     assert row["decode_tok_s"] == round(decode_speed, 3)
     line = rs.verdict_lines(summary)[0]
-    assert "MEASURED(completed-task wall-clock)" in line
+    assert "DIAGNOSTIC-NOT-AA(clean-request-spans)" in line
     assert "DERIVED(AA-v3 formula; ours, not AA-measured; speed=40tok/s)" in line
 
 
@@ -1827,7 +1831,16 @@ def test_concurrency_reduces_suite_elapsed_time_without_changing_results(
             {
                 key: value
                 for key, value in row.items()
-                if key not in {"wall_s", "request_wall_s", "ttft_s", "concurrency"}
+                if key
+                not in {
+                    "wall_s",
+                    "request_wall_s",
+                    "ttft_s",
+                    "concurrency",
+                    "c",
+                    "request_spans_s",
+                    "parent_wall_s",
+                }
             }
             for row in rows
         ]
@@ -2424,7 +2437,8 @@ def test_cli_error_threshold_gates_a_mixed_cell(
     assert rs.main() == expected
     output = capsys.readouterr().out
     suite_line = next(line for line in output.splitlines() if line.startswith("SUITE:"))
-    assert ("MEASURED" in suite_line) == (expected == 0)
+    assert ("DIAGNOSTIC-NOT-AA" in suite_line) is True
+    assert "MEASURED" not in suite_line
     assert suite_line.startswith(
         "SUITE: workload=math status=" + ("FAILED" if expected else "PASSED")
     )
@@ -2527,7 +2541,8 @@ def test_continuously_streaming_endpoint_obeys_the_whole_request_deadline(
     )[0]
     assert row["endpoint_failure"] is True and row["timed_out"] is True
     assert row["client_timed_out"] is True
-    assert 0.15 <= row["wall_s"] < 0.6
+    assert 0.12 <= row["wall_s"] < 0.6
+    assert row["censored_wall_s"] >= 0.15
     assert row["wall_s"] >= row["observed_wall_s"]
 
 
@@ -2605,6 +2620,16 @@ def test_all_failed_cost_is_unavailable_but_reported_usage_subtotal_survives():
 
 
 # ---------------------------------------------------------------- run budget
+class _EventBudget:
+    def __init__(self):
+        self.cutoff = time.monotonic() + 60
+        self.hard_stop = self.cutoff + 60
+        self.reached = threading.Event()
+
+    def expired(self):
+        return self.reached.is_set()
+
+
 @pytest.mark.parametrize("only_markers", [False, True])
 def test_deadline_rows_never_enter_metric_populations(only_markers):
     rows = [
@@ -2636,7 +2661,14 @@ def test_cli_global_deadline_accounts_for_later_cells_and_all_task_identities(
     suite = json.loads(suite_path.read_text())
     suite["workloads"].append({**suite["workloads"][0], "name": "science"})
     suite_path.write_text(json.dumps(suite))
-    endpoint.push({**_text_script("7"), "header_delay": 0.5})
+    budget = _EventBudget()
+    monkeypatch.setattr(rs, "RunBudget", lambda *_: budget)
+
+    def reach_cutoff(request):
+        budget.reached.set()
+        return _text_script("7")
+
+    endpoint.push(reach_cutoff)
     monkeypatch.setattr(
         rs.sys,
         "argv",
@@ -2674,15 +2706,47 @@ def test_cli_global_deadline_accounts_for_later_cells_and_all_task_identities(
 def test_cli_deadline_reaps_http_before_long_request_timeout(
     endpoint, tmp_path, monkeypatch, mode
 ):
+    import subprocess
+
+    started_http = threading.Event()
+    budget = _EventBudget()
+    monkeypatch.setattr(rs, "RunBudget", lambda *_: budget)
+    real_popen = subprocess.Popen
+
+    def handshaken_popen(command, **kwargs):
+        process = real_popen(command, **kwargs)
+        if command[-1] != "--_http-worker":
+            return process
+        communicate = process.communicate
+
+        def expire_after_dispatch(input=None, timeout=None):
+            if input is not None:
+                process.stdin.write(input)
+                process.stdin.close()
+                process.stdin = None
+                assert started_http.wait(10), "HTTP child never dispatched"
+                budget.reached.set()
+                raise subprocess.TimeoutExpired(command, timeout)
+            return communicate(timeout=timeout)
+
+        process.communicate = expire_after_dispatch
+        return process
+
+    monkeypatch.setattr(rs.subprocess, "Popen", handshaken_popen)
     argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
     script = {
-        "headers": {**_text_script("7"), "header_delay": 1.5},
+        "headers": {**_text_script("7"), "header_delay": 3},
         "header-trickle": {"trickle_headers": True},
-        "silent": {**_text_script("7"), "ttft_delay": 1.5},
+        "silent": {**_text_script("7"), "ttft_delay": 3},
         "partial": {"fragments": [b"data: incomplete"] * 100, "chunk_delay": 0.02},
         "stream": _text_script("7" * 100, pieces=100, chunk_delay=0.02),
     }[mode]
-    endpoint.push(script)
+
+    def respond(request):
+        started_http.set()
+        return script
+
+    endpoint.push(respond)
     monkeypatch.setattr(
         rs.sys,
         "argv",
@@ -2693,14 +2757,14 @@ def test_cli_deadline_reaps_http_before_long_request_timeout(
             "--timeout",
             "30",
             "--deadline-min",
-            "0.006",
+            "0.02",
             "--deadline-grace-s",
             "0.15",
         ],
     )
     started = time.monotonic()
     assert rs.main() == 4
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 10
     rows = read_jsonl(tmp_path / "out/tasks.jsonl")
     task = next(r for r in rows if "task" in r)
     assert task["status"] == "TRUNCATED"
@@ -2809,13 +2873,13 @@ def test_selected_grader_python_checks_and_grades_in_its_own_environment(
 
 
 def test_tool_deadline_skips_new_turn_without_scoring_partial_state(endpoint):
-    endpoint.push(
-        {
-            **_stream_tool_script("set", "set_item", '{"key":"a","qty":5}'),
-            "header_delay": 0.5,
-        }
-    )
-    cutoff = time.monotonic() + 0.35
+    budget = _EventBudget()
+
+    def respond(request):
+        budget.reached.set()
+        return _stream_tool_script("set", "set_item", '{"key":"a","qty":5}')
+
+    endpoint.push(respond)
     rows = rs.run_workload(
         _tool_workload(),
         [_tool_task({"items": {"a": 5}}, {"items": {"a": 1}})],
@@ -2825,7 +2889,7 @@ def test_tool_deadline_skips_new_turn_without_scoring_partial_state(endpoint):
         128,
         30,
         1,
-        budget=rs.RunBudget(cutoff, cutoff + 1),
+        budget=budget,
     )
     assert len(endpoint.requests) == 1
     assert rows[0]["status"] == "TRUNCATED" and rows[0]["passed"] is None
@@ -2833,19 +2897,31 @@ def test_tool_deadline_skips_new_turn_without_scoring_partial_state(endpoint):
     assert rs.aggregate(rows)["rows"][0]["attempts"] == 0
 
 
-def test_grading_already_started_is_not_cancelled_at_network_grace(endpoint):
+def test_grading_already_started_is_not_cancelled_at_network_grace(
+    endpoint, monkeypatch
+):
+    budget = _EventBudget()
+    popen = rs.subprocess.Popen
+
+    def expire_when_grading_starts(command, **kwargs):
+        process = popen(command, **kwargs)
+        if rs.PYTEST_BOOTSTRAP in command:
+            budget.reached.set()
+            budget.cutoff = budget.hard_stop = time.monotonic() - 1
+        return process
+
+    monkeypatch.setattr(rs.subprocess, "Popen", expire_when_grading_starts)
     task = {
         "prompt": "return seven",
         "reference": "test_solution.py",
         "files": {
             "test_solution.py": (
-                "def test_answer():\n    import time\n    time.sleep(0.7)\n"
+                "def test_answer():\n"
                 "    from solution import answer\n    assert answer() == 7\n"
             )
         },
     }
     endpoint.push(_text_script("def answer():\n    return 7\n"))
-    cutoff = time.monotonic() + 0.4
     rows = rs.run_workload(
         {"name": "code-edit", "scorer": "test-pass"},
         [task],
@@ -2855,9 +2931,9 @@ def test_grading_already_started_is_not_cancelled_at_network_grace(endpoint):
         128,
         30,
         1,
-        budget=rs.RunBudget(cutoff, cutoff + 0.1),
+        budget=budget,
     )
-    assert time.monotonic() > cutoff + 0.1
+    assert budget.expired() and time.monotonic() > budget.hard_stop
     assert rows[0]["status"] == "VALID" and rows[0]["passed"] is True
 
 
@@ -2972,3 +3048,323 @@ def test_deadline_cli_process_flushes_summary_and_exits_four(endpoint, tmp_path)
     summary = json.loads((tmp_path / "out/summary.json").read_text())
     assert summary["transport_mode"] == "isolated-http"
     assert summary["status"] == "TRUNCATED-BY-DEADLINE"
+
+
+# ---------------------------------------------------------------- clean spans
+@pytest.mark.parametrize("tool", [False, True])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_task_spans_exclude_deliberately_slow_parent_setup(
+    endpoint, monkeypatch, tool, isolated
+):
+    complete = rs.chat_completion
+
+    def slow_parent(*args, **kwargs):
+        time.sleep(0.3)
+        return complete(*args, **kwargs)
+
+    monkeypatch.setattr(rs, "chat_completion", slow_parent)
+    script = _text_script("7")
+    if tool:
+        endpoint.push(
+            _stream_tool_script("set", "set_item", '{"key":"a","qty":5}'), script
+        )
+        workload = _tool_workload()
+        task = _tool_task({"items": {"a": 5}}, {"items": {"a": 1}})
+    else:
+        endpoint.push(script)
+        workload = {"name": "math", "scorer": "numeric-match"}
+        task = {"prompt": "q", "reference": "7"}
+    cutoff = time.monotonic() + 60
+    row = rs.run_workload(
+        workload,
+        [task],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        5,
+        1,
+        budget=rs.RunBudget(cutoff, cutoff + 1) if isolated else None,
+    )[0]
+    assert row["passed"] is True
+    assert row["wall_s"] == row["request_wall_s"] == sum(row["request_spans_s"])
+    assert len(row["request_spans_s"]) == (2 if tool else 1)
+    assert row["parent_wall_s"] - row["wall_s"] >= 0.3 * len(row["request_spans_s"])
+
+
+def test_clean_span_excludes_client_setup_and_after_read_processing(
+    endpoint, monkeypatch
+):
+    build = rs.urllib.request.build_opener
+    loads = rs.json.loads
+
+    def slow_build(*args, **kwargs):
+        time.sleep(0.06)
+        return build(*args, **kwargs)
+
+    def slow_loads(*args, **kwargs):
+        result = loads(*args, **kwargs)
+        if isinstance(result, dict) and result.get("usage"):
+            time.sleep(0.06)
+        return result
+
+    monkeypatch.setattr(rs.urllib.request, "build_opener", slow_build)
+    monkeypatch.setattr(rs.json, "loads", slow_loads)
+    endpoint.push({**_text_script("7"), "header_delay": 0.03})
+    started = time.monotonic()
+    completion = rs.chat_completion(
+        endpoint.url, "m", [{"role": "user", "content": "q"}], 128, 5
+    )
+    elapsed = time.monotonic() - started
+    assert completion.wall_s > 0
+    assert elapsed - completion.wall_s >= 0.11
+
+
+def test_task_jsonl_exposes_scorecard_schema_and_manifest(
+    endpoint, tmp_path, monkeypatch
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
+    endpoint.push(
+        _text_script(
+            "7",
+            usage={
+                "prompt_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens": 10,
+                "completion_tokens_details": {"reasoning_tokens": 7},
+            },
+        )
+    )
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--concurrency", "1"])
+    assert rs.main() == 0
+    row = read_jsonl(tmp_path / "out/tasks.jsonl")[0]
+    assert (row["workload"], row["c"], row["task"], row["repeat"], row["correct"]) == (
+        "math",
+        1,
+        0,
+        0,
+        True,
+    )
+    assert (
+        row["prompt_tokens"],
+        row["cached_tokens"],
+        row["completion_tokens"],
+        row["reasoning_tokens"],
+    ) == (20, 4, 10, 7)
+    assert row["tool_time_s"] == 0 and len(row["request_spans_s"]) == 1
+    manifest = json.loads((tmp_path / "out/manifest.json").read_text())
+    assert manifest["run_id"] and manifest["model"] == "m"
+    assert len(manifest["suite_hash"]) == len(manifest["plan_hash"]) == 64
+    assert manifest["sampling_profile"] and manifest["task_rows"] == "tasks.jsonl"
+
+
+def test_slow_local_tool_is_reported_but_excluded_from_task_spans(
+    endpoint, monkeypatch
+):
+    execute = rs.InventoryEnv.execute
+
+    def slow_execute(self, name, arguments):
+        time.sleep(0.08)
+        return execute(self, name, arguments)
+
+    monkeypatch.setattr(rs.InventoryEnv, "execute", slow_execute)
+    endpoint.push(
+        _stream_tool_script("set", "set_item", '{"key":"a","qty":5}'),
+        _text_script("done"),
+    )
+    row = _run_tool(endpoint, _tool_task({"items": {"a": 5}}, {"items": {"a": 1}}))
+    assert row["passed"] and row["tool_time_s"] >= 0.08
+    assert row["parent_wall_s"] >= row["wall_s"] + row["tool_time_s"]
+
+
+# ---------------------------------------------------------------- rescore inputs
+@pytest.mark.parametrize("isolated", [False, True])
+def test_full_answer_and_reasoning_archive_survives_incorrect_scoring(
+    endpoint, tmp_path, monkeypatch, isolated
+):
+    import gzip
+
+    task = {"id": "stable-a", "prompt": "q", "reference": "7"}
+    argv = _http_suite_cli(tmp_path, endpoint, [task])
+    answer, reasoning = "wrong " * 1000, "reason " * 1000
+    endpoint.push(
+        {
+            "chunks": [{"reasoning_content": reasoning}, {"content": answer}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 100},
+            "finish_reason": "stop",
+        }
+    )
+    extra = ["--deadline-min", "1"] if isolated else []
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--concurrency", "1"] + extra)
+    assert rs.main() == 0
+    with gzip.open(tmp_path / "out/answers.jsonl.gz", "rt") as handle:
+        archives = [json.loads(line) for line in handle]
+    assert len(archives) == 1
+    archived = archives[0]
+    assert archived["task_id"] == "stable-a" and archived["capture_complete"] is True
+    assert archived["requests"][0]["answer_text"] == answer
+    assert archived["requests"][0]["reasoning_text"] == reasoning
+    row = read_jsonl(tmp_path / "out/tasks.jsonl")[0]
+    assert row["correct"] is False and answer not in json.dumps(row)
+    assert "requests" not in row
+
+
+@pytest.mark.parametrize(
+    "finish,output,expected",
+    [
+        ("length", 3, True),
+        ("stop", 10, True),
+        ("stop", 9, False),
+        ("stop", None, None),
+    ],
+)
+def test_cap_hit_uses_actual_request_cap_or_length(endpoint, finish, output, expected):
+    usage = (
+        {"prompt_tokens": 10, "completion_tokens": output}
+        if output is not None
+        else None
+    )
+    endpoint.push(_text_script("7", usage=usage, finish_reason=finish))
+    rows = rs.run_workload(
+        {"name": "math", "scorer": "numeric-match"},
+        [{"id": "a", "prompt": "q", "reference": "7"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        10,
+        5,
+        1,
+    )
+    assert rows[0]["cap_hit"] is expected
+    assert rows[0]["finish_reason"] == finish
+    cell = rs.aggregate(rows)["rows"][0]
+    assert cell["cap_hit_rate"] == (None if expected is None else float(expected))
+    assert "cap_hit_rate=" in rs.verdict_lines({"rows": [cell]})[0]
+
+
+def test_multiturn_cap_is_per_request_not_total_output(endpoint):
+    usage = {"prompt_tokens": 10, "completion_tokens": 8}
+    endpoint.push(
+        _stream_tool_script("set", "set_item", '{"key":"a","qty":5}', usage=usage),
+        _text_script("done", usage=usage),
+    )
+    rows = rs.run_workload(
+        _tool_workload(),
+        [_tool_task({"items": {"a": 5}}, {"items": {"a": 1}})],
+        endpoint.url,
+        "m",
+        Path("."),
+        10,
+        5,
+        1,
+    )
+    assert rows[0]["tokens_out"] == 16 and rows[0]["cap_hit"] is False
+    assert rows[0]["request_cap_hits"] == [False, False]
+
+
+def test_stable_id_subset_preserves_original_positions_and_explicit_empty_cells(
+    endpoint, tmp_path, monkeypatch
+):
+    tasks = [{"id": i, "prompt": i, "reference": "7"} for i in ("a", "b", "c")]
+    argv = _http_suite_cli(tmp_path, endpoint, tasks)
+    suite_path = tmp_path / "suite.json"
+    suite = json.loads(suite_path.read_text())
+    suite["workloads"].append({**suite["workloads"][0], "name": "science"})
+    suite_path.write_text(json.dumps(suite))
+    subset = tmp_path / "subset.json"
+    subset.write_text(
+        json.dumps(
+            {"schema_version": 1, "workloads": {"math": ["c", "a"], "science": []}}
+        )
+    )
+    endpoint.push(_text_script("7"), _text_script("7"))
+    monkeypatch.setattr(
+        rs.sys, "argv", argv + ["--concurrency", "1", "--task-subset", str(subset)]
+    )
+    assert rs.main() == 0
+    rows = read_jsonl(tmp_path / "out/tasks.jsonl")
+    assert [(r["task"], r["task_id"]) for r in rows] == [(0, "a"), (2, "c")]
+    assert [r["messages"][0]["content"] for r in endpoint.requests] == ["a", "c"]
+    manifest = json.loads((tmp_path / "out/manifest.json").read_text())
+    assert len(manifest["task_subset_hash"]) == 64
+    cell = next(
+        r
+        for r in json.loads((tmp_path / "out/summary.json").read_text())["rows"]
+        if r["workload"] == "science"
+    )
+    assert cell["status"] == "SELECTED-EMPTY"
+
+
+@pytest.mark.parametrize(
+    "workloads",
+    [
+        {},
+        {"math": ["typo"]},
+        {"math": ["a", "a"]},
+        {"math": ["a"], "typo": []},
+        {"math": "a"},
+    ],
+)
+def test_invalid_subset_fails_before_any_endpoint_call(
+    endpoint, tmp_path, monkeypatch, workloads
+):
+    argv = _http_suite_cli(
+        tmp_path, endpoint, [{"id": "a", "prompt": "q", "reference": "7"}]
+    )
+    subset = tmp_path / "subset.json"
+    subset.write_text(json.dumps({"schema_version": 1, "workloads": workloads}))
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--task-subset", str(subset)])
+    with pytest.raises(SystemExit) as error:
+        rs.main()
+    assert error.value.code == 2 and endpoint.requests == []
+
+
+@pytest.mark.parametrize("bad_hash", [False, True])
+def test_subset_rejects_ambiguous_dataset_ids_or_pinned_hash_mismatch(
+    endpoint, tmp_path, monkeypatch, bad_hash
+):
+    tasks = [{"id": "a", "prompt": "q", "reference": "7"}]
+    if not bad_hash:
+        tasks *= 2
+    argv = _http_suite_cli(tmp_path, endpoint, tasks)
+    payload = {"schema_version": 1, "workloads": {"math": ["a"]}}
+    if bad_hash:
+        payload["dataset_hashes"] = {"math": "0" * 64}
+    subset = tmp_path / "subset.json"
+    subset.write_text(json.dumps(payload))
+    monkeypatch.setattr(rs.sys, "argv", argv + ["--task-subset", str(subset)])
+    with pytest.raises(SystemExit) as error:
+        rs.main()
+    assert error.value.code == 2 and endpoint.requests == []
+
+
+def test_deadline_archive_marks_unreceived_text_incomplete_and_keeps_prior_turns(
+    endpoint, tmp_path, monkeypatch
+):
+    import gzip
+
+    task = {**_tool_task({"items": {"a": 5}}, {"items": {"a": 1}}), "id": "tool-a"}
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [task, {**task, "id": "tool-b"}],
+        workload={k: v for k, v in _tool_workload().items() if k != "dataset"},
+    )
+    budget = _EventBudget()
+    monkeypatch.setattr(rs, "RunBudget", lambda *_: budget)
+
+    def respond(request):
+        budget.reached.set()
+        return _stream_tool_script("set", "set_item", '{"key":"a","qty":5}')
+
+    endpoint.push(respond)
+    monkeypatch.setattr(
+        rs.sys, "argv", argv + ["--concurrency", "1", "--deadline-min", "1"]
+    )
+    assert rs.main() == 4
+    with gzip.open(tmp_path / "out/answers.jsonl.gz", "rt") as handle:
+        archive = [json.loads(line) for line in handle]
+    assert [r["status"] for r in archive] == ["TRUNCATED", "NOT-DISPATCHED"]
+    assert archive[0]["requests"][0]["tool_calls"][0]["function"]["name"] == "set_item"
+    assert all(r["capture_complete"] is False for r in archive)
+    assert archive[1]["requests"] == []

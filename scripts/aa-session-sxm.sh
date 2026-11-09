@@ -14,10 +14,15 @@
 #      hash-locked numpy==2.2.6 grader venv, weight download + sha256 check
 #   2. serve check (production recipe: standard rejection; flags verified ON)
 #   3. sweep: tools/sweep/run_plan.py (it starts its own servers on port 8000)
-#   4. replay: tools/benchsuite/replay_traces.py (payload-shaping server restarted)
-#   5. suite: run_suite.py on the integration suite, bounded by the remaining budget
-# Any failed measurement makes the session exit nonzero after the last step and
-# still pulls evidence.
+#   4. replay: tools/benchsuite/replay_traces.py at c=1 and c=10, closed-loop
+#      (the payload-shaping server is restarted first)
+#   5. suite: run_suite.py on the integration suite, bounded by the remaining budget;
+#      accuracy and the token-ratio check only
+# GPU utilisation is sampled every second as a diagnostic; a run-metadata JSON
+# (rented $/h, revision, plan/serving hashes, sampling profile) goes into evidence.
+# After the pull and destroy, aa_scorecard.py computes the primary time and cost
+# per Index task locally. Any failed measurement makes the session exit nonzero
+# after the last step and still pulls evidence.
 #
 # Cleanup is guaranteed and idempotent on success, failure, timeout, interruption
 # and launcher death:
@@ -56,8 +61,11 @@ PACK=
 RUN_ID=""
 TOKENIZER=${AA_TOKENIZER:-$HOME/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json}
 SUITE_AA_SPEED=""
-REPLAY_CONCURRENCY=8
+REPLAY_CONCURRENCIES="1,10"
 REPLAY_DEADLINE_MIN=45
+TASK_SUBSET=""
+FULL_SUITE=0
+DEFAULT_TASK_SUBSET="tools/benchsuite/data/task-subset-aa-session.json"
 ALLOW_UNVERIFIED=0
 
 usage() {
@@ -82,8 +90,15 @@ usage: scripts/aa-session-sxm.sh [options]
                         ~/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json)
   --suite-aa-speed N    pass --aa-output-speed N to run_suite.py (default unset:
                         the derived time prints NOT-AA)
-  --replay-concurrency N  replay session concurrency (default 8)
+  --replay-concurrency LIST  replay session concurrencies, comma-separated
+                        (default 1,10; the scorecard reports both)
   --replay-deadline-min N whole-run replay deadline (default 45)
+  --task-subset FILE    use this committed seeded stratified suite subset
+                        instead of the default (uploaded to the node)
+  --full-suite          run the full suite; by default every session passes the
+                        committed subset (tools/benchsuite/data/
+                        task-subset-aa-session.json) so task sets pair across
+                        sessions
   --allow-unverified-replay  run the replay with --no-verify when the tokenizer is
                         missing (default: refuse before renting)
   --notify              start the progress notifier even without a webhook (stdout)
@@ -113,8 +128,10 @@ while (($#)); do
     --ssh-key) SSH_KEY=${2:?}; shift ;;
     --tokenizer) TOKENIZER=${2:?}; shift ;;
     --suite-aa-speed) SUITE_AA_SPEED=${2:?}; shift ;;
-    --replay-concurrency) REPLAY_CONCURRENCY=${2:?}; shift ;;
+    --replay-concurrency) REPLAY_CONCURRENCIES=${2:?}; shift ;;
     --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
+    --task-subset) TASK_SUBSET=${2:?}; shift ;;
+    --full-suite) FULL_SUITE=1 ;;
     --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
     --notify) NOTIFY=1 ;;
     --pack) PACK=${2:?}; shift ;;
@@ -124,6 +141,10 @@ while (($#)); do
   shift
 done
 [ -z "$PACK" ] || [ -f "$PACK" ] || { echo "no such pack: $PACK" >&2; exit 2; }
+[ -z "$TASK_SUBSET" ] || [ -f "$TASK_SUBSET" ] ||
+  { echo "no such task subset: $TASK_SUBSET" >&2; exit 2; }
+[ "$FULL_SUITE" = 0 ] || [ -z "$TASK_SUBSET" ] ||
+  { echo "--full-suite and --task-subset are mutually exclusive" >&2; exit 2; }
 
 case $MAX_MIN in '' | *[!0-9]*) die "--max-min must be a positive integer" ;; esac
 [ "$MAX_MIN" -ge 20 ] || die "--max-min must be at least 20"
@@ -137,6 +158,12 @@ python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$MAX_USD"
   die "--suite-aa-speed must be positive"
 python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$REPLAY_DEADLINE_MIN" ||
   die "--replay-deadline-min must be positive"
+python3 -c '
+import sys
+
+values = [part.strip() for part in sys.argv[1].split(",") if part.strip()]
+sys.exit(0 if values and all(v.isdigit() and int(v) > 0 for v in values) else 1)
+' "$REPLAY_CONCURRENCIES" || die "--replay-concurrency must be a comma-separated list of positive integers"
 
 # The model identity comes from the pin, not from this script.
 pin() { grep -m1 -E "^[[:space:]]*$1:" "$ROOT/superinfer/pins.yaml" |
@@ -163,6 +190,7 @@ DESTROYED=0
 CLEANUP_DONE=0
 CREATE_ATTEMPTED=0
 ORPHANS_DESTROYED=0
+DESTROY_ISSUED=0
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
@@ -333,7 +361,8 @@ cleanup() {
         [ -n "$INSTANCE_ID" ] && CREATED=1
       fi
     fi
-    if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$ORPHANS_DESTROYED" = 0 ]; then
+    if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$ORPHANS_DESTROYED" = 0 ] &&
+      [ "$DESTROY_ISSUED" = 0 ]; then
       printf '+ vastai destroy instance %s -y (cleanup)\n' "$INSTANCE_ID"
       if vastai destroy instance "$INSTANCE_ID" -y; then
         : # the show-instances check below decides DESTROYED vs LEAKED
@@ -531,8 +560,14 @@ EVIDENCE=\${AA_EVIDENCE:-/data/evidence}
 PORT=\${AA_PORT:-8000}
 HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
-REPLAY_CONCURRENCY=\${AA_REPLAY_CONCURRENCY:-8}
+REPLAY_CONCURRENCIES=\${AA_REPLAY_CONCURRENCIES:-1,10}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
+RENTED_DPH=\${AA_RENTED_DPH:-}
+TASK_SUBSET=\${AA_TASK_SUBSET-tools/benchsuite/data/task-subset-aa-session.json}
+case "\$TASK_SUBSET" in
+  /* | "") ;;
+  *) TASK_SUBSET="\$REPO/\$TASK_SUBSET" ;;
+esac
 DEADLINE_EPOCH=\${AA_DEADLINE_EPOCH:-}
 SUITE_DEADLINE_MARGIN=\${AA_SUITE_DEADLINE_MARGIN:-10}
 TOKENIZER_FILE=\${AA_TOKENIZER_FILE:-/data/tokenizer.json}
@@ -571,6 +606,26 @@ stop_onbox() {
 }
 
 SERVE_PID=""
+GPU_SAMPLER_PID=""
+stop_gpu_sampler() {
+  if [ -n "\$GPU_SAMPLER_PID" ]; then
+    kill "\$GPU_SAMPLER_PID" 2>/dev/null || true
+    wait "\$GPU_SAMPLER_PID" 2>/dev/null || true
+    GPU_SAMPLER_PID=""
+  fi
+}
+
+# Diagnostic only (never a headline): 1 s GPU utilisation during measurement.
+start_gpu_sampler() {
+  {
+    echo "timestamp,index,utilization.gpu,utilization.memory,memory.used,power.draw"
+    nvidia-smi --query-gpu=timestamp,index,utilization.gpu,utilization.memory,memory.used,power.draw \
+      --format=csv,noheader -l 1
+  } >>"\$EVIDENCE/gpu-util.csv" 2>&1 &
+  GPU_SAMPLER_PID=\$!
+  echo "GPU-UTIL: sampling pid=\$GPU_SAMPLER_PID interval=1s file=\$EVIDENCE/gpu-util.csv"
+}
+
 stop_serving() {
   if [ -n "\$SERVE_PID" ]; then
     kill "\$SERVE_PID" 2>/dev/null || true
@@ -598,14 +653,32 @@ collect() {
   trap - EXIT TERM INT
   set +e
   stop_serving
+  stop_gpu_sampler
   mkdir -p "\$EVIDENCE"
   cp /data/run.log "\$EVIDENCE/run.log" 2>/dev/null
   nvidia-smi >"\$EVIDENCE/nvidia-smi.txt" 2>/dev/null
   cp "\$REPO/superinfer/pins.yaml" "\$EVIDENCE/" 2>/dev/null
   printf '%s\n' "\$GIT_SHA" >"\$EVIDENCE/git-sha.txt"
-  for d in suite sweep agentic-replay; do
+  for d in suite sweep; do
     [ -d "\$OUTROOT/\$d" ] && cp -r "\$OUTROOT/\$d" "\$EVIDENCE/" 2>/dev/null
   done
+  for d in "\$OUTROOT"/agentic-replay*; do
+    [ -d "\$d" ] && cp -r "\$d" "\$EVIDENCE/" 2>/dev/null
+  done
+  META_PY=\${VENV_PY:-}
+  { [ -n "\$META_PY" ] && [ -x "\$META_PY" ]; } ||
+    META_PY=\$(command -v python3 2>/dev/null || true)
+  META_PLAN="\$OUTROOT/sweep-plan.json"
+  [ -f "\$META_PLAN" ] || META_PLAN="\$REPO/tools/sweep/plan.json"
+  if [ -n "\$META_PY" ] && [ -f /data/run_metadata.py ]; then
+    "\$META_PY" /data/run_metadata.py "\$RUN_ID" "\$GIT_SHA" "\$MODEL_ID" \\
+      "\$MODEL_REV" "\${AA_RENTED_DPH:-}" "\$REPO" \\
+      "\$META_PLAN" "\$EVIDENCE/run-metadata.json" "\$rc" \\
+      "\$REPLAY_CONCURRENCIES" "\$REMOTE_STARTED_S" "\${PLAN_HASH:-}" ||
+      echo "RUN-METADATA: FAIL"
+  else
+    echo "RUN-METADATA: SKIP reason=no-python-or-script"
+  fi
   (
     cd "\$EVIDENCE" || exit 1
     sha256sum ./* >sha256.txt 2>/dev/null
@@ -623,8 +696,131 @@ collect() {
 trap 'exit 143' TERM INT
 trap collect EXIT
 
+REMOTE_STARTED_S=\$(date +%s)
 echo "REMOTE: run=\$RUN_ID git=\$GIT_SHA model=\$MODEL_ID@\$MODEL_REV start \$(date -u +%FT%TZ)"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+
+cat >/data/run_metadata.py <<'PYMETA'
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+(
+    run_id,
+    git_sha,
+    model_id,
+    model_rev,
+    dph,
+    repo,
+    plan_path,
+    out_path,
+    rc,
+    replay_cs,
+    started_s,
+    plan_hash,
+) = sys.argv[1:13]
+plan_bytes = Path(plan_path).read_bytes()
+plan = json.loads(plan_bytes)
+serving = {"serve": plan.get("serve"), "serving": plan.get("serving")}
+repo_path = Path(repo)
+suite_profile = {}
+suite_hash = None
+suite_path = repo_path / "tools/benchsuite/suite.json"
+if suite_path.is_file():
+    suite_bytes = suite_path.read_bytes()
+    suite_hash = hashlib.sha256(suite_bytes).hexdigest()
+    suite = json.loads(suite_bytes)
+    suite_profile = dict((suite.get("profiles") or {}).get("aa") or {})
+    suite_profile["name"] = "aa"
+reference_path = (
+    repo_path / "tools/benchsuite/data/aa-reference/deepseek-v4.1-flash-1017.json"
+)
+reference_profile = None
+reference_index = None
+if reference_path.is_file():
+    reference_bytes = reference_path.read_bytes()
+    reference = json.loads(reference_bytes)
+    reference_index = reference.get("index_version")
+    reference_profile = (
+        f"{reference_index}:"
+        f"{hashlib.sha256(reference_bytes).hexdigest()[:12]}"
+    )
+cells = []
+aa = plan.get("aa") or {}
+for workload in aa.get("workloads") or []:
+    if workload.get("not_aa"):
+        continue
+    for concurrency in aa.get("concurrency") or []:
+        cells.append(
+            {
+                "workload": workload.get("id"),
+                "concurrency": concurrency,
+                "input_len": workload.get("input_len"),
+                "output_len": workload.get("output_len"),
+                "num_prompts": workload.get("num_prompts"),
+            }
+        )
+dph_value = float(dph) if dph else None
+sampling_profile = {
+    "sweep": plan.get("sampling"),
+    "suite": suite_profile,
+    "replay": {
+        "temperature": 0,
+        "top_p": 1,
+        "ignore_eos": True,
+        "max_tokens": "replay_max_tokens",
+    },
+}
+meta = {
+    "schema": "aa-session-run-metadata-v1",
+    "run_id": run_id,
+    "git_sha": git_sha,
+    "model": model_id,
+    "model_revision": model_rev,
+    "node_usd_per_hour": dph_value,
+    "rented_usd_per_hour": dph_value,
+    "node_usd_per_s": dph_value / 3600 if dph_value else None,
+    "task_rows": "suite/tasks.jsonl",
+    "gpu_util": "gpu-util.csv",
+    "reference_profile": reference_profile,
+    "reference_index_version": reference_index,
+    "suite_hash": suite_hash,
+    "sampling_profile": sampling_profile,
+    "plan": {
+        "path": "tools/sweep/plan.json",
+        "sha256": hashlib.sha256(plan_bytes).hexdigest(),
+    },
+    "plan_hash": plan_hash or None,
+    "serving": {
+        "mode": (plan.get("serving") or {}).get("mode"),
+        "name": (plan.get("serving") or {}).get("name"),
+        "sha256": hashlib.sha256(
+            json.dumps(serving, sort_keys=True).encode()
+        ).hexdigest(),
+    },
+    "sampling": plan.get("sampling"),
+    "suite_profile": suite_profile,
+    "sweep_cells": cells,
+    "replay_concurrencies": [
+        int(part) for part in replay_cs.split(",") if part.strip()
+    ],
+    "started_at_s": int(started_s) if started_s else None,
+    "finished_at_s": int(time.time()),
+    "status_rc": int(rc),
+    "labels": {
+        "gpu_util": "diagnostic, never a headline",
+        "window": "one run, not AA's 5-day mean of six-hourly runs",
+    },
+}
+Path(out_path).write_text(json.dumps(meta, indent=2) + "\n")
+print(
+    f"RUN-METADATA: PASS dph={meta['node_usd_per_hour']} "
+    f"plan_sha256={meta['plan']['sha256'][:12]} "
+    f"serving_sha256={meta['serving']['sha256'][:12]} cells={len(cells)}"
+)
+PYMETA
 
 cat >/data/freeze_check.py <<'PYFREEZE'
 import sys
@@ -925,6 +1121,7 @@ measure_step() {
   return 0
 }
 
+start_gpu_sampler
 start_or_die serve start_serving
 run_step serve_flags check_serve_flags ||
   { echo "STEP: serve_flags FAIL reason=flag-probe"; exit 1; }
@@ -936,25 +1133,66 @@ grep -q '^FLAG-PROBE: PASS' "\$EVIDENCE/serve_flags.log" ||
 # no VAST_INSTANCE_ID filtering is needed. The sweep starts and stops its own
 # servers on port 8000, so ours must be down first.
 stop_serving
-"\$VENV_PY" - "\$REPO/tools/sweep/plan.json" "\$OUTROOT/sweep-plan.json" <<'PY'
+# The headline sweep cells (c=1,10) are protected: they run before the replay
+# and suite. The c=4/8/16 cells are diagnostics and run only if the remaining
+# budget covers them after reserving the replay, the suite's minimum and
+# teardown. Dropping them is printed, never silent.
+"\$VENV_PY" - "\$REPO/tools/sweep/plan.json" "\$OUTROOT/sweep-plan.json" \\
+  "\$DEADLINE_EPOCH" "\${AA_REPLAY_RESERVE_MIN:-35}" "\${AA_SUITE_MIN_MIN:-120}" \\
+  "\${AA_TEARDOWN_MIN:-10}" "\${AA_HEADLINE_SWEEP_MIN:-20}" \\
+  "\${AA_DIAGNOSTIC_SWEEP_MIN:-27}" <<'PY'
 import json
 import sys
+import time
 
-with open(sys.argv[1]) as handle:
+plan_path, out_path = sys.argv[1], sys.argv[2]
+deadline, replay_reserve, suite_min, teardown, headline_est, diag_est = map(
+    float, sys.argv[3:9]
+)
+with open(plan_path) as handle:
     plan = json.load(handle)
 plan["self_destruct"] = False
 plan["max_error_rate"] = 0.01
 extras = plan.get("extra") or []
 plan["extra"] = []
-with open(sys.argv[2], "w") as handle:
+aa = plan.get("aa") or {}
+headline = set(
+    aa.get("headline_concurrency")
+    or [aa.get("single_concurrency", 1), aa.get("parallel_concurrency", 10)]
+)
+concurrencies = list(aa.get("concurrency") or [])
+diagnostic = [c for c in concurrencies if c not in headline]
+if deadline:
+    room = (deadline - time.time()) / 60.0 - (
+        replay_reserve + suite_min + teardown
+    )
+    if diagnostic and room < headline_est + diag_est:
+        aa["concurrency"] = [c for c in concurrencies if c in headline]
+        print(
+            f"SWEEP-PLAN: diagnostic_cells=dropped concurrencies={diagnostic} "
+            f"room_min={room:.1f} need_min={headline_est + diag_est:.1f} "
+            f"reason=reserving replay={replay_reserve:.0f} "
+            f"suite_min={suite_min:.0f} teardown={teardown:.0f}"
+        )
+    else:
+        print(
+            f"SWEEP-PLAN: diagnostic_cells=kept room_min={room:.1f} "
+            f"headline_min={headline_est:.0f} diagnostic_min={diag_est:.0f}"
+        )
+else:
+    print("SWEEP-PLAN: diagnostic_cells=kept reason=no-deadline")
+with open(out_path, "w") as handle:
     json.dump(plan, handle, indent=2)
 print(
     "SWEEP-PLAN: self_destruct=false (launcher owns teardown) "
     f"extras=0 (dropped {len(extras)} optional: real160-p95/gsm8k-c1; AA-only) "
-    "max_error_rate=0.01"
+    f"max_error_rate=0.01 headline={sorted(headline)}"
 )
 PY
-measure_step sweep "\$VENV_PY" tools/sweep/run_plan.py \\
+# The sweep prices its manifest from this env; the scorecard needs the same
+# actual rented rate.
+measure_step sweep env SUPERINFER_PRICE_PER_HOUR="\$RENTED_DPH" \\
+  "\$VENV_PY" tools/sweep/run_plan.py \\
   --plan "\$OUTROOT/sweep-plan.json" --out "\$OUTROOT/sweep"
 # The exit code above is the primary gate: the driver exits nonzero on a sweep
 # failure, a FAIL/NOT-AA cell, an extra failure, a budget stop, a stale result
@@ -975,15 +1213,20 @@ else
   echo "STEP: replay FAIL reason=no-tokenizer-file"
   exit 1
 fi
-measure_step replay "\$VENV_PY" tools/benchsuite/replay_traces.py \\
-  --mode closed-loop --deadline-min "\$REPLAY_DEADLINE_MIN" \\
-  --max-error-rate 0.01 --price-profile deepseek-v4.1-flash-1017 \\
-  --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
-  --out "\$OUTROOT/agentic-replay" --concurrency "\$REPLAY_CONCURRENCY" \\
-  \$REPLAY_VERIFY_ARGS
-grep -Eq '^(AA-SHAPED|AA-V3): ' "\$EVIDENCE/replay.log" ||
-  gate_fail replay no-AA-SHAPED-line
-if ! "\$VENV_PY" - "\$OUTROOT/agentic-replay/summary.json" <<'PY'
+# The scorecard's agentic speed input is the closed-loop replay at c=1 and
+# c=10; both arms run against this server with the same gates.
+for REPLAY_C in \$(printf '%s' "\$REPLAY_CONCURRENCIES" | tr ',' ' '); do
+  REPLAY_NAME="replay_c\$REPLAY_C"
+  REPLAY_OUT="\$OUTROOT/agentic-replay-c\$REPLAY_C"
+  measure_step "\$REPLAY_NAME" "\$VENV_PY" tools/benchsuite/replay_traces.py \\
+    --mode closed-loop --deadline-min "\$REPLAY_DEADLINE_MIN" \\
+    --max-error-rate 0.01 --price-profile deepseek-v4.1-flash-1017 \\
+    --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
+    --out "\$REPLAY_OUT" --concurrency "\$REPLAY_C" \\
+    \$REPLAY_VERIFY_ARGS
+  grep -Eq '^(AA-SHAPED|AA-V3): ' "\$EVIDENCE/\$REPLAY_NAME.log" ||
+    gate_fail "\$REPLAY_NAME" no-AA-SHAPED-line
+  if ! "\$VENV_PY" - "\$REPLAY_OUT/summary.json" <<'PY'
 import json
 import sys
 
@@ -997,9 +1240,10 @@ print(
 )
 sys.exit(0 if rate is not None and rate <= 0.01 and client == 0 else 1)
 PY
-then
-  gate_fail replay endpoint_error_rate_or_client_invalid
-fi
+  then
+    gate_fail "\$REPLAY_NAME" endpoint_error_rate_or_client_invalid
+  fi
+done
 
 # The suite is last: it is the longest step and gets whatever budget is left on
 # this node minus the teardown/evidence margin. If that is not a useful window,
@@ -1019,21 +1263,50 @@ if [ -n "\$DEADLINE_EPOCH" ]; then
     SUITE_DEADLINE_ARGS="--deadline-min \$SUITE_WINDOW"
   fi
 fi
+# run_suite --plan-hash: the executed plan copy's sha256, the same value the
+# sweep manifest and the run metadata record as the plan hash.
+PLAN_HASH=\$("\$VENV_PY" - "\$OUTROOT/sweep-plan.json" "\$REPO/tools/sweep/plan.json" <<'PYHASH'
+import hashlib
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if not path.is_file():
+    path = Path(sys.argv[2])
+print(hashlib.sha256(path.read_bytes()).hexdigest())
+PYHASH
+)
+echo "SUITE-PLAN-HASH: plan_hash=\$PLAN_HASH"
+SUITE_SUBSET_ARGS=""
+if [ -n "\$TASK_SUBSET" ]; then
+  if [ -f "\$TASK_SUBSET" ]; then
+    SUITE_SUBSET_ARGS="--task-subset \$TASK_SUBSET"
+  else
+    gate_fail suite missing-task-subset
+    RUN_SUITE=0
+  fi
+fi
 if [ "\$RUN_SUITE" = 1 ]; then
   # suite.json dataset paths are repo-relative, so --root is the repo root (not
   # tools/benchsuite). The aa profile needs aa/metrics; if this branch lacks it
   # the step exits nonzero on the unknown flag and the session fails closed.
+  # One pass at c=10: the suite is an accuracy guard and token-ratio check, and
+  # its wall time is diagnostic only. A second pass would buy no primary metric.
+  # --model-revision/--plan-hash tie the rows to the pinned weights and the
+  # served recipe; --task-subset is the committed seeded subset when the budget
+  # cannot hold the full pass.
   measure_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
     --suite tools/benchsuite/suite.json --root "\$REPO" \\
     --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" --out "\$OUTROOT/suite" \\
-    --profile aa --concurrency 1,10 --max-error-rate 0.01 \\
+    --profile aa --concurrency 10 --max-error-rate 0.01 \\
     --price-profile deepseek-v4.1-flash-1017 \\
     --grader-python "\$GRADER_PY" \\
-    \$SUITE_DEADLINE_ARGS \$AA_SUITE_SPEED_ARGS
+    --model-revision "\$MODEL_REV" --plan-hash "\$PLAN_HASH" \\
+    \$SUITE_SUBSET_ARGS \$SUITE_DEADLINE_ARGS \$AA_SUITE_SPEED_ARGS
 fi
 # The exit code is the gate. Secondary: no NOT-RUN or INVALID row, and one SUITE
-# line for every suite workload at every requested concurrency. Real SUITE lines
-# put concurrency last, after the long metric list.
+# line for every suite workload at c=10 (the only concurrency run). Real SUITE
+# lines put concurrency last, after the long metric list.
 if [ -f "\$EVIDENCE/suite.log" ]; then
   if grep -q 'NOT-RUN' "\$EVIDENCE/suite.log"; then
     gate_fail suite NOT-RUN
@@ -1061,11 +1334,11 @@ with open(sys.argv[2]) as handle:
 missing = [
     (name, concurrency)
     for name in names
-    for concurrency in ("1", "10")
+    for concurrency in ("10",)
     if (name, concurrency) not in found
 ]
 print(
-    f"SUITE-GATE: workloads={len(names)} concurrencies=2 "
+    f"SUITE-GATE: workloads={len(names)} concurrencies=1 "
     f"lines={len(found)} missing={len(missing)} invalid={len(invalid)}"
 )
 if invalid:
@@ -1119,8 +1392,9 @@ print_plan() {
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
 + (on box) VAST_API_KEY=\$CONTAINER_API_KEY uv tool run vastai stop instance \$CONTAINER_ID   # after PULLED or a 5m grace; the launcher owns destroy and disables the sweep self_destruct
-+ vastai destroy instance "\$INSTANCE_ID" -y   # once; cleanup looks the run label up first and is re-entrant
++ vastai destroy instance "\$INSTANCE_ID" -y   # once, before the local scorecard; cleanup only verifies and is re-entrant
 + vastai show instances --raw   # -> CLEANUP: DESTROYED | LEAKED; LEAKED exits 5
++ python3 $ROOT/tools/benchsuite/aa_scorecard.py --evidence $OUT/evidence --out $OUT/scorecard   # local, after destroy; primary time/cost per Index task
 EOF
   printf 'FILTER-SCRIPT-BEGIN\n'
   cat "$FILTER_PY"
@@ -1207,7 +1481,12 @@ PREFLIGHT="$TMP/preflight"
 mkdir -p "$PREFLIGHT"
 tar -xzf "$TMP/pack.tgz" -C "$PREFLIGHT"
 tar -xzf "$TMP/tools.tgz" -C "$PREFLIGHT"
-if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" <<'PY'
+SUBSET_PREFLIGHT=""
+if [ "$FULL_SUITE" = 0 ] && [ -z "$TASK_SUBSET" ]; then
+  SUBSET_PREFLIGHT=$DEFAULT_TASK_SUBSET
+fi
+if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" \
+  "$SUBSET_PREFLIGHT" <<'PY'
 import hashlib
 import importlib.util
 import json
@@ -1217,6 +1496,7 @@ from pathlib import Path
 root = Path(sys.argv[1])
 tokenizer = Path(sys.argv[2])
 skip_tokenizer = sys.argv[3] == "1"
+default_subset = sys.argv[4]
 required = [
     "superinfer/align/overlay.list",
     "superinfer/align/node_check.sh",
@@ -1288,9 +1568,26 @@ spec.loader.exec_module(module)
 if not hasattr(module, "encode_messages"):
     print("PACK-PREFLIGHT: FAIL encoder has no encode_messages")
     sys.exit(1)
+subset_state = "none"
+if default_subset:
+    subset_path = root / default_subset
+    if not subset_path.is_file():
+        print(
+            f"PACK-PREFLIGHT: FAIL default task subset {default_subset} is not "
+            "in the pack; commit it, pass --task-subset, or pass --full-suite"
+        )
+        sys.exit(1)
+    subset = json.loads(subset_path.read_text())
+    if subset.get("schema_version") != 1 or not isinstance(
+        subset.get("workloads"), dict
+    ):
+        print(f"PACK-PREFLIGHT: FAIL {default_subset} is not a task-subset file")
+        sys.exit(1)
+    subset_state = "verified"
 print(
     f"PACK-PREFLIGHT: PASS files={len(required)} sha256={len(checks)}/"
-    f"{len(checks)} encoder=importable tokenizer={tokenizer_state}"
+    f"{len(checks)} encoder=importable tokenizer={tokenizer_state} "
+    f"subset={subset_state}"
 )
 PY
 then
@@ -1508,6 +1805,16 @@ scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" "$TMP/tools.tgz" \
 if [ -f "$TOKENIZER" ]; then
   scp "${SCP_OPTS[@]}" -P "$PORT" "$TOKENIZER" root@"$HOST":/data/tokenizer.json
 fi
+REMOTE_TASK_SUBSET=""
+if [ "$FULL_SUITE" = 1 ]; then
+  :
+elif [ -n "$TASK_SUBSET" ]; then
+  scp "${SCP_OPTS[@]}" -P "$PORT" "$TASK_SUBSET" root@"$HOST":/data/task-subset.json
+  REMOTE_TASK_SUBSET=/data/task-subset.json
+else
+  # The committed default ships inside tools.tgz; resolve it under $REPO.
+  REMOTE_TASK_SUBSET=$DEFAULT_TASK_SUBSET
+fi
 scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
   "$ROOT/scripts/serve_config.py" root@"$HOST":/data/
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
@@ -1515,7 +1822,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
@@ -1596,8 +1903,48 @@ if [ -f "$OUT/evidence/run.log" ]; then
   cp "$OUT/evidence/run.log" "$OUT/remote.log"
 fi
 note "remote status=${STATUS:-timeout}"
+
+# Destroy before the scorecard: everything from here is local, and a scorecard
+# failure must not leave a billed instance running.
+LEAKED=0
+if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ]; then
+  DESTROY_ISSUED=1
+  printf '+ vastai destroy instance %s -y (before the local scorecard)\n' "$INSTANCE_ID"
+  vastai destroy instance "$INSTANCE_ID" -y ||
+    echo "DESTROY: command failed; checking the listing" >&2
+  check_gone || LEAKED=1
+fi
+
+# The primary scorecard (time and cost per Index task) is computed on the
+# pulled evidence, on this machine. It reads the machine-readable JSON: the
+# sweep cells, both replay arms' sessions, the suite's task rows and the run
+# metadata. scorecard.md/json stay in evidence.
+SCORECARD_PY=${AA_SCORECARD_PY:-$ROOT/tools/benchsuite/aa_scorecard.py}
+SCORECARD_OK=1
+if [ -f "$SCORECARD_PY" ]; then
+  mkdir -p "$OUT/evidence/scorecard"
+  if python3 "$SCORECARD_PY" score \
+      --run-dir "$OUT/evidence" \
+      --sweep-dir "$OUT/evidence/sweep" \
+      --replay-dir "$OUT/evidence" \
+      --suite "$OUT/evidence/suite/tasks.jsonl" \
+      --manifest "$OUT/evidence/run-metadata.json" \
+      --node-usd-per-hour "$OFFER_DPH" \
+      --out "$OUT/evidence/scorecard" 2>&1 | tee "$OUT/scorecard.log"; then
+    echo "SCORECARD: PASS out=$OUT/evidence/scorecard"
+  else
+    SCORECARD_OK=0
+  fi
+else
+  SCORECARD_OK=0
+  echo "SCORECARD: NOT-RUN reason=missing $SCORECARD_PY"
+fi
+
+[ "$LEAKED" = 0 ] || die "instance still listed after destroy; check it by hand"
 [ "$EVIDENCE_PRESENT" = 1 ] ||
   die "evidence missing even though remote status=${STATUS:-timeout}; nothing was pulled to $OUT"
 [ "$EVIDENCE_OK" = 1 ] || die "evidence sha256 mismatch; evidence in $OUT"
 [ "$STATUS" = "0" ] || die "remote rc=${STATUS:-timeout}; evidence in $OUT"
+[ "$SCORECARD_OK" = 1 ] ||
+  die "the primary scorecard failed or its tool is missing; evidence in $OUT"
 echo "AA-SESSION-DONE: out=$OUT"
