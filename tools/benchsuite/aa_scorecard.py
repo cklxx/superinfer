@@ -354,6 +354,7 @@ def compute_sweep_cell(cell: dict) -> dict:
         "request_ids": request_ids,
         "median_speed_tok_s": statistics.median(speeds),
         "aggregate_speed_tok_s": (total_output / wall_value if wall_value else None),
+        "speed_status": ("INVALID(client-failures)" if client_invalid else "MEASURED"),
         "endpoint_failures": endpoint_failures,
         "client_invalid": client_invalid,
         "missing_failure_durations": missing_failure_durations,
@@ -547,6 +548,7 @@ def compute_replay_stats(
         "answering_time_s": total_time,
         "speeds": speeds,
         "median_speed_tok_s": statistics.median(speeds) if speeds else None,
+        "speed_status": ("INVALID(client-failures)" if client_invalid else "MEASURED"),
         "aggregate_speed_tok_s": (
             total_output / wall_clock_s if wall_clock_s else None
         ),
@@ -1243,13 +1245,30 @@ def score_run(
             except MissingInput as exc:
                 suite_error = str(exc)
         workload_speeds: dict[str, float] = {}
+        speed_statuses: dict[str, str] = {}
+        invalid_speeds: list[str] = []
         if cells is not None:
             for workload in SWEEP_WORKLOADS:
-                if workload in cells:
-                    workload_speeds[workload] = cells[workload]["median_speed_tok_s"]
+                cell = cells.get(workload)
+                if cell is None:
+                    continue
+                speed_status = cell.get("speed_status", "MEASURED")
+                speed_statuses[workload] = speed_status
+                if speed_status != "MEASURED":
+                    invalid_speeds.append(f"{workload}@{concurrency}: {speed_status}")
+                else:
+                    workload_speeds[workload] = cell["median_speed_tok_s"]
         if session_stats is not None:
-            workload_speeds["agentic"] = session_stats["median_speed_tok_s"]
-        if r_value is None:
+            speed_status = session_stats.get("speed_status", "MEASURED")
+            speed_statuses["agentic"] = speed_status
+            if speed_status != "MEASURED":
+                invalid_speeds.append(f"agentic@{concurrency}: {speed_status}")
+            else:
+                workload_speeds["agentic"] = session_stats["median_speed_tok_s"]
+        if invalid_speeds:
+            time_metric = no_data("; ".join(invalid_speeds), LABEL_TIME)
+            s_ours = None
+        elif r_value is None:
             time_metric = no_data("r is unavailable", LABEL_TIME)
             s_ours = None
         elif set(workload_speeds) == set(WORKLOADS):
@@ -1309,7 +1328,9 @@ def score_run(
                     aggregates[workload] = cells[workload]["aggregate_speed_tok_s"]
         if session_stats is not None:
             aggregates["agentic"] = session_stats["aggregate_speed_tok_s"]
-        if (
+        if invalid_speeds:
+            self_metric = no_data("; ".join(invalid_speeds), LABEL_SELF_HOSTED)
+        elif (
             set(aggregates) == set(WORKLOADS)
             and all(value and value > 0 for value in aggregates.values())
             and node_value is not None
@@ -1382,6 +1403,7 @@ def score_run(
                 workload: {
                     "median_speed_tok_s": workload_speeds.get(workload),
                     "aggregate_speed_tok_s": aggregates.get(workload),
+                    "speed_status": speed_statuses.get(workload, "NO-DATA"),
                     "source": (
                         "sweep" if workload in SWEEP_WORKLOADS else "closed-loop replay"
                     ),
@@ -2072,15 +2094,19 @@ def compare_runs(
         requests = 0
         cand_endpoint = 0
         base_endpoint = 0
+        cand_client = 0
+        base_client = 0
         if cand_cells is not None:
             for workload in SWEEP_WORKLOADS:
                 cell = cand_cells.get(workload)
                 if cell is not None:
                     requests += cell["requests"]
                     cand_endpoint += cell["endpoint_failures"]
+                    cand_client += cell["client_invalid"]
         if cand_replay_stats is not None:
             requests += cand_replay_stats["sessions"]
             cand_endpoint += cand_replay_stats["endpoint_failures"]
+            cand_client += cand_replay_stats["client_invalid"]
         base_requests = 0
         if base_cells is not None:
             for workload in SWEEP_WORKLOADS:
@@ -2088,9 +2114,11 @@ def compare_runs(
                 if cell is not None:
                     base_requests += cell["requests"]
                     base_endpoint += cell["endpoint_failures"]
+                    base_client += cell["client_invalid"]
         if base_replay_stats is not None:
             base_requests += base_replay_stats["sessions"]
             base_endpoint += base_replay_stats["endpoint_failures"]
+            base_client += base_replay_stats["client_invalid"]
         if requests and base_requests:
             cand_error = cand_endpoint / requests
             base_error = base_endpoint / base_requests
@@ -2105,6 +2133,27 @@ def compare_runs(
             cand_error = base_error = None
             gate_results["error_rate"] = _gate(
                 "NOT-COMPARABLE", "missing sweep or replay error data"
+            )
+        if (
+            cand_cells is not None
+            and base_cells is not None
+            and cand_replay_stats is not None
+            and base_replay_stats is not None
+        ):
+            client_ok = cand_client <= base_client
+            gate_results["client-failures"] = _gate(
+                "PASS" if client_ok else "FAIL",
+                (None if client_ok else "candidate client failures exceed baseline"),
+                candidate=cand_client,
+                baseline=base_client,
+                note=(
+                    "client-side failures invalidate our speed; AA excludes "
+                    "them from its speed denominator"
+                ),
+            )
+        else:
+            gate_results["client-failures"] = _gate(
+                "NOT-COMPARABLE", "missing sweep or replay client data"
             )
         try:
             primary = bootstrap_primary(

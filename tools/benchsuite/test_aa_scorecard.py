@@ -877,6 +877,132 @@ def test_replay_aggregate_uses_the_run_wall_clock():
     assert missing["aggregate_speed_tok_s"] is None
 
 
+def _mark_client_failures(cell: dict, count: int) -> dict:
+    for request in cell["requests"][:count]:
+        request.update(
+            ok=False,
+            output_tokens=None,
+            error_kind="http_4xx",
+            endpoint_failure=False,
+        )
+    return cell
+
+
+def test_sweep_client_failure_invalidates_s_and_exits_3(tmp_path, reference):
+    run_dir = make_run(tmp_path, "client_sweep")
+    path = run_dir / "sweep" / "1k-c1.json"
+    cell = json.loads(path.read_text())
+    cell["requests"].append(
+        {
+            "request_id": "client",
+            "output_tokens": None,
+            "duration_s": 10.0,
+            "ok": False,
+            "error_kind": "http_4xx",
+            "endpoint_failure": False,
+        }
+    )
+    cell["wall_clock_s"] += 10.0
+    path.write_text(json.dumps(cell), encoding="utf-8")
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["primary"]["time_per_index_task_s"]["status"] == "NO-DATA"
+    assert (
+        "INVALID(client-failures)"
+        in block["primary"]["time_per_index_task_s"]["reason"]
+    )
+    assert (
+        block["primary"]["cost_per_index_task_usd"]["self_hosted"]["status"]
+        == "NO-DATA"
+    )
+    out = tmp_path / "client-sweep-out"
+    assert scorecard.main(["score", "--run-dir", str(run_dir), "--out", str(out)]) == 3
+
+
+def test_replay_client_failure_invalidates_s(tmp_path, reference):
+    run_dir = make_run(tmp_path, "client_replay")
+    path = run_dir / "replay" / "c1" / "sessions.jsonl"
+    sessions = [
+        json.loads(line) for line in path.read_text().splitlines() if line.strip()
+    ]
+    sessions[0].update(ok=False, client_invalid=True)
+    path.write_text(
+        "\n".join(json.dumps(session) for session in sessions) + "\n",
+        encoding="utf-8",
+    )
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    time_metric = result["per_concurrency"]["1"]["primary"]["time_per_index_task_s"]
+    assert time_metric["status"] == "NO-DATA"
+    assert "agentic@1" in time_metric["reason"]
+    assert "INVALID(client-failures)" in time_metric["reason"]
+
+
+def test_slower_candidate_with_4xx_is_not_better(tmp_path, reference):
+    baseline = make_run(tmp_path, "client_base")
+    candidate = make_run(tmp_path, "client_cand", speed_scale=1.03, vary=True)
+    for concurrency in (1, 10):
+        for workload in ("1k", "10k", "100k"):
+            path = candidate / "sweep" / f"{workload}-c{concurrency}.json"
+            cell = json.loads(path.read_text())
+            order = sorted(
+                range(len(cell["requests"])),
+                key=lambda index: cell["requests"][index]["duration_s"],
+                reverse=True,
+            )
+            for index in order[: len(order) // 2]:
+                cell["requests"][index].update(
+                    ok=False,
+                    output_tokens=None,
+                    error_kind="http_4xx",
+                    endpoint_failure=False,
+                )
+            path.write_text(json.dumps(cell), encoding="utf-8")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["gates"]["client-failures"]["status"] == "FAIL"
+    assert block["verdict"].startswith("WORSE(")
+    assert "client-failures" in block["verdict"]
+
+
+def test_six_4xx_in_one_cell_fail_the_client_gate(tmp_path, reference):
+    baseline = make_run(tmp_path, "client_cell_base")
+    candidate = make_run(tmp_path, "client_cell_cand", speed_scale=1.03)
+    requests = []
+    for index in range(16):
+        ok = index >= 6
+        requests.append(
+            {
+                "request_id": f"run0-p{index}",
+                "output_tokens": 1000 if ok else None,
+                "duration_s": 10.0,
+                "ok": ok,
+                "error_kind": None if ok else "http_4xx",
+                "endpoint_failure": False,
+            }
+        )
+    cell = {
+        "workload": "100k",
+        "concurrency": 1,
+        "wall_clock_s": 160.0,
+        "requests": requests,
+    }
+    (candidate / "sweep" / "100k-c1.json").write_text(
+        json.dumps(cell), encoding="utf-8"
+    )
+    scored = scorecard.score_run(candidate, reference, samples=20, seed=0)
+    assert (
+        scored["per_concurrency"]["1"]["primary"]["time_per_index_task_s"]["status"]
+        == "NO-DATA"
+    )
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    assert block["gates"]["client-failures"]["candidate"] == 6
+    assert block["gates"]["client-failures"]["baseline"] == 0
+    assert block["gates"]["client-failures"]["status"] == "FAIL"
+    assert "client-failures" in block["verdict"]
+    assert block["verdict"] != "BETTER"
+
+
 def test_client_side_sweep_failures_are_excluded_from_s():
     cell = {
         "workload": "1k",
