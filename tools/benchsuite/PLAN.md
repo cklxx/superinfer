@@ -63,22 +63,25 @@ context covers the agentic corpus's 157,115-token maximum turn.
 The public AA methodology was reviewed on 2026-11-09. The performance page is
 <https://artificialanalysis.ai/methodology/performance-benchmarking>; the hardware
 comparator is <https://artificialanalysis.ai/hardware-inference-stack/datacenter>
-(AA-AgentPerf). Where we deviate, the row is marked **NOT-AA**.
+(AA-AgentPerf). The verified definitions, our mapping, the deviations (including model
+identity) and the unknowns are in
+[aa_methodology.md](../../docs/benchmarking/aa_methodology.md). Where we deviate, the
+row is marked **NOT-AA**.
 
 | Metric | AA v3/v5 | Ours | Label |
 | --- | --- | --- | --- |
 | **Time per task** | Derived: tokens per task ÷ output speed. AA v3 covers 1K/10K/100K plus a multi-turn agentic session under sustained load, uses 5-day medians, and fails a session if any request fails | Measured: `time_per_task_s` from request send to final token (completion wall only), MEASURED(wall-clock), plus `derived_time_per_task_s` = median(tokens) ÷ median(tokens/wall), printed as DERIVED(AA-v3) only when `--aa-output-speed` is supplied; without it the derived time prints NOT-AA | **AA-shaped, not AA** — same metric and units; our tasks are one boot, not 5 days, and a failed request does not fail the cell (we report the error rate) |
 | **Cost per task** | Provider price × tokens | `cost_per_task = node_$/h × suite_elapsed / tasks` (implemented in the integrated runner from `price_node_per_hour`), where `suite_elapsed` includes the client-side checks; `GPU-h/task = time_per_task_s / 3600 × 4`. The `price_*_per_mtok` fields are the alternative $/token view and print `UNPRICED` when unset | **NOT-AA** — rented-node compute, not a provider price; c=1 unless the AA sweep supplies a c>1 point |
 | **Accuracy** | AA Intelligence Index: a multi-benchmark leaderboard score | Primary: token-level numerics guard (greedy output identity + teacher-forced logprobs), §3a. Secondary: task accuracy from `accuracy_all` (endpoint failures in the denominator, AA-shaped) and `accuracy_valid` (excludes them), pooled with Cochran–Mantel–Haenszel stratified by category and interpreted against an A/A churn floor | **NOT-AA** — different purpose and scale; task accuracy is deliberately not the decision |
-| **Endpoint error rate** | AA publishes an Endpoint Error Rate | `endpoint_error_rate = endpoint-invalid attempts / attempts`, plus `usage_missing` and `truncated`, per workload | **AA-shaped** — same definition over one boot; our window is not AA's 5 days |
+| **Endpoint error rate** | AA publishes an Endpoint Error Rate; a multi-turn session counts as one request and fails if any request fails; truncation, invalid requests and safety blocks are excluded | `endpoint_error_rate = endpoint-invalid attempts / attempts`, plus `usage_missing` and `truncated`, per workload; the replay counts a session as one unit, the suite counts requests | **AA-shaped** — same idea over one boot; our counting unit differs where stated, and our window is not AA's 5 days |
 
 Supporting AA metrics, for the sweep cells only:
 
 | Metric | Mapping | Label |
 | --- | --- | --- |
 | TTFT | request send → first output token; same definition and units as AA | AA-shaped (content and window differ) |
-| Output speed | `(tokens − first_chunk_tokens) / (last − first)`; AA's first-chunk assumption is one token | AA-shaped |
-| Total response time for 100 output tokens | `TTFT + 100 / output_speed` | AA-shaped |
+| Output speed | AA counts output tokens (including reasoning) over the request's **full duration, including TTFT**. Our `inclusive_speed_tok_s = completion_tokens / (last − send)` matches; `decode_tok_s = (tokens − first_chunk)/(last − first)` excludes TTFT | inclusive speed AA-shaped; decode speed **NOT-AA** (diagnostic only) |
+| Total response time for 100 output tokens | `TTFT + 100 / inclusive_speed_tok_s` | AA-shaped |
 | End-to-end response time | `TTFT + Σ ITL` | AA-shaped |
 | ITL | `median_itl_ms` | diagnostic, not an AA headline |
 | Time to first answer token | no reasoning/answer boundary in our client | **NOT-AA** |
@@ -394,45 +397,69 @@ boot back. The random-token prompts are a DSpark lower bound (§1).
 - **If credit is short:** c=1 cells only (~15 min MODEL), or reuse the 2026-11-08 sweep
   and label the window.
 
-## 4. SXM session schedule
+## 4. GPU execution plan: `scripts/aa-session-sxm.sh`
 
-Boot time is the least measured input. The 2026-11-08 sweep reached its first cell about
-35 min after the instance start; a slow-download run spent about 90 min on weights. The
-schedule uses **30 min per boot and 10 min per warm restart** (ASSUMPTION) and shows the
-sensitivity. The 1×H200 kernel re-time is done and separate; the 4×H200 Markov A/B (C)
-is removed because the serving chain is Blackwell-only (§3b).
+One command runs this plan's A + B on one 4×H200 SXM node. It is CPU-only until `--yes`;
+`--dry-run` prints every vastai command, the cost estimate, the offer filter and the
+generated remote script, and makes no vastai call. The offer must be **4× H200 SXM,
+SM90, driver ≥ 580, not CN, disk ≥ `--disk`** (default 700 GB; the weights are 475 GiB).
+The credit check is `credit ≥ dph × --max-min`.
 
-| Order | Session | Node | Boot/restarts | Work | Minutes | $ at 29.39 | $ at 17–21 | GPU-h | Basis |
-| ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| 0 | P | 1×H200 | done 2026-11-09 | `time_markov_shard.py --rows 1` fixed-kernel re-time | paid | ~4 | ~4 | 1.0 | MEASURED |
-| 1 | A | 4×H200 | 30 + 10 restart | full suite at 10k (140.9) + numerics 2×(8.2) + 50-task churn 2×(13.7) + agentic c1+c8 (27.0) | 251.8 | 123.3 | 71.3–88.1 | 16.8 | MODEL |
-| 2 | B | 4×H200 | none (A's server) | AA sweep, 15 cells × 3 runs | 40.1 | 19.6 | 11.4–14.0 | 2.7 | MEASURED |
-| | **SXM total** | | | | **291.9** | **143.0** | **82.7–102.2** | **19.5** | MODEL |
+| Step | What runs | Minutes | $ at 29.39/h | Basis | PASS | FAIL |
+| ---: | --- | ---: | ---: | --- | --- | --- |
+| 0 | Offer, credit check, create, ssh | ~3 | 1.5 | ASSUMPTION; billed only after create | 4× H200 SXM; driver ≥ 580; SM90; not CN; disk ≥ 700; credit covers the cap | stop before create |
+| 1 | Base packages, `runtime_venv.sh`, `node_check.sh --overlay`, pandas, weights download + sha256 check | 30 | 14.7 | MODEL (30-min boot ASSUMPTION; the 2026-11-08 sweep reached its first cell ~35 min after start) | `RUNTIME-VENV PASS`; `ALIGN-NODE PASS`; `WEIGHTS-HASH: PASS` with `bad=0` | non-zero step, no `ALIGN-NODE PASS`, or any hash mismatch |
+| 2 | Serve, production recipe (standard rejection) | 7.6 | 3.7 | MEASURED, run 43 launch → ready | `/health` returns 200 | the process exits or no health before the timeout |
+| 3 | Task suite, full, at the 10k planning row | 140.9 | 69.0 | MODEL (140.94; central 12.5; the 2k row would be 31.2) | a `SUITE:` line per workload; `accuracy_all` reported; endpoint error rate ≤ 1% (review gate); no `NOT-RUN` for landed workloads | non-zero step or no `SUITE:` line (the launcher fails); error rate > 1% or a missing workload (review gate) |
+| 4 | AA sweep, 15 cells × 3 runs | 40.1 | 19.6 | MEASURED cell window (2026-11-08); the driver's own stop is `budget_min=165` | `SWEEP-RUN: PASS`; at least one `AA-CELL`; every runnable cell has `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; every line labelled `MEASURED` or `NOT-AA` | any `SWEEP-RUN: FAIL` or no `AA-CELL` (the launcher fails); a cell whose requests differ from `num_prompts` (review gate) |
+| 5 | Restart serve + agentic replay at c=8 | 18.5 | 9.1 | MODEL (7.6 serve + 10.9 replay; both concurrencies are 27.0) | `AA-V3` verdict lines; 0 shape misses, 0 endpoint errors, 0 missing usage; prompt tokens match the pinned hashes; the cache fraction is reported or `NOT-AA` with a reason | any shape miss, missing usage, prompt mismatch or endpoint error (review gate); non-zero step or no `AA-V3:` line (the launcher fails) |
+| 6 | Stop, pull evidence, destroy | ~5 | 2.4 | ASSUMPTION | evidence sha256 OK; `CLEANUP: DESTROYED`; exit 0 | `CLEANUP: LEAKED` exits 5 |
+| | **Total** | **245.1** | **120.1** | MODEL | | |
 
-291.9 min = **4.87 node-hours**; at four GPUs that is **19.5 GPU-hours**. The dollar
-figure is node rent at $29.39/h, not GPU-hour rent; the $17–21 column is the
-if-available alternative. Session C is not scheduled; its recipe moves to §3b for an
-SM100 or Hopper-port rerun.
+245.1 min = 4.09 node-hours = **16.3 GPU-hours**. The default hard cap is
+`--max-min 360` ($176.3), which covers the planned session and the 355-min on-box
+timeout. The launcher measures suite + sweep + replay(c=8); it does not run the §3a
+numerics guard or the 50-task churn subset. Those stay in the **291.9-min A + B session
+budget** (§0) as separate tooling, so the launcher leaves ~46.8 min of that budget
+unspent.
 
-Variants:
+The suite's task counts are the `benchsuite/integration` @ `f0fbde59b` snapshot (499
+tasks). If superinfer-45 or superinfer-95 add or change workloads, their task counts and
+token totals are **TODO** until the integration branch publishes them; the minutes above
+are priced from the 499-task, 10k-output row.
 
-- **Full suite measures 2,000 output tokens/task instead of 10,000:** A drops by 109.7
-  min (140.9 → 31.2), SXM 182.1 min, $89.2 at $29.39/h. This is why session A's measured
-  output replaces the 10k planning row before B is bought.
-- Agentic c=8 only: −16.1 min.
-- Agentic no-reuse c=8: +35.5 min; both concurrencies no-reuse: +92.5 min.
-- **AA sweep on its own boot:** the default is A's server (above); if the node must be
-  torn down or the pin changes, add 28.5 min and $14.0 and return to the MEASURED
-  68.6-min end-to-end window.
-- **SM100 or Hopper port lands:** add the Markov A/B recipe from §3b (165.4 min base) to
-  the schedule; the current total does not include it.
-- Boot sensitivity: every extra 30 min of boot on A adds 30 min and $14.7 at $29.39/h;
-  if boot is 90 min, the SXM total is ~351.9 min, $172.4.
+Sensitivities (MODEL):
 
-**Skip order if credit is short:** (0) the full suite (keep the numerics guard + 50-task
-churn subset); (1) the agentic c=1 arm (keep c=8); (2) the AA c>1 cells (keep the c=1
-cells). The last things cut are the numerics guard, the 50-task churn subset, and the AA
-c=1 cells.
+- Suite measures 2,000 output tokens/task: 135.4 min, $66.3.
+- Boot is 90 min (slow weights): 305.1 min, $149.4; the same if the download is slow
+  inside the 30-min boot assumption.
+- The sweep runs to its 165-min driver budget: the box timeout (355 min) ends it first;
+  evidence is still pulled, and the session is at most ~355 min / $173.9.
+
+**Stop and cleanup rules.**
+
+- Steps run in order (setup → serve → suite → sweep → replay → teardown). A non-zero
+  step stops the session; later steps do not run; evidence is still tarred and pulled;
+  `/data/STATUS` carries the failing rc.
+- The sweep starts and stops its own servers on port 8000, so the launcher's server is
+  stopped before it and restarted for the replay. A port that does not free aborts the
+  next serve instead of measuring the wrong process.
+- Cleanup on success, failure, timeout or interruption: a local watchdog destroys the
+  instance at `--max-min`; `EXIT`/`INT`/`TERM` destroy it and then check
+  `vastai show instances`; the box bounds the run with `timeout --max-min − 5` and stops
+  itself with the **instance-scoped** `CONTAINER_API_KEY` after the pull or a 5-minute
+  grace. The final lines are `CLEANUP: DESTROYED` (exit 0) or `CLEANUP: LEAKED`
+  (exit 5).
+- Residual risk: if the local host dies mid-run, the box self-stops after the evidence
+  grace (GPU billing stops; storage keeps billing until someone destroys the instance).
+  If `CONTAINER_API_KEY`/`CONTAINER_ID` are unavailable on the box, destroy it by hand.
+
+The rehearsal is mandatory and runs on CPU: `scripts/test_aa_session.py` drives the local
+side with fake `vastai`/`ssh`/`scp` (create → success → destroy; step failure → destroy;
+SIGINT → destroy; watchdog expiry → destroy; failed destroy → `LEAKED`, exit 5), and
+`scripts/test_aa_session_rehearsal.py` runs the generated remote script in a GPU-less
+`ubuntu:24.04` container with fake `vllm` and `nvidia-smi` shims (ordering, failure
+propagation, `STATUS` codes 0/1/143/127, and evidence collection).
 
 ## 5. Pre-registered analysis and credibility
 
