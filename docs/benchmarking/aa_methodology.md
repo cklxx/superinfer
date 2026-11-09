@@ -86,12 +86,17 @@ reason. There is no answer-minimum gate.
 | Network and location | One rented 4×H200 SXM node; client on the same host (loopback) | Provider endpoints over the network; location and network path are part of the measurement |
 | Prompts | The integration task suite's real prompts, the real-text `aa-prompts-*` sweep sets, and the SWE-smith agentic traces | Published workload shapes (1K/10K/100K + multi-turn agentic); prompt content is not published |
 | Window | One boot per session; one median per run | 5-day median of 6-hourly runs |
-| Concurrency | Sweep cells at c=1, 4, 8, 10, 16 (one run each); replay sessions at c=1 or c=8; suite at c=1 and c=10 | Concurrent sustained load at an unpublished level |
+| Concurrency | Sweep cells at c=1, 4, 8, 10, 16 (one run each); replay sessions at c=8 (one arm; the c=1 comparison is not run); suite at c=1 and c=10 | Concurrent sustained load at an unpublished level |
 | Cache hit rate | We report the server's cached prompt tokens when available; the replay runs closed-loop by default so later turns reuse the prefixes the server actually saw (the open-loop mode is the lower bound) | AA prices a 7:2:1 cache-hit blend and does not publish a run's cache hit rate |
 | Token caps | Suite `aa` profile caps at 65,536 (default profile 32,768); replay uses the recorded output length; sweep cells use fixed output lengths | Perf caps at 65,536 (128,000 for long reasoners); evals at 16,384 for non-reasoning |
 | Reasoning effort and temperature | Suite `aa` profile sends temperature 0.6, top_p 1, `reasoning_effort=max`; the sweep sends 0.6 / top_p 1; the traces pin `high`; the replay sends 0. AA's reasoning rule is matched in form, but the lab-recommended temperature and the server's `max` mapping are unverified | "max" effort (undefined); temperature 0 or 0.6 by model type |
 | Token accounting | OpenAI API usage; reasoning is included in `completion_tokens`; the answer/reasoning split is unavailable | Provider usage including reasoning |
 | Model identity | `superinfer/pins.yaml`: `deepseek-ai/DeepSeek-V4.1-Flash` revision `314113f8a7…`, 475 GiB | The current model is "DeepSeek V4.1 Flash 1017" (October 2026); plain "V4.1 Flash" (September 2026) is deprecated |
+
+A suite pass that the session's hard cap truncates is **truncated**: the runner exits
+with `TRUNCATED-BY-DEADLINE`, the workloads that did not finish have no `SUITE:` line,
+and the session is a measurement failure. A truncated pass is evidence of the completed
+rows, not an AA-shaped sample of the whole suite.
 
 ### Model identity: cannot tell from the repository
 

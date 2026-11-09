@@ -4,23 +4,33 @@
 # suite, the AA sweep and the agentic replay, pull evidence, and guarantee the
 # instance is destroyed.
 #
-# The session is PLAN.md's A + B on one node. Steps, in order:
-#   0. offer: 4x H200 SXM, SM90, driver >= 580, not CN, disk >= --disk
-#   1. setup: base packages, runtime_venv.sh, node_check.sh --overlay -> ALIGN-NODE PASS,
-#      pandas, weight download + sha256 check against the Hub's LFS oids
-#   2. serve (production recipe: standard rejection)
-#   3. benchsuite: run_suite.py on the integration suite
-#   4. sweep: tools/sweep/run_plan.py (it starts its own servers on port 8000)
-#   5. replay: tools/benchsuite/replay_traces.py
-# Every step's exit code is checked; a failure stops the session and still pulls
-# evidence.
+# The session is PLAN.md's A + B on one node. Setup failures abort; measurement
+# steps record their own exit code and the session continues, so one failed
+# measurement does not throw away the others' evidence. Steps, in order:
+#   0. offer: 4x H200 SXM, SM90, driver >= 580, not CN, disk >= --disk, and
+#      max_min x dph <= --max-usd
+#   1. setup: base packages, runtime_venv.sh, node_check.sh --overlay -> ALIGN-NODE
+#      PASS, pandas added without changing the runtime freeze, a separate
+#      hash-locked numpy==2.2.6 grader venv, weight download + sha256 check
+#   2. serve check (production recipe: standard rejection; flags verified ON)
+#   3. sweep: tools/sweep/run_plan.py (it starts its own servers on port 8000)
+#   4. replay: tools/benchsuite/replay_traces.py (payload-shaping server restarted)
+#   5. suite: run_suite.py on the integration suite, bounded by the remaining budget
+# Any failed measurement makes the session exit nonzero after the last step and
+# still pulls evidence.
 #
-# Cleanup is guaranteed on success, failure, timeout and interruption:
+# Cleanup is guaranteed and idempotent on success, failure, timeout, interruption
+# and launcher death:
 #   - a local watchdog destroys the instance at --max-min;
-#   - trap EXIT/INT/TERM destroys it and then checks `vastai show instances`;
-#   - on the box, `timeout` bounds the run and the instance-scoped
-#     CONTAINER_API_KEY stops compute billing as the backstop;
+#   - trap EXIT/INT/TERM destroys once and then checks `vastai show instances`;
+#     it re-runs safely if a signal lands while it is running;
+#   - on the box, a deadman launched at first contact self-stops the instance at
+#     the same hard deadline with the instance-scoped CONTAINER_API_KEY, so a
+#     killed launcher still stops GPU billing;
 #   - the last line is CLEANUP: DESTROYED or CLEANUP: LEAKED, and LEAKED exits 5.
+# A host that reports exited/stopped, leaves running, or refuses ssh after
+# running exits 6 (BAD-HOST); its machine_id goes to $OUT_ROOT/bad-hosts.txt so
+# the next offer search excludes it.
 #
 # CPU only until --yes: without it, and always with --dry-run, this script prints
 # the exact vastai commands and the cost estimate and exits without calling vastai.
@@ -33,7 +43,9 @@ DEFAULT_IMAGE="nvidia/cuda:12.8.1-base-ubuntu24.04"
 DRY_RUN=0
 CONFIRM=0
 PRINT_REMOTE=0
+PRINT_DEADMAN=0
 MAX_MIN=420
+MAX_USD=210
 ASSUME_DPH=29.39
 DISK_GB=700
 IMAGE=$DEFAULT_IMAGE
@@ -54,8 +66,11 @@ usage: scripts/aa-session-sxm.sh [options]
 
   --dry-run             print every command and the cost; never call vastai
   --print-remote        print only the generated remote script; never call vastai
+  --print-deadman       print only the on-box deadman script; never call vastai
   --yes                 actually rent (offers search, create, run, destroy)
   --max-min N           hard destroy after N minutes (default 420)
+  --max-usd N           cost cap: refuse an offer whose max_min x dph is above N
+                        (default 210)
   --assume-dph N        $/h for the up-front estimate (default 29.39; the search
                         price replaces it when --yes runs)
   --disk GB             instance disk (default 700; weights are 475 GiB)
@@ -86,8 +101,10 @@ while (($#)); do
   case $1 in
     --dry-run) DRY_RUN=1 ;;
     --print-remote) PRINT_REMOTE=1 ;;
+    --print-deadman) PRINT_DEADMAN=1 ;;
     --yes) CONFIRM=1 ;;
     --max-min) MAX_MIN=${2:?}; shift ;;
+    --max-usd) MAX_USD=${2:?}; shift ;;
     --assume-dph) ASSUME_DPH=${2:?}; shift ;;
     --disk) DISK_GB=${2:?}; shift ;;
     --image) IMAGE=${2:?}; shift ;;
@@ -113,6 +130,8 @@ case $MAX_MIN in '' | *[!0-9]*) die "--max-min must be a positive integer" ;; es
 case $DISK_GB in '' | *[!0-9]*) die "--disk must be a positive integer" ;; esac
 python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$ASSUME_DPH" ||
   die "--assume-dph must be positive"
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$MAX_USD" ||
+  die "--max-usd must be positive"
 [ -z "$SUITE_AA_SPEED" ] ||
   python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$SUITE_AA_SPEED" ||
   die "--suite-aa-speed must be positive"
@@ -131,7 +150,9 @@ if [ -z "$RUN_ID" ]; then
 fi
 OUT="$OUT_ROOT/$RUN_ID"
 GIT_SHA=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo HEAD)
+GIT_SHA_FULL=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "$GIT_SHA")
 RUN_STARTED_AT="$(date +%s)"
+HARD_DEADLINE=$((RUN_STARTED_AT + MAX_MIN * 60))
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aa-session.XXXXXX")
 REMOTE_SCRIPT="$TMP/run-remote.sh"
@@ -139,13 +160,20 @@ FILTER_PY="$TMP/filter-offers.py"
 
 CREATED=0
 DESTROYED=0
+CLEANUP_DONE=0
+CREATE_ATTEMPTED=0
+ORPHANS_DESTROYED=0
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
 HOST=""
 PORT=""
+MACHINE_ID=""
 EVIDENCE_PULLED=0
+EVIDENCE_PRESENT=0
 EVIDENCE_OK=1
+SSH_FAILS=0
+SSH_FAIL_LIMIT=${AA_SSH_FAIL_LIMIT:-5}
 
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o ConnectTimeout=10 -o ServerAliveInterval=30)
@@ -158,8 +186,10 @@ WATCHDOG_SECONDS=${AA_WATCHDOG_SECONDS:-$((MAX_MIN * 60))}
 DEADLINE_SECONDS=${AA_DEADLINE_SECONDS:-$(((MAX_MIN - 2) * 60))}
 SSH_URL_RETRIES=${AA_SSH_URL_RETRIES:-90}
 SSH_URL_WAIT=${AA_SSH_URL_WAIT:-10}
-SSH_READY_RETRIES=${AA_SSH_READY_RETRIES:-60}
+# ~5 minutes from "running" to a usable ssh, then this host is bad (exit 6).
+SSH_READY_RETRIES=${AA_SSH_READY_RETRIES:-30}
 SSH_READY_WAIT=${AA_SSH_READY_WAIT:-10}
+BAD_HOSTS="$OUT_ROOT/bad-hosts.txt"
 
 still_listed() {
   vastai show instances --raw 2>/dev/null | python3 -c '
@@ -180,7 +210,7 @@ check_gone() {
     listed=$(still_listed || true)
     if [ "$listed" = "no" ]; then
       DESTROYED=1
-            echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
+      echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
       return 0
     fi
     sleep 2
@@ -188,6 +218,61 @@ check_gone() {
   DESTROYED=0
   echo "CLEANUP: LEAKED instance=$INSTANCE_ID (still listed: ${listed:-unknown})" >&2
   return 1
+}
+
+# Every instance carrying this run's label, one id per line. Used before any
+# local destroy and by cleanup whenever `create` was attempted: a create whose
+# response was lost (or a Ctrl-C while it was in flight) still bills.
+lookup_label_ids() {
+  vastai show instances --raw 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for row in rows:
+    if str(row.get("label")) == sys.argv[1]:
+        print(row.get("id"))
+' "$RUN_ID" 2>/dev/null || true
+}
+
+# The instance record, preferring `show instance` and falling back to filtering
+# the full listing.
+instance_json() {
+  local raw
+  raw=$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null) || raw=""
+  if [ -z "$raw" ]; then
+    raw=$(vastai show instances --raw 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for row in rows:
+    if str(row.get("id")) == sys.argv[1]:
+        print(json.dumps(row))
+' "$INSTANCE_ID" 2>/dev/null || true)
+  fi
+  printf '%s' "$raw"
+}
+
+# Save the box's logs, remember its machine_id so a retry skips it, and let
+# cleanup destroy. Exit 6 so callers can tell a bad host from a failed run.
+bad_host_exit() {
+  local actual=$1 intended=$2
+  mkdir -p "$OUT"
+  vastai logs "$INSTANCE_ID" >"$OUT/vastai-logs.txt" 2>&1 || true
+  echo "BAD-HOST: instance=$INSTANCE_ID actual=${actual:-unknown} intended=${intended:-unknown} machine_id=${MACHINE_ID:-unknown}"
+  if [ -n "${MACHINE_ID:-}" ]; then
+    mkdir -p "$OUT_ROOT"
+    printf '%s\n' "$MACHINE_ID" >>"$BAD_HOSTS"
+    echo "BAD-HOST: excluded machine_id=$MACHINE_ID for retries ($BAD_HOSTS)"
+  fi
+  exit 6
 }
 
 quick_pull() {
@@ -222,8 +307,16 @@ quick_pull() {
 }
 
 cleanup() {
-  local rc=$?
-  trap - EXIT INT TERM
+  local rc=$? ids
+  # Idempotent: an EXIT trap that re-enters (for example when a signal lands
+  # during cleanup) exits immediately instead of destroying twice.
+  if [ "$CLEANUP_DONE" = 1 ]; then
+    exit "$rc"
+  fi
+  CLEANUP_DONE=1
+  # Finish the destroy even if the user interrupts the cleanup itself.
+  trap '' INT TERM
+  trap - EXIT
   set +e
   quick_pull
   if [ -n "$NOTIFY_PID" ]; then
@@ -233,7 +326,14 @@ cleanup() {
   # Dry-run and --print-remote never rent, so they must not print a CLEANUP line
   # (stdout may be redirected to the remote-script file).
   if [ "$CONFIRM" = 1 ] || [ "$CREATED" = 1 ]; then
-    if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ]; then
+    if [ "$CREATE_ATTEMPTED" = 1 ]; then
+      ids=$(lookup_label_ids)
+      if [ -z "$INSTANCE_ID" ]; then
+        INSTANCE_ID=$(printf '%s\n' "$ids" | head -1)
+        [ -n "$INSTANCE_ID" ] && CREATED=1
+      fi
+    fi
+    if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$ORPHANS_DESTROYED" = 0 ]; then
       printf '+ vastai destroy instance %s -y (cleanup)\n' "$INSTANCE_ID"
       if vastai destroy instance "$INSTANCE_ID" -y; then
         : # the show-instances check below decides DESTROYED vs LEAKED
@@ -241,7 +341,10 @@ cleanup() {
         echo "DESTROY: command failed; checking the listing" >&2
       fi
       check_gone || rc=5
-    elif [ "$CREATED" = 1 ] && [ "$DESTROYED" = 1 ]; then
+    elif [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ]; then
+      # The create-error path already issued the destroy; only verify it.
+      check_gone || rc=5
+    elif [ "$CREATED" = 1 ]; then
       echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
     else
       echo "CLEANUP: NO-INSTANCE"
@@ -263,22 +366,103 @@ note() {
 }
 
 cost_line() {
-  python3 - "$1" "$MAX_MIN" <<'PY'
+  python3 - "$1" "$MAX_MIN" "$MAX_USD" <<'PY'
 import sys
 
-dph, minutes = float(sys.argv[1]), float(sys.argv[2])
+dph, minutes, cap = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3])
+cost = dph * minutes / 60
 print(
     f"COST-ESTIMATE: ${dph:.2f}/h x {minutes / 60:.2f}h (hard cap {minutes:.0f}m) "
-    f"= ${dph * minutes / 60:.2f}; the planned session is ~295 min"
+    f"= ${cost:.2f} <= --max-usd ${cap:.2f}: "
+    + ("OK" if cost <= cap else "EXCEEDS")
 )
 PY
 }
 
-cat >"$FILTER_PY" <<'PY'
+cat >"$TMP/instance_info.py" <<'PY'
 import json
 import sys
 
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    data = {}
+if isinstance(data, list):
+    data = data[0] if data else {}
+ports = data.get("ports") or {}
+entry = ports.get("22/tcp") or ports.get("22") or []
+port = ""
+if entry:
+    first = entry[0] if isinstance(entry, list) else entry
+    port = str(first.get("HostPort") or first.get("host_port") or "")
+fields = [
+    data.get("public_ipaddr") or "",
+    port,
+    data.get("actual_status") or "",
+    data.get("intended_status") or "",
+    data.get("machine_id") or "",
+]
+print("|".join(str(value) for value in fields))
+PY
+
+cat >"$TMP/deadman.sh" <<'DEADMAN'
+#!/usr/bin/env bash
+# On-box deadman: stop this instance's compute at the hard deadline with the
+# instance-scoped Vast key, so a launcher that dies (kill -9, laptop sleep,
+# lost network) cannot leave GPU billing running past --max-min.
+set -u
+UNTIL=${1:?usage: deadman.sh EPOCH [CONTAINER_ID]}
+CID=${2:-}
+mkdir -p /data
+exec >>/data/deadman.log 2>&1
+now=$(date +%s)
+if [ "$now" -lt "$UNTIL" ]; then
+  sleep $((UNTIL - now))
+fi
+echo "DEADMAN: fire at $(date -u +%FT%TZ) until=$UNTIL"
+cid=${CID:-${CONTAINER_ID:-}}
+if [ -z "$cid" ] && [ -r /root/.vast_containerlabel ]; then
+  cid=$(sed 's/^C\.//' /root/.vast_containerlabel)
+fi
+ckey=${CONTAINER_API_KEY:-${VAST_CONTAINER_API_KEY:-}}
+if [ -z "$ckey" ] && [ -r /proc/1/environ ]; then
+  ckey=$(tr '\0' '\n' </proc/1/environ |
+    sed -n -e 's/^CONTAINER_API_KEY=//p' -e 's/^VAST_CONTAINER_API_KEY=//p' |
+    head -1)
+fi
+if [ -z "$cid" ] || [ -z "$ckey" ]; then
+  echo "DEADMAN: SKIP cid=${cid:-missing} key=$([ -n "$ckey" ] && echo present || echo missing)"
+  exit 1
+fi
+UV=/data/venv.dl/uv/uv
+if [ ! -x "$UV" ]; then
+  curl -LsSf https://astral.sh/uv/install.sh |
+    env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
+fi
+if VAST_API_KEY=$ckey "$UV" tool run vastai stop instance "$cid"; then
+  echo "DEADMAN: PASS instance=$cid"
+else
+  echo "DEADMAN: FAIL instance=$cid"
+  exit 1
+fi
+DEADMAN
+chmod +x "$TMP/deadman.sh"
+if [ "$PRINT_DEADMAN" = 1 ]; then
+  cat "$TMP/deadman.sh"
+  exit 0
+fi
+
+cat >"$FILTER_PY" <<'PY'
+import json
+import os
+import sys
+
 disk_gb = float(sys.argv[2])
+exclude = set()
+if len(sys.argv) > 3 and os.path.isfile(sys.argv[3]):
+    with open(sys.argv[3]) as handle:
+        exclude = {line.strip() for line in handle if line.strip()}
 
 
 def major(value):
@@ -309,6 +493,7 @@ ok = [
     and major(row.get("driver_version")) >= 580
     and compute_cap(row.get("compute_cap")) >= 9.0
     and str(row.get("geolocation", "")).strip().upper() != "CN"
+    and str(row.get("machine_id", "")) not in exclude
     and row.get("rentable", True)
     and float(row.get("disk_space", 0) or 0) >= disk_gb
 ]
@@ -348,6 +533,8 @@ HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCY=\${AA_REPLAY_CONCURRENCY:-8}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
+DEADLINE_EPOCH=\${AA_DEADLINE_EPOCH:-}
+SUITE_DEADLINE_MARGIN=\${AA_SUITE_DEADLINE_MARGIN:-10}
 TOKENIZER_FILE=\${AA_TOKENIZER_FILE:-/data/tokenizer.json}
 export TMPDIR=\${AA_TMPDIR:-/data/tmp}
 export DEBIAN_FRONTEND=noninteractive
@@ -439,6 +626,34 @@ trap collect EXIT
 echo "REMOTE: run=\$RUN_ID git=\$GIT_SHA model=\$MODEL_ID@\$MODEL_REV start \$(date -u +%FT%TZ)"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
 
+cat >/data/freeze_check.py <<'PYFREEZE'
+import sys
+
+
+def parse(path):
+    pins = {}
+    with open(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, _, version = line.partition("==")
+            key = name.split("[")[0].lower().replace("_", "-").replace(".", "-")
+            pins[key] = version.split(";")[0].strip()
+    return pins
+
+
+before = parse(sys.argv[1])
+after = parse(sys.argv[2])
+changed = [(key, before[key], after.get(key)) for key in before if key not in after or after[key] != before[key]]
+added = sorted(key for key in after if key not in before)
+for key, old, new in changed[:20]:
+    print(f"FREEZE-DIFF: CHANGED {key} {old} -> {new}")
+print(f"FREEZE-DIFF: changed={len(changed)} added={len(added)} total_before={len(before)}")
+print("FREEZE-DIFF: added " + " ".join(added) if added else "FREEZE-DIFF: added none")
+sys.exit(1 if changed else 0)
+PYFREEZE
+
 # The base image has no python3; everything below that needs it runs after the
 # setup block (or the rehearsal's venv shim is on PATH).
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
@@ -451,13 +666,29 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
   superinfer/align/runtime_venv.sh /data/venv 2>&1 | tee "\$EVIDENCE/runtime_venv.log"
   grep -q '^RUNTIME-VENV PASS' "\$EVIDENCE/runtime_venv.log" ||
     { echo "STEP: runtime_venv FAIL reason=no-RUNTIME-VENV-PASS"; exit 1; }
-  # pandas is not in runtime.lock.txt; pin it and install from a generated,
-  # hash-locked requirement so the install is reproducible.
-  printf 'pandas==2.2.3\n' |
-    /data/venv.dl/uv/uv pip compile - --generate-hashes -o /data/pandas.lock
-  /data/venv.dl/uv/uv pip install -q --python /data/venv/bin/python \
+  # The benchmark client needs pandas in the serving venv (vllm bench's custom
+  # loader imports it there). Install it with --no-deps and its pure-python
+  # dependencies only, then prove that no pre-existing package changed: a plain
+  # pandas install resolves numpy upward and silently replaces the pinned one.
+  UVBIN=/data/venv.dl/uv/uv
+  "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.before
+  printf 'pandas==2.2.3\npython-dateutil==2.9.0.post0\npytz==2024.2\ntzdata==2024.2\nsix==1.16.0\n' |
+    "\$UVBIN" pip compile --no-deps --generate-hashes -o /data/pandas.lock -
+  "\$UVBIN" pip install -q --python /data/venv/bin/python --no-deps \
     --require-hashes -r /data/pandas.lock
-  if /data/venv.dl/uv/uv tool install --quiet vastai 2>/dev/null; then
+  "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
+  /data/venv/bin/python /data/freeze_check.py /data/runtime-freeze.before \
+    /data/runtime-freeze.after | tee "\$EVIDENCE/venv-freeze.log"
+  grep -q '^FREEZE-DIFF: changed=0 ' "\$EVIDENCE/venv-freeze.log" ||
+    { echo "STEP: venv_freeze FAIL reason=runtime-package-changed"; exit 1; }
+  # Grading runs in its own hash-locked venv so its numpy cannot influence (or
+  # be influenced by) the serving runtime.
+  "\$UVBIN" venv --python 3.12 /data/grader-venv
+  printf 'numpy==2.2.6\n' |
+    "\$UVBIN" pip compile --generate-hashes -o /data/grader.lock -
+  "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
+    --require-hashes -r /data/grader.lock
+  if "\$UVBIN" tool install --quiet vastai 2>/dev/null; then
     :
   else
     echo "SELF-STOP: vastai install failed (local destroy remains)"
@@ -466,16 +697,23 @@ fi
 VENV_PY=\${VENV_PY:-/data/venv/bin/python}
 [ -x "\$VENV_PY" ] || VENV_PY=\$(command -v python3)
 VENV_BIN=\$(dirname "\$VENV_PY")
+GRADER_PY=\${AA_GRADER_PY:-/data/grader-venv/bin/python}
 export VENV_PY
 export PATH="\$VENV_BIN:\$PATH"
 command -v python3 >/dev/null ||
   { echo "STEP: python3 FAIL reason=missing-after-setup"; exit 1; }
 python3 --version
+[ -x "\$GRADER_PY" ] ||
+  { echo "STEP: grader FAIL reason=missing-grader-python path=\$GRADER_PY"; exit 1; }
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
   "\$VENV_PY" -c 'import pandas; print("PANDAS: PASS version=" + pandas.__version__)' |
     tee "\$EVIDENCE/pandas.log"
   grep -q '^PANDAS: PASS' "\$EVIDENCE/pandas.log" ||
     { echo "STEP: pandas FAIL"; exit 1; }
+  "\$GRADER_PY" -c 'import numpy; print("GRADER: PASS numpy=" + numpy.__version__)' |
+    tee "\$EVIDENCE/grader.log"
+  grep -q '^GRADER: PASS numpy=2.2.6' "\$EVIDENCE/grader.log" ||
+    { echo "STEP: grader FAIL reason=not-numpy-2.2.6"; exit 1; }
 fi
 
 run_step() {
@@ -494,16 +732,27 @@ start_serving() {
   if [ -n "\${AA_SERVE_CMD:-}" ]; then
     bash -c "\$AA_SERVE_CMD" >"\$EVIDENCE/serve.log" 2>&1 &
   else
-    HF_HUB_OFFLINE=1 VLLM_ENGINE_READY_TIMEOUT_S=7200 VLLM_USE_RUST_FRONTEND=1 \
-      PYTHONUNBUFFERED=1 "\$VENV_BIN/vllm" serve "\$MODEL_ID" \\
-      --revision "\$MODEL_REV" --host 0.0.0.0 --port "\$PORT" \\
-      --served-model-name "\$MODEL_ID" --tensor-parallel-size 4 --language-model-only \\
-      --tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice \\
-      --reasoning-parser deepseek_v41 --engram-config '{"cpu_offload":true}' \\
-      --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}' \\
-      --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 \\
-      --max-num-seqs 16 --safetensors-load-strategy prefetch --disable-uvicorn-access-log \\
-      --additional-config '{"decode_backend":"latency_specialized"}' \\
+    # One serving config for the launcher and the sweep: both come from
+    # tools/sweep/plan.json (serve dict + serving.env + the superinfer shim).
+    # Ambient VLLM_/SUPERINFER_ variables are stripped first: the sweep builds
+    # its env from plan.json only, and an ambient value would make the two
+    # servers diverge silently.
+    for key in \$(compgen -v); do
+      case "\$key" in
+        VLLM_* | SUPERINFER_*) unset "\$key" ;;
+      esac
+    done
+    unset PYTHONPATH
+    set -a
+    # shellcheck disable=SC1091
+    . /data/serve.env
+    set +a
+    export PYTHONPATH="\$OUTROOT/serving/python"
+    SERVE_ARGS=()
+    while IFS= read -r arg; do
+      SERVE_ARGS+=("\$arg")
+    done < /data/serve.argv
+    HF_HUB_OFFLINE=1 "\$VENV_BIN/vllm" serve "\${SERVE_ARGS[@]}" \\
       >>"\$EVIDENCE/serve.log" 2>&1 &
   fi
   SERVE_PID=\$!
@@ -536,6 +785,31 @@ start_or_die() {
   fi
   echo "STEP: \$name PASS"
 }
+
+# One serving config for the launcher, the sweep, the replay and the suite: all
+# derive it from tools/sweep/plan.json's serve + serving blocks. scripts/
+# serve_config.py renders that to a CLI argv and an env file and makes the same
+# superinfer-only PYTHONPATH shim the sweep builds (without it needs_superinfer
+# flags silently resolve off).
+"\$VENV_PY" /data/serve_config.py "\$REPO/tools/sweep/plan.json" \
+  "\$OUTROOT/serving/python" "\$PORT" "\$REPO" /data |
+  tee "\$EVIDENCE/serve-config.log"
+grep -q '^SERVE-CONFIG: ' "\$EVIDENCE/serve-config.log" ||
+  { echo "STEP: serve_config FAIL"; exit 1; }
+REQUIRED_FLAGS=\$("\$VENV_PY" - "\$REPO/tools/sweep/plan.json" <<'PYREQ'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    plan = json.load(handle)
+env = (plan.get("serving") or {}).get("env") or {}
+required = sorted(k for k, v in env.items() if k.startswith("SUPERINFER_") and str(v) == "1")
+print(" ".join(required))
+PYREQ
+)
+[ -n "\$REQUIRED_FLAGS" ] ||
+  { echo "STEP: serve_config FAIL reason=no-required-superinfer-flags"; exit 1; }
+echo "SERVE-CONFIG: required_flags=\$(echo \$REQUIRED_FLAGS | wc -w)"
 
 run_step node_check bash superinfer/align/node_check.sh --overlay
 grep -q '^ALIGN-NODE PASS' "\$EVIDENCE/node_check.log" ||
@@ -588,54 +862,74 @@ PY
     { echo "STEP: weights FAIL reason=no-pass"; exit 1; }
 fi
 
-start_or_die serve start_serving
-
-AA_SUITE_SPEED_ARGS=""
-[ -z "\$SUITE_AA_SPEED" ] || AA_SUITE_SPEED_ARGS="--aa-output-speed \$SUITE_AA_SPEED"
-# suite.json dataset paths are repo-relative, so --root is the repo root (not
-# tools/benchsuite). The aa profile needs aa/metrics; if this branch lacks it the
-# step exits nonzero on the unknown flag and the session fails closed.
-run_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
-  --suite tools/benchsuite/suite.json --root "\$REPO" \\
-  --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" --out "\$OUTROOT/suite" \\
-  --profile aa --concurrency 1,10 --max-error-rate 0.01 \\
-  --price-profile deepseek-v4.1-flash-1017 \\
-  \$AA_SUITE_SPEED_ARGS
-# The exit code is the gate. Secondary: no NOT-RUN line, and one SUITE line for
-# every suite workload at every requested concurrency.
-if grep -q 'NOT-RUN' "\$EVIDENCE/suite.log"; then
-  echo "STEP: suite FAIL reason=NOT-RUN"
-  exit 1
-fi
-"\$VENV_PY" - "\$REPO/tools/benchsuite/suite.json" "\$EVIDENCE/suite.log" <<'PYGATE'
-import json
-import re
+cat >/data/flag_probe.py <<'PYPROBE'
+import importlib.util
+import os
 import sys
 
-with open(sys.argv[1]) as handle:
-    suite = json.load(handle)
-names = [workload["name"] for workload in suite["workloads"]]
-found = set()
-pattern = re.compile(r"^SUITE: workload=(\S+) concurrency=(\d+) ")
-with open(sys.argv[2]) as handle:
-    for line in handle:
-        match = pattern.match(line)
-        if match:
-            found.add((match.group(1), match.group(2)))
-missing = [
-    (name, concurrency)
-    for name in names
-    for concurrency in ("1", "10")
-    if (name, concurrency) not in found
-]
+pid, required, shim = sys.argv[1], sys.argv[2].split(), sys.argv[3]
+try:
+    with open(f"/proc/{pid}/environ", "rb") as handle:
+        raw = handle.read().decode("utf-8", "replace")
+except OSError as exc:
+    print(f"FLAG-PROBE: FAIL reason=no-server-environ pid={pid} {exc}")
+    sys.exit(1)
+env = dict(part.split("=", 1) for part in raw.split("\0") if "=" in part)
+missing = [name for name in required if env.get(name) != "1"]
+if shim not in env.get("PYTHONPATH", "").split(":"):
+    missing.append("PYTHONPATH-shim")
+if importlib.util.find_spec("superinfer") is None:
+    print("FLAG-PROBE: FAIL reason=superinfer-not-importable")
+    sys.exit(1)
+from vllm import superinfer_flags
+
+off = [name for name in required if not superinfer_flags.flag(name)]
 print(
-    f"SUITE-GATE: workloads={len(names)} concurrencies=2 "
-    f"lines={len(found)} missing={len(missing)}"
+    f"FLAG-PROBE: required={len(required)} server_env={len(required) - len(missing)}"
+    f"/{len(required)} resolved_on={len(required) - len(off)}/{len(required)}"
 )
 if missing:
-    print("SUITE-GATE: FAIL missing " + " ".join(f"{n}@c{c}" for n, c in missing))
+    print("FLAG-PROBE: FAIL server-env " + " ".join(sorted(missing)))
     sys.exit(1)
-PYGATE
+if off:
+    print("FLAG-PROBE: FAIL resolved-off " + " ".join(off))
+    sys.exit(1)
+print("FLAG-PROBE: PASS")
+PYPROBE
+
+check_serve_flags() {
+  PYTHONPATH="\$OUTROOT/serving/python\${AA_PROBE_PATH:+:\$AA_PROBE_PATH}" \\
+    "\$VENV_PY" /data/flag_probe.py "\$SERVE_PID" "\$REQUIRED_FLAGS" \\
+    "\$OUTROOT/serving/python"
+}
+
+# Measurement steps record their own failure and let the session continue; setup
+# and preflight steps still abort. The final exit is nonzero if any measurement
+# failed, after every measurement has had its chance.
+MEASURE_FAILED=""
+gate_fail() {
+  echo "STEP: \$1 FAIL reason=\$2"
+  MEASURE_FAILED="\$MEASURE_FAILED \$1(reason=\$2)"
+}
+measure_step() {
+  local name=\$1 rc=0
+  shift
+  echo "STEP: \$name start \$(date -u +%FT%TZ)"
+  "\$@" 2>&1 | tee "\$EVIDENCE/\$name.log" || rc=\$?
+  if [ "\$rc" -ne 0 ]; then
+    echo "STEP: \$name FAIL rc=\$rc"
+    MEASURE_FAILED="\$MEASURE_FAILED \$name(rc=\$rc)"
+  else
+    echo "STEP: \$name PASS"
+  fi
+  return 0
+}
+
+start_or_die serve start_serving
+run_step serve_flags check_serve_flags ||
+  { echo "STEP: serve_flags FAIL reason=flag-probe"; exit 1; }
+grep -q '^FLAG-PROBE: PASS' "\$EVIDENCE/serve_flags.log" ||
+  { echo "STEP: serve_flags FAIL reason=flag-probe"; exit 1; }
 
 # Teardown ownership: the launcher owns destroy. The sweep's own self_destruct
 # is an instance-scoped stop, so it is disabled in a plan copy for this run;
@@ -660,15 +954,15 @@ print(
     "max_error_rate=0.01"
 )
 PY
-run_step sweep "\$VENV_PY" tools/sweep/run_plan.py \\
+measure_step sweep "\$VENV_PY" tools/sweep/run_plan.py \\
   --plan "\$OUTROOT/sweep-plan.json" --out "\$OUTROOT/sweep"
 # The exit code above is the primary gate: the driver exits nonzero on a sweep
 # failure, a FAIL/NOT-AA cell, an extra failure, a budget stop, a stale result
 # dir or a failed self-destruct. The line checks are secondary evidence.
 grep -q '^SWEEP-RUN: PASS' "\$EVIDENCE/sweep.log" ||
-  { echo "STEP: sweep FAIL reason=no-SWEEP-RUN-PASS"; exit 1; }
+  gate_fail sweep no-SWEEP-RUN-PASS
 grep -q '^AA-CELL: ' "\$EVIDENCE/sweep.log" ||
-  { echo "STEP: sweep FAIL reason=no-AA-CELL"; exit 1; }
+  gate_fail sweep no-AA-CELL
 
 stop_serving
 start_or_die serve2 start_serving
@@ -681,14 +975,14 @@ else
   echo "STEP: replay FAIL reason=no-tokenizer-file"
   exit 1
 fi
-run_step replay "\$VENV_PY" tools/benchsuite/replay_traces.py \\
+measure_step replay "\$VENV_PY" tools/benchsuite/replay_traces.py \\
   --mode closed-loop --deadline-min "\$REPLAY_DEADLINE_MIN" \\
   --max-error-rate 0.01 --price-profile deepseek-v4.1-flash-1017 \\
   --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
   --out "\$OUTROOT/agentic-replay" --concurrency "\$REPLAY_CONCURRENCY" \\
   \$REPLAY_VERIFY_ARGS
 grep -Eq '^(AA-SHAPED|AA-V3): ' "\$EVIDENCE/replay.log" ||
-  { echo "STEP: replay FAIL reason=no-AA-SHAPED-line"; exit 1; }
+  gate_fail replay no-AA-SHAPED-line
 if ! "\$VENV_PY" - "\$OUTROOT/agentic-replay/summary.json" <<'PY'
 import json
 import sys
@@ -704,11 +998,93 @@ print(
 sys.exit(0 if rate is not None and rate <= 0.01 and client == 0 else 1)
 PY
 then
-  echo "STEP: replay FAIL reason=endpoint_error_rate_or_client_invalid"
-  exit 1
+  gate_fail replay endpoint_error_rate_or_client_invalid
+fi
+
+# The suite is last: it is the longest step and gets whatever budget is left on
+# this node minus the teardown/evidence margin. If that is not a useful window,
+# record the failure instead of taking GPU time for a truncated run.
+AA_SUITE_SPEED_ARGS=""
+[ -z "\$SUITE_AA_SPEED" ] || AA_SUITE_SPEED_ARGS="--aa-output-speed \$SUITE_AA_SPEED"
+SUITE_DEADLINE_ARGS=""
+RUN_SUITE=1
+if [ -n "\$DEADLINE_EPOCH" ]; then
+  REMAIN_MIN=\$(( (DEADLINE_EPOCH - \$(date +%s)) / 60 ))
+  SUITE_WINDOW=\$(( REMAIN_MIN - SUITE_DEADLINE_MARGIN ))
+  echo "SUITE-BUDGET: remaining_min=\$REMAIN_MIN margin_min=\$SUITE_DEADLINE_MARGIN window_min=\$SUITE_WINDOW"
+  if [ "\$SUITE_WINDOW" -lt 2 ]; then
+    gate_fail suite no-budget
+    RUN_SUITE=0
+  else
+    SUITE_DEADLINE_ARGS="--deadline-min \$SUITE_WINDOW"
+  fi
+fi
+if [ "\$RUN_SUITE" = 1 ]; then
+  # suite.json dataset paths are repo-relative, so --root is the repo root (not
+  # tools/benchsuite). The aa profile needs aa/metrics; if this branch lacks it
+  # the step exits nonzero on the unknown flag and the session fails closed.
+  measure_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
+    --suite tools/benchsuite/suite.json --root "\$REPO" \\
+    --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" --out "\$OUTROOT/suite" \\
+    --profile aa --concurrency 1,10 --max-error-rate 0.01 \\
+    --price-profile deepseek-v4.1-flash-1017 \\
+    --grader-python "\$GRADER_PY" \\
+    \$SUITE_DEADLINE_ARGS \$AA_SUITE_SPEED_ARGS
+fi
+# The exit code is the gate. Secondary: no NOT-RUN or INVALID row, and one SUITE
+# line for every suite workload at every requested concurrency. Real SUITE lines
+# put concurrency last, after the long metric list.
+if [ -f "\$EVIDENCE/suite.log" ]; then
+  if grep -q 'NOT-RUN' "\$EVIDENCE/suite.log"; then
+    gate_fail suite NOT-RUN
+  fi
+  if ! "\$VENV_PY" - "\$REPO/tools/benchsuite/suite.json" "\$EVIDENCE/suite.log" <<'PYGATE'
+import json
+import re
+import sys
+
+with open(sys.argv[1]) as handle:
+    suite = json.load(handle)
+names = [workload["name"] for workload in suite["workloads"]]
+found = set()
+invalid = []
+pattern = re.compile(r"^SUITE: workload=(\S+) .*\bconcurrency=(\d+)\b")
+status = re.compile(r"^SUITE: workload=(\S+) status=(\S+)")
+with open(sys.argv[2]) as handle:
+    for line in handle:
+        match = pattern.match(line)
+        if match:
+            found.add((match.group(1), match.group(2)))
+        status_match = status.match(line)
+        if status_match and status_match.group(2) == "INVALID":
+            invalid.append(status_match.group(1))
+missing = [
+    (name, concurrency)
+    for name in names
+    for concurrency in ("1", "10")
+    if (name, concurrency) not in found
+]
+print(
+    f"SUITE-GATE: workloads={len(names)} concurrencies=2 "
+    f"lines={len(found)} missing={len(missing)} invalid={len(invalid)}"
+)
+if invalid:
+    print("SUITE-GATE: FAIL INVALID " + " ".join(sorted(set(invalid))))
+    sys.exit(1)
+if missing:
+    print("SUITE-GATE: FAIL missing " + " ".join(f"{n}@c{c}" for n, c in missing))
+    sys.exit(1)
+PYGATE
+  then
+    gate_fail suite SUITE-GATE
+  fi
 fi
 
 stop_serving
+if [ -n "\$MEASURE_FAILED" ]; then
+  echo "REMOTE: MEASUREMENT-FAILED\$MEASURE_FAILED"
+  exit 1
+fi
 echo "REMOTE: DONE \$(date -u +%FT%TZ)"
 REMOTE
 chmod +x "$REMOTE_SCRIPT"
@@ -718,30 +1094,33 @@ print_plan() {
   printf 'PLAN: run=%s out=%s model=%s@%s max_min=%s disk=%sGB image=%s\n' \
     "$RUN_ID" "$OUT" "$MODEL_ID" "$MODEL_REV" "$MAX_MIN" "$DISK_GB" "$IMAGE"
   printf 'NOTIFIER: hourly + start/exit (SUPERINFER_NOTIFY_WEBHOOK or --notify); SUPERINFER_RUN_STARTED_AT=%s\n' "$RUN_STARTED_AT"
-  printf 'RESIDUAL-RISK: if this host dies mid-run, the box self-stops after the evidence grace (GPU billing stops; storage keeps billing until you destroy it). If CONTAINER_API_KEY/CONTAINER_ID are unavailable, destroy it by hand.\n'
+  printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
   cost_line "$dph"
   cat <<EOF
 + vastai search offers 'gpu_name=H200 SXM rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
-+ python3 $FILTER_PY $TMP/offers.json $DISK_GB   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB
-+ vastai show user --raw   # credit must cover dph x hard cap
-+ vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw
++ python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, machine_id not in bad-hosts
++ vastai show user --raw   # credit must cover dph x hard cap; cap must be <= --max-usd
++ vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw   # instance_api_key redacted before it is written
 + vastai attach ssh "\$INSTANCE_ID" "\$(cat $SSH_KEY)"
-+ vastai ssh-url "\$INSTANCE_ID"   # -> ssh://root@HOST:PORT
++ vastai show instance "\$INSTANCE_ID" --raw   # public_ipaddr + ports[22/tcp][0].HostPort preferred; state polled; exited/stopped -> BAD-HOST exit 6
++ vastai ssh-url "\$INSTANCE_ID"   # fallback only when show instance has no public ip
 + (notifier) SUPERINFER_RUN_STARTED_AT=$RUN_STARTED_AT python3 $ROOT/tools/notify/run_notify.py --run-dir $OUT --price-per-hour \$OFFER_DPH --budget-min $MAX_MIN --ready-file $OUT/notify.ready &
 + (background) sleep $MAX_MIN*60; vastai destroy instance "\$INSTANCE_ID" -y   # local watchdog
 + bash $ROOT/superinfer/align/pack_overlay.sh HEAD $TMP/pack.tgz   # or --pack
-+ git archive HEAD tools/benchsuite tools/sweep tools/notify -> $TMP/tools.tgz
++ git archive HEAD tools/benchsuite tools/sweep tools/notify vllm/tokenizers/deepseek_v41_encoding.py -> $TMP/tools.tgz
++ unpack both and check the replay inputs + tokenizer sha256 against the trace manifest   # PACK-PREFLIGHT PASS or no rental
 + ssh -p \$PORT root@\$HOST 'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
++ scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh $HARD_DEADLINE   # on-box stop if this host dies
 + scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
-+ scp -P \$PORT $REMOTE_SCRIPT root@\$HOST:/data/run-remote.sh
-+ ssh -p \$PORT root@\$HOST "nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
-+ (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log
++ scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
++ ssh -p \$PORT root@\$HOST "AA_DEADLINE_EPOCH=$HARD_DEADLINE nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
++ (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
 + (on box) VAST_API_KEY=\$CONTAINER_API_KEY uv tool run vastai stop instance \$CONTAINER_ID   # after PULLED or a 5m grace; the launcher owns destroy and disables the sweep self_destruct
-+ vastai destroy instance "\$INSTANCE_ID" -y
-+ vastai show instances --raw   # -> CLEANUP: DESTROYED | LEAKED
++ vastai destroy instance "\$INSTANCE_ID" -y   # once; cleanup looks the run label up first and is re-entrant
++ vastai show instances --raw   # -> CLEANUP: DESTROYED | LEAKED; LEAKED exits 5
 EOF
   printf 'FILTER-SCRIPT-BEGIN\n'
   cat "$FILTER_PY"
@@ -800,27 +1179,149 @@ print(digest.hexdigest())
 PY
 )
 printf '%s  pack.tgz\n' "$PACK_SHA" >"$OUT/pack.sha256"
-PACK_REV=""
-if tar -xzOf "$TMP/pack.tgz" ./superinfer/align/overlay.list >"$TMP/overlay.list" 2>/dev/null ||
-  tar -xzOf "$TMP/pack.tgz" superinfer/align/overlay.list >"$TMP/overlay.list" 2>/dev/null; then
-  PACK_REV=$(sed -n 's/^# rev //p' "$TMP/overlay.list" | head -1)
+if ! tar -xzOf "$TMP/pack.tgz" ./superinfer/align/overlay.list >"$TMP/overlay.list" 2>/dev/null &&
+  ! tar -xzOf "$TMP/pack.tgz" superinfer/align/overlay.list >"$TMP/overlay.list" 2>/dev/null; then
+  die "the pack has no superinfer/align/overlay.list; it is not a pack_overlay.sh tarball"
 fi
-if [ -n "$PACK_REV" ] && [ "$PACK_REV" != "$GIT_SHA" ]; then
-  die "pack rev $PACK_REV != git $GIT_SHA; rebuild the pack from this commit"
+PACK_REV=$(sed -n 's/^# rev //p' "$TMP/overlay.list" | head -1)
+[ -n "$PACK_REV" ] || die "the pack overlay.list has no '# rev' line"
+# Compare full commit ids: the pack records a short rev, so resolve it here.
+PACK_REV_FULL=$(git -C "$ROOT" rev-parse --verify "$PACK_REV^{commit}" 2>/dev/null ||
+  echo "$PACK_REV")
+if [ "$PACK_REV_FULL" != "$GIT_SHA_FULL" ]; then
+  die "pack rev $PACK_REV ($PACK_REV_FULL) != git $GIT_SHA ($GIT_SHA_FULL); rebuild the pack from this commit"
 fi
-echo "PACK: sha256=$PACK_SHA rev=${PACK_REV:-unrecorded}"
-note "pack sha=$PACK_SHA rev=${PACK_REV:-unrecorded}"
+echo "PACK: sha256=$PACK_SHA rev=$PACK_REV_FULL"
+note "pack sha=$PACK_SHA rev=$PACK_REV_FULL"
+# The replay imports the pinned encoder and reads the traces, their manifest and
+# the recorded histories, none of which the overlay necessarily ships. Put them
+# in tools.tgz so the remote tree needs nothing from the repo outside the packs.
 git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
-  tools/benchsuite tools/sweep tools/notify
+  tools/benchsuite tools/sweep tools/notify vllm/tokenizers/deepseek_v41_encoding.py
+
+# Unpack the two tarballs the way the node will and check the replay's inputs
+# and the tokenizer before renting. The replay imports the encoder and reads the
+# traces, manifest and histories; a missing or mismatched file here costs a GPU
+# session, so fail closed on this host.
+PREFLIGHT="$TMP/preflight"
+mkdir -p "$PREFLIGHT"
+tar -xzf "$TMP/pack.tgz" -C "$PREFLIGHT"
+tar -xzf "$TMP/tools.tgz" -C "$PREFLIGHT"
+if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" <<'PY'
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+tokenizer = Path(sys.argv[2])
+skip_tokenizer = sys.argv[3] == "1"
+required = [
+    "superinfer/align/overlay.list",
+    "superinfer/align/node_check.sh",
+    "superinfer/reports/data/real-load/histories.json.gz",
+    "superinfer/reports/data/real-load/manifest.json",
+    "tools/benchsuite/run_suite.py",
+    "tools/benchsuite/replay_traces.py",
+    "tools/benchsuite/sse_delta.py",
+    "tools/benchsuite/data/agentic-traces.jsonl",
+    "tools/benchsuite/data/agentic-traces.manifest.json",
+    "tools/sweep/plan.json",
+    "tools/sweep/run_plan.py",
+    "vllm/tokenizers/deepseek_v41_encoding.py",
+]
+missing = [rel for rel in required if not (root / rel).is_file()]
+if missing:
+    print("PACK-PREFLIGHT: FAIL missing " + " ".join(missing))
+    sys.exit(1)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+manifest = json.loads(
+    (root / "tools/benchsuite/data/agentic-traces.manifest.json").read_text()
+)
+checks = {
+    "encoder": ("vllm/tokenizers/deepseek_v41_encoding.py",
+                manifest["inputs"]["encoder"]["sha256"]),
+    "traces": (manifest["output"]["path"], manifest["output"]["sha256"]),
+    "histories": (manifest["inputs"]["histories"]["path"],
+                  manifest["inputs"]["histories"]["sha256"]),
+    "selection": (manifest["inputs"]["selection"]["path"],
+                  manifest["inputs"]["selection"]["sha256"]),
+}
+bad = []
+for name, (rel, want) in checks.items():
+    got = sha256(root / rel)
+    if got != want:
+        bad.append(f"{name}({got[:12]}!={want[:12]})")
+tokenizer_state = "skipped"
+if not skip_tokenizer:
+    if not tokenizer.is_file():
+        print(f"PACK-PREFLIGHT: FAIL tokenizer missing at {tokenizer}")
+        sys.exit(1)
+    want = manifest["inputs"]["tokenizer"]["sha256"]
+    got = sha256(tokenizer)
+    if got != want:
+        print(
+            f"PACK-PREFLIGHT: FAIL tokenizer sha256 {got[:12]} != manifest "
+            f"{want[:12]} ({tokenizer})"
+        )
+        sys.exit(1)
+    tokenizer_state = "verified"
+if bad:
+    print("PACK-PREFLIGHT: FAIL sha256 " + " ".join(bad))
+    sys.exit(1)
+spec = importlib.util.spec_from_file_location(
+    "deepseek_v41_encoding_preflight",
+    root / "vllm/tokenizers/deepseek_v41_encoding.py",
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+if not hasattr(module, "encode_messages"):
+    print("PACK-PREFLIGHT: FAIL encoder has no encode_messages")
+    sys.exit(1)
+print(
+    f"PACK-PREFLIGHT: PASS files={len(required)} sha256={len(checks)}/"
+    f"{len(checks)} encoder=importable tokenizer={tokenizer_state}"
+)
+PY
+then
+  die "pack preflight failed; not renting"
+fi
 
 printf '+ vastai search offers ...\n'
 vastai search offers 'gpu_name=H200 SXM rentable=true driver_version>=580.0.0' \
   -o dph_total --raw >"$TMP/offers.json"
-FILTERED=$(python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB") ||
+if [ -f "$BAD_HOSTS" ]; then
+  echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"
+fi
+FILTERED=$(python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB" "$BAD_HOSTS") ||
   die "no 4x H200 SXM offer with driver >= 580, disk >= ${DISK_GB} GB outside CN"
 IFS='|' read -r OFFER_ID OFFER_DPH OFFER_NAME OFFER_DRIVER OFFER_DISK <<<"$FILTERED"
 echo "OFFER: id=$OFFER_ID dph=\$$OFFER_DPH/h gpu=$OFFER_NAME $OFFER_DRIVER $OFFER_DISK"
 cost_line "$OFFER_DPH" | tee "$OUT/cost.txt"
+if ! python3 - "$OFFER_DPH" "$MAX_MIN" "$MAX_USD" <<'PY'
+import sys
+
+dph, minutes, cap = map(float, sys.argv[1:])
+cost = dph * minutes / 60
+print(
+    f"COST-CAP: ${dph:.2f}/h x {minutes:.0f}m = ${cost:.2f} "
+    + ("OK" if cost <= cap else f"REFUSED (--max-usd ${cap:.2f})")
+)
+sys.exit(0 if cost <= cap else 1)
+PY
+then
+  die "the cheapest matching offer exceeds --max-usd; lower --max-min or raise --max-usd"
+fi
 note "offer id=$OFFER_ID dph=$OFFER_DPH"
 
 CREDIT=$(vastai show user --raw |
@@ -851,10 +1352,38 @@ fi
 
 printf '+ vastai create instance %s --image %s --disk %s --ssh --direct\n' \
   "$OFFER_ID" "$IMAGE" "$DISK_GB"
+# From here on cleanup must look the instance up by label even if this command
+# is interrupted or its response is lost.
+CREATE_ATTEMPTED=1
 CREATE_RC=0
 CREATE_JSON=$(vastai create instance "$OFFER_ID" --image "$IMAGE" --disk "$DISK_GB" \
   --ssh --direct --label "$RUN_ID" --raw) || CREATE_RC=$?
-printf '%s\n' "$CREATE_JSON" >"$OUT/create.json"
+# `create --raw` includes the instance API key. Persist only the fields needed
+# to recover from a lost response; the key must never reach a file or a log.
+CREATE_SANITIZED=$(printf '%s' "$CREATE_JSON" | python3 -c '
+import json
+import sys
+
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    data = {}
+keep = {
+    key: value
+    for key, value in data.items()
+    if "key" not in key.lower() and "secret" not in key.lower()
+}
+redacted = len(keep) != len(data)
+print(json.dumps(keep) + "\t" + ("redacted" if redacted else "clean"))
+')
+CREATE_SAFE=${CREATE_SANITIZED%$'\t'*}
+CREATE_OK_ID=${CREATE_SANITIZED##*$'\t'}
+if [ "$CREATE_OK_ID" = "redacted" ]; then
+  echo "CREATE: instance_api_key redacted from create.json"
+fi
+printf '%s\n' "$CREATE_SAFE" >"$OUT/create.json"
+CREATE_JSON=$CREATE_SAFE
 read -r CREATE_OK CREATE_ID <<<"$(printf '%s' "$CREATE_JSON" | python3 -c '
 import json
 import sys
@@ -875,24 +1404,16 @@ if [ -n "$CREATE_ID" ]; then
 fi
 if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ] || [ "$CREATE_RC" != 0 ]; then
   echo "CREATE: failed rc=$CREATE_RC success=$CREATE_OK; looking up label=$RUN_ID"
-  ORPHANS=$(vastai show instances --raw 2>/dev/null | python3 -c '
-import json
-import sys
-
-try:
-    rows = json.load(sys.stdin)
-except Exception:
-    rows = []
-for row in rows:
-    if str(row.get("label")) == sys.argv[1]:
-        print(row.get("id"))
-' "$RUN_ID" 2>/dev/null || true)
+  ORPHANS=$(lookup_label_ids)
+  # The destroy below is the only one for these ids: cleanup sees
+  # ORPHANS_DESTROYED and only verifies that they are gone.
+  ORPHANS_DESTROYED=1
   for orphan in $ORPHANS; do
     echo "DESTROY-ORPHAN: $orphan"
     vastai destroy instance "$orphan" -y || true
   done
   if [ -z "$INSTANCE_ID" ] && [ -n "$ORPHANS" ]; then
-    INSTANCE_ID=$(echo "$ORPHANS" | head -1)
+    INSTANCE_ID=$(printf '%s\n' "$ORPHANS" | head -1)
     CREATED=1
   fi
   die "create failed (rc=$CREATE_RC success=$CREATE_OK); any label instance was destroyed"
@@ -912,65 +1433,116 @@ echo "WATCHDOG: pid=$WATCHDOG_PID hard destroy at ${MAX_MIN}m"
 printf '+ vastai attach ssh %s <public key>\n' "$INSTANCE_ID"
 vastai attach ssh "$INSTANCE_ID" "$(cat "$SSH_KEY")"
 
+# Endpoint preference: the direct public ip and the 22/tcp HostPort first,
+# because `ssh-url` can return the proxy even with --direct. Every poll also
+# watches the instance state: a box that Vast reports as exited/stopped (or
+# whose intended_status left running) while we wait is a bad host, not a slow
+# boot, and waiting out the retry budget on 4xH200 costs hours of the cap.
+HOST=""
+PORT=""
 URL=""
+ACTUAL=""
+INTENDED=""
+instance_state_ok() {
+  INFO=$(instance_json)
+  IFS='|' read -r PUB_IP PUB_PORT ACTUAL INTENDED MACHINE_ID <<<"$(printf '%s' "$INFO" |
+    python3 "$TMP/instance_info.py")"
+  if [ "$ACTUAL" = "exited" ] || [ "$ACTUAL" = "stopped" ] ||
+    { [ -n "$INTENDED" ] && [ "$INTENDED" != "running" ]; }; then
+    bad_host_exit "$ACTUAL" "$INTENDED"
+  fi
+}
 for ((i = 0; i < SSH_URL_RETRIES; i++)); do
+  instance_state_ok
+  if [ -n "$PUB_IP" ]; then
+    HOST=$PUB_IP
+    PORT=${PUB_PORT:-22}
+    echo "SSH: root@$HOST:$PORT (show instance)"
+    break
+  fi
   URL=$(vastai ssh-url "$INSTANCE_ID" 2>/dev/null || true)
   case "$URL" in
-    ssh://*) break ;;
+    ssh://*)
+      read -r HOST PORT <<<"$(python3 -c \
+        'import sys,urllib.parse as u; p=u.urlparse(sys.stdin.read().strip()); print(p.hostname or "", p.port or "")' \
+        <<<"$URL")"
+      PORT=${PORT:-22}
+      echo "SSH: root@$HOST:$PORT (ssh-url fallback)"
+      ;;
     *) URL="" ;;
   esac
+  [ -n "$HOST" ] && break
   sleep "$SSH_URL_WAIT"
 done
-[ -n "$URL" ] || die "no ssh url after the retry budget"
-read -r HOST PORT <<<"$(python3 -c \
-  'import sys,urllib.parse as u; p=u.urlparse(sys.stdin.read().strip()); print(p.hostname or "", p.port or "")' \
-  <<<"$URL")"
-PORT=${PORT:-22}
-[ -n "$HOST" ] || die "ssh-url returned no host: $URL"
-echo "SSH: root@$HOST:$PORT"
+[ -n "$HOST" ] || die "no ssh endpoint after the retry budget"
 
-ready=0
+READY=0
 for ((i = 0; i < SSH_READY_RETRIES; i++)); do
+  instance_state_ok
   if ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" true 2>/dev/null; then
-    ready=1
+    READY=1
     break
   fi
   sleep "$SSH_READY_WAIT"
 done
-[ "$ready" = 1 ] || die "ssh did not come up"
+[ "$READY" = 1 ] || bad_host_exit "$ACTUAL" "$INTENDED"
+echo "SSH: root@$HOST:$PORT ready"
 
 # The box uses Vast's instance-scoped CONTAINER_API_KEY/CONTAINER_ID; the account
 # key never leaves this machine. pack_overlay.sh needs GNU tools, so --pack can
 # upload a tarball built in Linux before renting.
-printf '+ scp packs, tokenizer and remote script\n'
+#
+# The deadman goes first and before any payload: if this host dies while the
+# packs are uploading, the box still stops its own compute at HARD_DEADLINE.
+printf '+ scp deadman and start it (on-box stop at epoch %s)\n' "$HARD_DEADLINE"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
+scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/deadman.sh" root@"$HOST":/data/deadman.sh
+ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+  "nohup bash /data/deadman.sh '$HARD_DEADLINE' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
+note "deadman started until=$HARD_DEADLINE"
+
+printf '+ scp packs, tokenizer and remote script\n'
 scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" "$TMP/tools.tgz" \
   root@"$HOST":/data/
 if [ -f "$TOKENIZER" ]; then
   scp "${SCP_OPTS[@]}" -P "$PORT" "$TOKENIZER" root@"$HOST":/data/tokenizer.json
 fi
-scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" root@"$HOST":/data/run-remote.sh
+scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
+  "$ROOT/scripts/serve_config.py" root@"$HOST":/data/
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'tar -xzf /data/pack.tgz -C /data/repo && tar -xzf /data/tools.tgz -C /data/repo'
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
 STATUS=""
 DEAD=0
+UNREACHABLE=0
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  ALIVE_RC=0
   ALIVE=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
     "pgrep -f '/data/run-remote.sh' >/dev/null 2>&1 && echo alive || echo gone" \
-    2>/dev/null || echo unknown)
+    2>/dev/null) || ALIVE_RC=$?
   STATUS=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
     'cat /data/STATUS 2>/dev/null || true' 2>/dev/null || true)
   ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
     'tail -n 200 /data/run.log 2>/dev/null' >"$OUT/remote.log" 2>/dev/null || true
   [ -n "$STATUS" ] && break
+  if [ "$ALIVE_RC" -ne 0 ] || [ "$ALIVE" = "unknown" ]; then
+    SSH_FAILS=$((SSH_FAILS + 1))
+    echo "REMOTE: ssh poll failed (${SSH_FAILS}/${SSH_FAIL_LIMIT})"
+    if [ "$SSH_FAILS" -ge "$SSH_FAIL_LIMIT" ]; then
+      UNREACHABLE=1
+      echo "REMOTE: unreachable after ${SSH_FAILS} consecutive ssh failures"
+      break
+    fi
+  else
+    SSH_FAILS=0
+  fi
   if [ "$ALIVE" = "gone" ]; then
     # The remote may have finished between the two ssh calls; check once more.
     sleep 1
@@ -984,6 +1556,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   sleep "$POLL_SECONDS"
 done
 [ "$DEAD" = 0 ] || STATUS="dead"
+[ "$UNREACHABLE" = 0 ] || [ -n "$STATUS" ] || STATUS="unreachable"
 echo "REMOTE: status=${STATUS:-timeout}"
 
 mkdir -p "$OUT"
@@ -1006,6 +1579,7 @@ print(digest.hexdigest())
 PY
 )
   EVIDENCE_PULLED=1
+  EVIDENCE_PRESENT=1
   if [ "$REMOTE_SHA" = "$LOCAL_SHA" ]; then
     echo "EVIDENCE: $OUT/evidence.tgz sha256=$LOCAL_SHA OK"
   else
@@ -1013,6 +1587,7 @@ PY
     echo "EVIDENCE: sha256 MISMATCH remote=$REMOTE_SHA local=$LOCAL_SHA"
   fi
 else
+  EVIDENCE_PRESENT=0
   echo "EVIDENCE: missing (remote produced none)"
 fi
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'touch /data/PULLED' 2>/dev/null || true
@@ -1021,6 +1596,8 @@ if [ -f "$OUT/evidence/run.log" ]; then
   cp "$OUT/evidence/run.log" "$OUT/remote.log"
 fi
 note "remote status=${STATUS:-timeout}"
+[ "$EVIDENCE_PRESENT" = 1 ] ||
+  die "evidence missing even though remote status=${STATUS:-timeout}; nothing was pulled to $OUT"
 [ "$EVIDENCE_OK" = 1 ] || die "evidence sha256 mismatch; evidence in $OUT"
 [ "$STATUS" = "0" ] || die "remote rc=${STATUS:-timeout}; evidence in $OUT"
 echo "AA-SESSION-DONE: out=$OUT"

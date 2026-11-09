@@ -26,10 +26,10 @@ case "$1 $2" in
     cat <<JSON
 [{"id": 111, "num_gpus": 4, "gpu_name": "NVIDIA H200 SXM",
   "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",
-  "rentable": true, "disk_space": 2000, "dph_total": 29.39},
+  "rentable": true, "disk_space": 2000, "dph_total": 29.39, "machine_id": 7},
  {"id": 222, "num_gpus": 4, "gpu_name": "NVIDIA H200 NVL",
   "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",
-  "rentable": true, "disk_space": 2000, "dph_total": 19.0}]
+  "rentable": true, "disk_space": 2000, "dph_total": 19.0, "machine_id": 8}]
 JSON
     ;;
   "show user") echo "{\"credit\": ${AA_FAKE_CREDIT:-500.0}}" ;;
@@ -40,12 +40,33 @@ JSON
       [ "$prev" = "--label" ] && label=$arg
       prev=$arg
     done
-    printf '{"id": 123456, "label": "%s"}\n' "$label" > "$R/instance"
+    # Write first, then optionally hang: models an instance that exists and is
+    # billing while the CLI has not returned yet.
+    {
+      printf '{"id": 123456, "label": "%s", ' "$label"
+      printf '"actual_status": "running", "intended_status": "running", '
+      printf '"public_ipaddr": "127.0.0.1", '
+      printf '"ports": {"22/tcp": [{"HostPort": "2222"}]}, "machine_id": 7}\n'
+    } > "$R/instance"
+    [ -z "${AA_FAKE_CREATE_SLEEP:-}" ] || sleep "$AA_FAKE_CREATE_SLEEP"
     if [ "${AA_FAKE_CREATE_ERROR:-0}" = 1 ]; then exit 1; fi
-    echo '{"success": true, "new_contract": 123456}'
+    echo '{"success": true, "new_contract": 123456, "instance_api_key": "SUPERSECRET"}'
     ;;
   "attach ssh") exit 0 ;;
-  "ssh-url "*) echo "ssh://root@127.0.0.1:2222" ;;
+  "ssh-url "*) [ "${AA_FAKE_NO_SSH_URL:-0}" = 1 ] || echo "ssh://root@127.0.0.1:2222" ;;
+  "show instance")
+    [ -f "$R/instance" ] || exit 1
+    if [ "${AA_FAKE_EXITED:-0}" = 1 ]; then
+      sed -e 's/"actual_status": "running"/"actual_status": "exited"/' \
+        -e 's/"intended_status": "running"/"intended_status": "stopped"/' \
+        "$R/instance"
+    elif [ "${AA_FAKE_NO_PUBLIC_IP:-0}" = 1 ]; then
+      sed 's/"public_ipaddr": "127.0.0.1"/"public_ipaddr": ""/' "$R/instance"
+    else
+      cat "$R/instance"
+    fi
+    ;;
+  "logs "*) echo "vastai logs instance=$2: Authentication refused" ;;
   "show instances")
     if [ -f "$R/instance" ]; then
       sed 's/^/[/; s/$/]/' "$R/instance"
@@ -54,6 +75,9 @@ JSON
     fi
     ;;
   "destroy instance")
+    [ "${AA_FAKE_NO_DESTROY:-0}" = 1 ] && exit 0
+    echo "$3" >> "$R/destroy.log"
+    [ -z "${AA_FAKE_DESTROY_SLEEP:-}" ] || sleep "$AA_FAKE_DESTROY_SLEEP"
     if [ "${AA_FAKE_DESTROY_FAIL:-0}" = 1 ]; then exit 1; fi
     rm -f "$R/instance"
     exit 0
@@ -66,17 +90,27 @@ SSH = r"""#!/usr/bin/env bash
 R=${AA_FAKE_REMOTE:?}
 cmd="${!#}"
 echo "ssh $cmd" >> "$R/ssh.log"
+# A box whose sshd refuses every connection (bad authorized_keys ownership).
+if [ "${AA_FAKE_SSH_REFUSED:-0}" = 1 ]; then exit 255; fi
+# A host that stops answering only after the remote was launched.
+if [ "${AA_FAKE_UNREACHABLE:-0}" = 1 ] && [ -f "$R/launched" ]; then exit 255; fi
 case "$cmd" in
   *"cat /data/STATUS"*) [ -f "$R/STATUS" ] && cat "$R/STATUS"; exit 0 ;;
   *"tail -n 200 /data/run.log"*) [ -f "$R/run.log" ] && cat "$R/run.log"; exit 0 ;;
-  *"test -f /data/evidence.tgz"*) [ -f "$R/evidence.tgz" ] && exit 0; exit 1 ;;
+  *"test -f /data/evidence.tgz"*)
+    [ "${AA_FAKE_NO_EVIDENCE:-0}" = 1 ] && exit 1
+    [ -f "$R/evidence.tgz" ] && exit 0
+    exit 1
+    ;;
   *"touch /data/PULLED"*) touch "$R/PULLED"; exit 0 ;;
   *"pgrep -f"*)
     if [ "${AA_FAKE_REMOTE_DIES:-0}" = 1 ]; then echo gone; else echo alive; fi
     exit 0
     ;;
   *"test -f /data/STATUS"*) [ -f "$R/STATUS" ] && exit 0; exit 1 ;;
+  *"nohup bash /data/deadman.sh"*) echo DEADMAN-STARTED; exit 0 ;;
   *"nohup timeout"*)
+    touch "$R/launched"
     if [ "${AA_FAKE_STATUS:-0}" != hold ] && [ ! -f "$R/STATUS" ]; then
       printf '%s\n' "${AA_FAKE_STATUS:-0}" > "$R/STATUS"
     fi
@@ -89,6 +123,12 @@ esac
 
 SCP = r"""#!/usr/bin/env bash
 R=${AA_FAKE_REMOTE:?}
+# Only the payload upload hangs (the deadman must go first).
+case "$*" in
+  *pack.tgz* | *tools.tgz*)
+    [ -z "${AA_FAKE_SCP_SLEEP:-}" ] || sleep "$AA_FAKE_SCP_SLEEP"
+    ;;
+esac
 dest="${!#}"
 src=""
 for a in "$@"; do case "$a" in root@*:*) src="${a#*:}" ;; esac; done
@@ -111,6 +151,42 @@ esac
 def _write(path: Path, text: str, mode: int = 0o755) -> None:
     path.write_text(text)
     path.chmod(mode)
+
+
+def full_sha() -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+
+def build_pack(
+    tmp_path: Path, rev: str | None = None, name: str = "fake-pack.tgz"
+) -> Path:
+    """A pack_overlay.sh-shaped tarball: overlay.list plus the replay inputs.
+
+    The replay reads superinfer/reports/data/real-load/{histories.json.gz,
+    manifest.json}; pack_overlay.sh ships all of superinfer/, so the fake pack
+    carries them at their real sha256 values.
+    """
+    source = tmp_path / f"pack-src-{name}"
+    (source / "superinfer/align").mkdir(parents=True, exist_ok=True)
+    (source / "superinfer/reports/data/real-load").mkdir(parents=True, exist_ok=True)
+    (source / "superinfer/align/overlay.list").write_text(
+        f"# rev {rev or full_sha()}\n# base deadbeef\n"
+    )
+    for rel in (
+        "superinfer/align/node_check.sh",
+        "superinfer/reports/data/real-load/histories.json.gz",
+        "superinfer/reports/data/real-load/manifest.json",
+    ):
+        (source / rel).write_bytes((REPO / rel).read_bytes())
+    pack = tmp_path / name
+    subprocess.run(
+        ["tar", "czf", str(pack), "-C", str(source), "."],
+        check=True,
+        timeout=120,
+    )
+    return pack
 
 
 @pytest.fixture
@@ -141,8 +217,7 @@ def harness(tmp_path):
     digest = hashlib.sha256((remote / "evidence.tgz").read_bytes()).hexdigest()
     (remote / "evidence.tgz.sha256").write_text(f"{digest}  evidence.tgz\n")
 
-    pack = tmp_path / "fake-pack.tgz"
-    pack.write_text("not a real pack\n")
+    pack = build_pack(tmp_path)
     ssh_key = tmp_path / "key.pub"
     ssh_key.write_text("ssh-ed25519 AAAAtest\n")
     tokenizer = tmp_path / "tokenizer.json"
@@ -167,6 +242,7 @@ def launcher_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
             "AA_TOKENIZER": str(h.tokenizer),
             "AA_POLL_SECONDS": "0",
             "AA_DEADLINE_SECONDS": "3",
+            "AA_SKIP_TOKENIZER_CHECK": "1",
             "SSH_KEY": str(h.ssh_key),
         }
     )
@@ -204,6 +280,51 @@ def calls(h: SimpleNamespace, name: str) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
 
 
+def spawn_launcher(
+    h: SimpleNamespace, *extra_args: str, env: dict | None = None
+) -> subprocess.Popen:
+    return subprocess.Popen(
+        [
+            "bash",
+            str(LAUNCHER),
+            "--max-min",
+            "20",
+            "--pack",
+            str(h.pack),
+            "--out-dir",
+            str(h.out),
+            "--run-id",
+            "run",
+            *extra_args,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env or launcher_env(h),
+        start_new_session=True,
+    )
+
+
+def wait_for(predicate, timeout: float = 30) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def interrupt(process: subprocess.Popen, sig: int = signal.SIGINT) -> tuple[str, int]:
+    os.killpg(process.pid, sig)
+    out, _ = process.communicate(timeout=90)
+    return out, process.returncode
+
+
+def destroy_ids(h: SimpleNamespace) -> list[str]:
+    log = h.remote / "destroy.log"
+    return log.read_text().split() if log.exists() else []
+
+
 def test_dry_run_makes_no_vastai_call_and_prints_the_plan(harness):
     result = run_launcher(harness, "--dry-run", env=launcher_env(harness))
     assert result.returncode == 0, result.stderr
@@ -233,6 +354,15 @@ def test_print_remote_emits_only_the_remote_script(harness):
     assert calls(harness, "vastai") == []
 
 
+def test_print_deadman_emits_the_on_box_stop_script(harness):
+    result = run_launcher(harness, "--print-deadman", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("#!/usr/bin/env bash")
+    assert "vastai stop instance" in result.stdout
+    assert "DEADMAN: PASS" in result.stdout
+    assert calls(harness, "vastai") == []
+
+
 def test_success_creates_runs_evidence_and_destroys_in_order(harness):
     result = run_launcher(harness, "--yes", env=launcher_env(harness))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -242,8 +372,9 @@ def test_success_creates_runs_evidence_and_destroys_in_order(harness):
     log = calls(harness, "vastai")
     create = next(i for i, line in enumerate(log) if "create instance" in line)
     destroy = next(i for i, line in enumerate(log) if "destroy instance" in line)
-    listed = next(i for i, line in enumerate(log) if "show instances" in line)
-    assert create < destroy < listed
+    # cleanup looks the label up before destroying, then verifies afterwards
+    listed_after = max(i for i, line in enumerate(log) if "show instances" in line)
+    assert create < destroy < listed_after
     assert "OFFER: id=111" in result.stdout  # the NVL row is filtered out
     assert "CREDIT: $500.00; cap $9.80; OK" in result.stdout
 
@@ -390,8 +521,101 @@ def test_create_error_destroys_the_label_instance(harness):
     assert "DESTROY-ORPHAN: 123456" in result.stdout
     log = calls(harness, "vastai")
     assert any("show instances" in line for line in log)
-    assert any("destroy instance 123456" in line for line in log)
-    assert not any("create instance" in line and "label" not in line for line in log)
+    # Exactly one destroy: the create-error path owns it and cleanup only checks.
+    destroys = [line for line in calls(harness, "vastai") if "destroy instance" in line]
+    assert destroys == ["vastai destroy instance 123456 -y"], destroys
+    assert "CLEANUP: DESTROYED instance=123456" in result.stdout
+
+
+def test_success_destroys_exactly_once(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    destroys = [line for line in calls(harness, "vastai") if "destroy instance" in line]
+    assert destroys == ["vastai destroy instance 123456 -y"], destroys
+
+
+def test_the_deadman_starts_before_any_payload_upload(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    ssh_lines = calls(harness, "ssh")
+    deadman = next(
+        i for i, line in enumerate(ssh_lines) if "nohup bash /data/deadman.sh" in line
+    )
+    launch = next(i for i, line in enumerate(ssh_lines) if "nohup timeout" in line)
+    assert deadman < launch
+    assert "DEADMAN-STARTED" in result.stdout
+
+
+def test_an_offer_above_the_usd_cap_is_refused_before_create(harness):
+    result = run_launcher(harness, "--yes", "--max-usd", "5", env=launcher_env(harness))
+    assert result.returncode != 0
+    assert "COST-CAP:" in result.stdout and "REFUSED" in result.stdout
+    assert "exceeds --max-usd" in result.stderr
+    assert not any("create instance" in line for line in calls(harness, "vastai"))
+
+
+def test_a_pack_without_overlay_list_is_refused_before_renting(harness):
+    bad = harness.tmp / "bad-pack.tgz"
+    bad.write_text("not a pack\n")
+    subprocess.run(
+        ["tar", "czf", str(bad), "-C", str(harness.tmp), "bad-pack.tgz"],
+        check=True,
+    )
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--pack",
+        str(bad),
+        env=launcher_env(harness),
+    )
+    assert result.returncode != 0
+    assert "no superinfer/align/overlay.list" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_a_pack_from_another_commit_is_refused(harness):
+    other = build_pack(harness.tmp, rev="deadbeef", name="other-pack.tgz")
+    result = run_launcher(
+        harness, "--yes", "--pack", str(other), env=launcher_env(harness)
+    )
+    assert result.returncode != 0
+    assert "rebuild the pack from this commit" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_a_tokenizer_that_does_not_match_the_manifest_is_refused(harness):
+    env = launcher_env(harness)
+    env.pop("AA_SKIP_TOKENIZER_CHECK")
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "tokenizer sha256" in result.stdout + result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_missing_evidence_with_status_zero_exits_nonzero(harness):
+    result = run_launcher(
+        harness, "--yes", env=launcher_env(harness, AA_FAKE_NO_EVIDENCE="1")
+    )
+    assert result.returncode != 0
+    assert "EVIDENCE: missing" in result.stdout
+    assert "evidence missing even though remote status=0" in result.stderr
+    assert any("destroy instance" in line for line in calls(harness, "vastai"))
+
+
+def test_an_unreachable_host_fails_after_consecutive_ssh_failures(harness):
+    env = launcher_env(
+        harness,
+        AA_POLL_SECONDS="0",
+        AA_DEADLINE_SECONDS="120",
+        AA_FAKE_STATUS="hold",
+        AA_FAKE_UNREACHABLE="1",
+        AA_SSH_FAIL_LIMIT="3",
+    )
+    result = run_launcher(harness, "--yes", env=env, timeout=60)
+    assert result.returncode != 0
+    assert "REMOTE: unreachable after 3 consecutive ssh failures" in result.stdout
+    assert "REMOTE: status=unreachable" in result.stdout
+    assert any("destroy instance" in line for line in calls(harness, "vastai"))
 
 
 def test_a_dead_remote_fails_fast_and_destroys(harness):
@@ -439,3 +663,183 @@ def test_success_records_the_pack_sha(harness):
     assert result.returncode == 0, result.stdout + result.stderr
     sha = (harness.out / "run/pack.sha256").read_text().split()[0]
     assert len(sha) == 64 and "PACK: sha256=" + sha in result.stdout
+
+
+def test_ctrl_c_during_create_destroys_the_label_instance_once(harness):
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_SLEEP="30",
+        AA_FAKE_STATUS="hold",
+        AA_DEADLINE_SECONDS="120",
+    )
+    process = spawn_launcher(harness, "--yes", env=env)
+    try:
+        assert wait_for(lambda: (harness.remote / "instance").exists())
+        out, _ = interrupt(process)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert "CLEANUP: DESTROYED instance=123456" in out
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_ctrl_c_while_waiting_for_ssh_destroys_once(harness):
+    env = launcher_env(
+        harness,
+        AA_FAKE_SSH_REFUSED="1",
+        AA_SSH_READY_RETRIES="1000",
+        AA_SSH_READY_WAIT="1",
+        AA_DEADLINE_SECONDS="120",
+    )
+    process = spawn_launcher(harness, "--yes", env=env)
+    try:
+        assert wait_for(lambda: any(" true" in line for line in calls(harness, "ssh")))
+        time.sleep(0.3)
+        out, _ = interrupt(process)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert "CLEANUP: DESTROYED instance=123456" in out
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_ctrl_c_during_upload_leaves_the_deadman_running(harness):
+    env = launcher_env(
+        harness,
+        AA_FAKE_SCP_SLEEP="30",
+        AA_FAKE_STATUS="hold",
+        AA_DEADLINE_SECONDS="120",
+    )
+    process = spawn_launcher(harness, "--yes", env=env)
+    try:
+        assert wait_for(
+            lambda: any("deadman.sh" in line for line in calls(harness, "ssh"))
+        )
+        time.sleep(0.3)
+        out, _ = interrupt(process)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert "CLEANUP: DESTROYED instance=123456" in out
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_a_killed_launcher_leaves_the_deadman_watching(harness):
+    env = launcher_env(
+        harness,
+        AA_FAKE_SCP_SLEEP="30",
+        AA_FAKE_STATUS="hold",
+        AA_DEADLINE_SECONDS="120",
+    )
+    process = spawn_launcher(harness, "--yes", env=env)
+    try:
+        assert wait_for(
+            lambda: any("deadman.sh" in line for line in calls(harness, "ssh"))
+        )
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    # No local cleanup can run after SIGKILL; the on-box deadman was the only
+    # protection started, and it was started before any payload upload.
+    assert (harness.remote / "instance").exists()
+    assert not (harness.remote / "destroy.log").exists()
+
+
+def test_a_reentrant_cleanup_destroys_only_once(harness):
+    env = launcher_env(
+        harness,
+        AA_POLL_SECONDS="1",
+        AA_DEADLINE_SECONDS="120",
+        AA_FAKE_STATUS="hold",
+        AA_FAKE_DESTROY_SLEEP="2",
+    )
+    process = spawn_launcher(harness, "--yes", env=env)
+    try:
+        assert wait_for(
+            lambda: any("nohup timeout" in line for line in calls(harness, "ssh"))
+        )
+        time.sleep(0.3)
+        os.killpg(process.pid, signal.SIGINT)
+        time.sleep(0.3)
+        os.killpg(process.pid, signal.SIGINT)
+        out, _ = process.communicate(timeout=90)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert "CLEANUP: DESTROYED" in out
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_the_direct_public_ip_is_preferred_over_ssh_url(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SSH: root@127.0.0.1:2222 (show instance)" in result.stdout
+    assert not any("ssh-url" in line for line in calls(harness, "vastai"))
+
+
+def test_ssh_url_is_the_fallback_without_a_public_ip(harness):
+    result = run_launcher(
+        harness, "--yes", env=launcher_env(harness, AA_FAKE_NO_PUBLIC_IP="1")
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SSH: root@127.0.0.1:2222 (ssh-url fallback)" in result.stdout
+
+
+def test_an_instance_reported_exited_is_a_bad_host(harness):
+    result = run_launcher(
+        harness, "--yes", env=launcher_env(harness, AA_FAKE_EXITED="1")
+    )
+    assert result.returncode == 6
+    assert "BAD-HOST: instance=123456 actual=exited intended=stopped" in result.stdout
+    assert (harness.out / "run/vastai-logs.txt").is_file()
+    assert destroy_ids(harness) == ["123456"]
+    bad = (harness.out / "bad-hosts.txt").read_text().split()
+    assert bad == ["7"]
+
+
+def test_the_excluded_machine_is_not_offered_again(harness):
+    result = run_launcher(
+        harness, "--yes", env=launcher_env(harness, AA_FAKE_EXITED="1")
+    )
+    assert result.returncode == 6
+    creates = [line for line in calls(harness, "vastai") if "create instance" in line]
+    assert len(creates) == 1
+    retry = run_launcher(
+        harness,
+        "--yes",
+        "--run-id",
+        "retry",
+        env=launcher_env(harness),
+    )
+    assert retry.returncode != 0
+    assert "no 4x H200 SXM offer" in retry.stderr
+    assert (
+        len([line for line in calls(harness, "vastai") if "create instance" in line])
+        == 1
+    )
+
+
+def test_ssh_refused_after_running_exits_six_with_logs(harness):
+    env = launcher_env(
+        harness,
+        AA_FAKE_SSH_REFUSED="1",
+        AA_SSH_READY_RETRIES="2",
+        AA_SSH_READY_WAIT="0",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode == 6
+    assert "BAD-HOST:" in result.stdout
+    assert (harness.out / "run/vastai-logs.txt").read_text().strip()
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_create_json_never_contains_the_instance_api_key(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    create = (harness.out / "run/create.json").read_text()
+    assert "instance_api_key" not in create
+    assert "SUPERSECRET" not in create
+    assert "SUPERSECRET" not in result.stdout + result.stderr
+    assert "CREATE: instance_api_key redacted" in result.stdout
