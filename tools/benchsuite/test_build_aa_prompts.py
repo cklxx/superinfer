@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -29,11 +30,14 @@ def _load(name: str, path: Path):
 build = _load("build_aa_prompts", BUILDER)
 
 
+def _payload(bucket: str) -> bytes:
+    return gzip.decompress((DATA / build.BUCKET_FILES[bucket]).read_bytes())
+
+
 def _rows(bucket: str) -> list[dict]:
-    path = DATA / build.BUCKET_FILES[bucket]
     return [
         json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in _payload(bucket).decode().splitlines()
         if line.strip()
     ]
 
@@ -78,7 +82,8 @@ def test_manifest_pins_files_and_labels_our_output_lengths():
     for bucket, target, count, output_tokens in build.BUCKETS:
         record = manifest["buckets"][bucket]
         path = DATA / record["file"]
-        payload = path.read_bytes()
+        compressed = path.read_bytes()
+        payload = gzip.decompress(compressed)
         assert record["prompts"] == count
         assert record["target_input_tokens"] == target
         assert record["output_tokens"] == output_tokens
@@ -88,14 +93,19 @@ def test_manifest_pins_files_and_labels_our_output_lengths():
             "max": target,
         }
         assert "current methodology" in record["output_tokens_note"]
-        assert hashlib.sha256(payload).hexdigest() == record["sha256"]
-        assert len(payload) == record["bytes"]
+        assert hashlib.sha256(compressed).hexdigest() == record["compressed_sha256"]
+        assert hashlib.sha256(payload).hexdigest() == record["uncompressed_sha256"]
+        assert len(compressed) == record["compressed_bytes"]
+        assert len(payload) == record["uncompressed_bytes"]
         assert record["prompts_sha256"] == build.prompts_sha256(_rows(bucket))
 
 
-def test_the_shipped_files_are_not_large():
+def test_the_shipped_files_are_small_and_gzip_is_deterministic():
     total = sum((DATA / name).stat().st_size for name in build.BUCKET_FILES.values())
-    assert total < 10_000_000
+    assert total < 3_000_000
+    for bucket in build.BUCKET_FILES:
+        compressed = (DATA / build.BUCKET_FILES[bucket]).read_bytes()
+        assert build.gzip_bytes(gzip.decompress(compressed)) == compressed
 
 
 def test_check_only_mode_rebuilds_and_passes():

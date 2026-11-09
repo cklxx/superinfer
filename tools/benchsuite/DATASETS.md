@@ -264,11 +264,11 @@ repository at the pinned commit `c6a7d08e4fb055e27d65198513c5897ffbc2a193`
 (Apache-2.0). They replace random-token prompts in the AA performance cells, so
 the input is real source text at a known length.
 
-| file | prompts | input tokens | `output_tokens` |
-| --- | --- | --- | --- |
-| `aa-prompts-1k.jsonl` | 64 | 1,000 | 1,000 |
-| `aa-prompts-10k.jsonl` | 32 | 10,000 | 1,500 |
-| `aa-prompts-100k.jsonl` | 16 | 100,000 | 2,000 |
+| file | prompts | input tokens | `output_tokens` | compressed bytes | uncompressed bytes |
+| --- | --- | --- | --- | --- | --- |
+| `aa-prompts-1k.jsonl.gz` | 64 | 1,000 | 1,000 | 63,967 | 257,080 |
+| `aa-prompts-10k.jsonl.gz` | 32 | 10,000 | 1,500 | 285,170 | 1,282,819 |
+| `aa-prompts-100k.jsonl.gz` | 16 | 100,000 | 2,000 | 1,391,090 | 6,484,285 |
 
 Each row is the schema `vllm bench serve` accepts for
 `--dataset-name custom`: `{"prompt": "...", "output_tokens": N}`. The prompt is
@@ -280,13 +280,17 @@ fixed answer length**, chosen to make the three cells comparable; AA's current
 methodology does not state 1000/1500/2000 answer-token minimums, so do not label
 them as AA settings.
 
-`CustomDataset` only accepts `.jsonl` (not `.gz`), so the files are committed
-uncompressed (about 8 MB total). Run a cell with:
+`CustomDataset` only accepts `.jsonl`, so decompress a file before handing it to
+`vllm bench serve`. gzip is deterministic (`mtime=0`, no embedded filename,
+level 9); the three files are 1.74 MB compressed versus 8.02 MB uncompressed.
+superinfer-32's sweep driver already decompresses `.jsonl.gz` to a temporary
+`.jsonl` path. Run a cell with:
 
 ```bash
+gunzip -c tools/benchsuite/data/aa-prompts-1k.jsonl.gz > /tmp/aa-prompts-1k.jsonl
 vllm bench serve --backend openai-chat --model <model> \
   --dataset-name custom \
-  --dataset-path tools/benchsuite/data/aa-prompts-1k.jsonl \
+  --dataset-path /tmp/aa-prompts-1k.jsonl \
   --custom-output-len 1000 --skip-chat-template --num-prompts 64
 ```
 
@@ -295,9 +299,10 @@ vllm bench serve --backend openai-chat --model <model> \
 counts describe.
 
 `aa-prompts.manifest.json` pins the source revision, tokenizer SHA256, the
-SHA256 and byte size of every file, the tokenizer count of every prompt, and a
-`prompts_sha256` of the concatenated prompt text. `--check-only` verifies those
-pins and rebuilds all prompts from the pinned revision to prove determinism.
+compressed and uncompressed SHA256/byte size of every file, the tokenizer count
+of every prompt, and a `prompts_sha256` of the concatenated prompt text.
+`--check-only` verifies both hashes, re-gzips to prove determinism, and rebuilds
+all prompts from the pinned revision.
 
 ```bash
 .venv/bin/python tools/benchsuite/build/build_aa_prompts.py

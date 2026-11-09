@@ -7,14 +7,15 @@ sets at 1K, 10K and 100K input tokens from this repository at a pinned commit, c
 with the DeepSeek-V4.1-Flash tokenizer. Each prompt is real Apache-2.0 source with an
 instruction that asks for an exhaustive answer.
 
-Rows are plain JSONL in the ``vllm bench serve`` custom-dataset format::
+Rows are JSONL in the ``vllm bench serve`` custom-dataset format::
 
     {"prompt": "...", "output_tokens": 1000}
 
 ``output_tokens`` is our fixed answer length for the set (1K: 1000, 10K: 1500,
 100K: 2000). AA's current methodology does not state these minimums; do not label them
-as AA settings. ``CustomDataset`` only accepts ``.jsonl``, so the files are not gzipped;
-pass ``--skip-chat-template`` to send the prompt text unchanged.
+as AA settings. The files are deterministic gzip (mtime=0, level 9, no filename) to keep
+the repo small; decompress to a ``.jsonl`` path before ``vllm bench serve``, which only
+accepts ``.jsonl``, and pass ``--skip-chat-template`` to send the text unchanged.
 
     .venv/bin/python tools/benchsuite/build/build_aa_prompts.py
     .venv/bin/python tools/benchsuite/build/build_aa_prompts.py --check-only
@@ -23,7 +24,9 @@ pass ``--skip-chat-template`` to send the prompt text unchanged.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -46,7 +49,7 @@ BUCKETS = (
     ("10k", 10_000, 32, 1_500),
     ("100k", 100_000, 16, 2_000),
 )
-BUCKET_FILES = {bucket: f"aa-prompts-{bucket}.jsonl" for bucket, *_ in BUCKETS}
+BUCKET_FILES = {bucket: f"aa-prompts-{bucket}.jsonl.gz" for bucket, *_ in BUCKETS}
 OUTPUT_TOKENS_NOTE = (
     "our fixed answer length for this prompt set; AA's current methodology does "
     "not state 1000/1500/2000 answer-token minimums"
@@ -204,6 +207,14 @@ def rows_payload(rows: list[dict]) -> bytes:
     ).encode()
 
 
+def gzip_bytes(payload: bytes) -> bytes:
+    """Deterministic gzip: mtime=0, no filename, fixed compression level."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0, compresslevel=9) as handle:
+        handle.write(payload)
+    return buffer.getvalue()
+
+
 def prompts_sha256(rows: list[dict]) -> str:
     return sha256_bytes("\n".join(row["prompt"] for row in rows).encode())
 
@@ -269,11 +280,18 @@ def check_shipped(out_dir: Path, tokenizer: Tokenizer | None) -> int:
         if not path.exists():
             failures.append(f"{bucket}: missing {path.name}")
             continue
-        payload = path.read_bytes()
-        if sha256_bytes(payload) != record["sha256"]:
-            failures.append(f"{bucket}: sha256 mismatch")
-        if len(payload) != record["bytes"]:
-            failures.append(f"{bucket}: bytes mismatch")
+        compressed = path.read_bytes()
+        if sha256_bytes(compressed) != record["compressed_sha256"]:
+            failures.append(f"{bucket}: compressed sha256 mismatch")
+        if len(compressed) != record["compressed_bytes"]:
+            failures.append(f"{bucket}: compressed bytes mismatch")
+        payload = gzip.decompress(compressed)
+        if sha256_bytes(payload) != record["uncompressed_sha256"]:
+            failures.append(f"{bucket}: uncompressed sha256 mismatch")
+        if len(payload) != record["uncompressed_bytes"]:
+            failures.append(f"{bucket}: uncompressed bytes mismatch")
+        if gzip_bytes(payload) != compressed:
+            failures.append(f"{bucket}: gzip is not deterministic")
         rows = [
             json.loads(line) for line in payload.decode().splitlines() if line.strip()
         ]
@@ -342,12 +360,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "output_tokens_note": OUTPUT_TOKENS_NOTE,
         "buckets": {},
+        "gzip": {"mtime": 0, "compresslevel": 9, "filename": None},
         "vllm_bench": {
             "dataset_name": "custom",
             "skip_chat_template": True,
             "custom_output_len": "overrides output_tokens per bucket",
             "note": (
-                "CustomDataset accepts .jsonl only; use the files in this directory"
+                "CustomDataset accepts .jsonl only; decompress each .jsonl.gz to a "
+                ".jsonl path before vllm bench serve"
             ),
         },
     }
@@ -359,8 +379,9 @@ def main(argv: list[str] | None = None) -> int:
         if errors:
             raise PromptError("\n".join(errors[:20]))
         payload = rows_payload(rows)
+        compressed = gzip_bytes(payload)
         name = BUCKET_FILES[bucket]
-        (args.out_dir / name).write_bytes(payload)
+        (args.out_dir / name).write_bytes(compressed)
         manifest["buckets"][bucket] = {
             "file": name,
             "prompts": count,
@@ -370,14 +391,19 @@ def main(argv: list[str] | None = None) -> int:
             ),
             "output_tokens": output_tokens,
             "output_tokens_note": OUTPUT_TOKENS_NOTE,
-            "sha256": sha256_bytes(payload),
-            "bytes": len(payload),
+            "compressed_sha256": sha256_bytes(compressed),
+            "uncompressed_sha256": sha256_bytes(payload),
+            "compressed_bytes": len(compressed),
+            "uncompressed_bytes": len(payload),
             "prompts_sha256": prompts_sha256(rows),
         }
         print(
             f"BENCHSUITE: aa-prompts bucket={bucket} prompts={count} "
             f"tokens={target_tokens} output_tokens={output_tokens} "
-            f"bytes={len(payload)} sha256={sha256_bytes(payload)[:16]}"
+            f"compressed_bytes={len(compressed)} "
+            f"uncompressed_bytes={len(payload)} "
+            f"compressed_sha256={sha256_bytes(compressed)[:16]} "
+            f"uncompressed_sha256={sha256_bytes(payload)[:16]}"
         )
     manifest_path = args.out_dir / MANIFEST
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

@@ -175,6 +175,28 @@ replayed task.
 - **Safety.** The corpus contains recorded shell commands. Never execute them; only send
   the recorded text to a model endpoint.
 
+## Closed-loop limitation and the AA multi-turn figure
+
+The trace histories are plain `user`/`assistant` text: there is no `tool` role
+and no `tool_call_id`, so replacing the recorded assistant message cannot leave
+a dangling tool call. But the trace's next user message is an OBSERVATION
+written in response to the **recorded** assistant turn, not to the model's
+actual reply. Closed loop appends the server's reply and then that recorded user
+message. The session therefore measures serving behaviour on a real growing
+prefix — the model's own output is cached and its prefix is reused — but it is
+**not a faithful agent trajectory**: the observation no longer answers what the
+model just said, and each turn's output length is the model's, not the trace's.
+
+For the AA multi-turn speed figure, the GPU plan should use **closed loop with
+`max_tokens=replay_max_tokens` and `ignore_eos=true`**. The prefix is real, so
+the provider's `cached_tokens` is meaningful; fixing each turn's output length
+to the recorded length keeps the work per turn comparable across stacks and
+repeats. The generated text is still the model's, not the trace's. Open loop
+remains the conservative control: every input is frozen to the trace, but the
+cache hit is a lower bound because the model's own replies never enter the next
+request. Neither mode is a faithful SWE-smith task replay, and neither should be
+published as one.
+
 ## MODEL: full-replay wall time on the served 4×H200 stack
 
 **This is a MODEL, not a measurement.** It combines the trace's token totals with rates
@@ -215,3 +237,8 @@ sweep cells and the output ratio includes TTFT and prefill, so c=8 is a throughp
 bound, not a schedule. The 93 sessions range from 1 to 31 turns and 33 to 13,249 output
 tokens, so the makespan at c=8 may be set by the longest session. Server
 startup/compilation and the CPU-only verification pass are excluded.
+
+The plan is closed loop (see above). The input totals in this table are the recorded
+trace prefixes, so actual closed-loop input can differ slightly when the model's
+replies re-tokenize differently from the recorded assistant text; `max_tokens` and
+`ignore_eos` keep the per-turn output work fixed.

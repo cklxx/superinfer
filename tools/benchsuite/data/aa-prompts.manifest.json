@@ -1,52 +1,63 @@
 {
   "buckets": {
     "100k": {
-      "bytes": 6484285,
-      "file": "aa-prompts-100k.jsonl",
+      "compressed_bytes": 1391090,
+      "compressed_sha256": "16c6099686ad4314e34b12bc0de1ccab7c63e9d94bdcab0e4c3571106b73975b",
+      "file": "aa-prompts-100k.jsonl.gz",
       "output_tokens": 2000,
       "output_tokens_note": "our fixed answer length for this prompt set; AA's current methodology does not state 1000/1500/2000 answer-token minimums",
       "prompts": 16,
       "prompts_sha256": "77482ff65d77714b05f43df17f589bfc276164d930be2a26ad7b5e7496a48ca2",
-      "sha256": "e47417ba4a285c48f5a0179d7d4734d92c454b590e9b0cb401dbedd63aaf4672",
       "target_input_tokens": 100000,
       "tokens": {
         "max": 100000,
         "min": 100000,
         "p50": 100000
-      }
+      },
+      "uncompressed_bytes": 6484285,
+      "uncompressed_sha256": "e47417ba4a285c48f5a0179d7d4734d92c454b590e9b0cb401dbedd63aaf4672"
     },
     "10k": {
-      "bytes": 1282819,
-      "file": "aa-prompts-10k.jsonl",
+      "compressed_bytes": 285170,
+      "compressed_sha256": "49df5e62216554f184a39ddb898a4caceec70313db72a1390de5f1240ddb3cfc",
+      "file": "aa-prompts-10k.jsonl.gz",
       "output_tokens": 1500,
       "output_tokens_note": "our fixed answer length for this prompt set; AA's current methodology does not state 1000/1500/2000 answer-token minimums",
       "prompts": 32,
       "prompts_sha256": "9f25549f8489cd7ad1b2ba2d83da1b21197da09a085d7ec101ca4fd82c683a62",
-      "sha256": "8ebb5fe255e7310bfe23273ec8f2ad4448ce813bdbbfe051a285e1390a1259d8",
       "target_input_tokens": 10000,
       "tokens": {
         "max": 10000,
         "min": 10000,
         "p50": 10000
-      }
+      },
+      "uncompressed_bytes": 1282819,
+      "uncompressed_sha256": "8ebb5fe255e7310bfe23273ec8f2ad4448ce813bdbbfe051a285e1390a1259d8"
     },
     "1k": {
-      "bytes": 257080,
-      "file": "aa-prompts-1k.jsonl",
+      "compressed_bytes": 63967,
+      "compressed_sha256": "b35f05d9ae61bbf8c1041c59db018d3193dc1bbf39e630fca7e0cbc9133841b9",
+      "file": "aa-prompts-1k.jsonl.gz",
       "output_tokens": 1000,
       "output_tokens_note": "our fixed answer length for this prompt set; AA's current methodology does not state 1000/1500/2000 answer-token minimums",
       "prompts": 64,
       "prompts_sha256": "725bff8e29aecdf0d25d813471805aee295038f47a70af01153f27f3586b494e",
-      "sha256": "7abf88c94b6276e74d9686a04b5b90ded7a0b423719adfb2bcd0f4d27d901a04",
       "target_input_tokens": 1000,
       "tokens": {
         "max": 1000,
         "min": 1000,
         "p50": 1000
-      }
+      },
+      "uncompressed_bytes": 257080,
+      "uncompressed_sha256": "7abf88c94b6276e74d9686a04b5b90ded7a0b423719adfb2bcd0f4d27d901a04"
     }
   },
   "generator": "tools/benchsuite/build/build_aa_prompts.py",
+  "gzip": {
+    "compresslevel": 9,
+    "filename": null,
+    "mtime": 0
+  },
   "instruction": "Instruction: The following is a real excerpt from the vLLM codebase at a pinned commit. Write an extremely detailed engineering analysis of it: trace the control flow, explain the data structures and concurrency model, identify failure modes and performance bottlenecks, and propose concrete tests. Be exhaustive and do not stop early.\n\nCode excerpt:\n",
   "license": "Apache-2.0",
   "note": "Fixed-length real-text speed prompts. output_tokens is our fixed answer length, not an AA setting.",
@@ -59,7 +70,7 @@
   "vllm_bench": {
     "custom_output_len": "overrides output_tokens per bucket",
     "dataset_name": "custom",
-    "note": "CustomDataset accepts .jsonl only; use the files in this directory",
+    "note": "CustomDataset accepts .jsonl only; decompress each .jsonl.gz to a .jsonl path before vllm bench serve",
     "skip_chat_template": true
   }
 }
