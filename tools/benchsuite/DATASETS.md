@@ -44,6 +44,11 @@ The runner reads canonical row keys directly; the `fields` mapping in
 values. Workload `category` identifies the AA v5 proxy; row `category` identifies
 the source task family (for example math rows belong to the science proxy).
 
+Datasets may add specific fields, documented with the dataset. The long-context
+repo-qa rows add `bucket`, `depth`, `tokens`, `kind`, `entity`, `param`,
+`needle_file`, `distractor_file`, `distractor_excerpt`, and `wrong_answer` for
+provenance and validation; the runner ignores them.
+
 ### Numeric references
 
 `score_numeric` takes the **last** number in the model output. By default it
@@ -191,3 +196,103 @@ Citations: AIMO validation sets derive from AoPS competition problems
 (Apache-2.0, project-numina). SciBench: Wang et al., *SciBench: Evaluating
 College-Level Scientific Problem-Solving Abilities of Large Language Models*,
 ICML 2024; data MIT-licensed by the upstream authors.
+
+## Long-context repo-qa set
+
+`build/build_repo_qa.py` builds four gzipped files from this repository at the
+pinned commit `bfcdbe3a76bcff129acc1a9d96f329278b5a59de` (Apache-2.0). Only
+Python files under `vllm/` that carry an
+`SPDX-License-Identifier: Apache-2.0` header are used as context, so every
+committed excerpt is redistributable. No network is needed.
+
+Each context task is one haystack plus one question whose answer is a short
+value extracted from the needle source by `ast`:
+
+* the default value of a named parameter in a named function,
+* the value of a module-level constant,
+* the name of the base class of a named class,
+* the number of positional parameters of a named function (excluding
+  `self`/`cls`).
+
+The question names the entity but **not** the file. Each task includes a
+distractor file with a similar-looking definition — the same parameter name in a
+different function, a class whose name shares a prefix/suffix, or a constant
+whose name shares a four-character suffix — and a different value. A naive
+string search on the parameter or name fragment therefore returns several
+candidates; the model must resolve the entity. The distractor's value is stored
+as `wrong_answer` and must not appear in `reference`.
+
+Answers are exact strings; `reference` holds raw and quoted variants. The
+runner is being updated to score the last `ANSWER:` line when present, so
+reasoning models that add prose still pass; until that lands, `exact-match`
+compares the whole response. There is no judge model.
+
+Validation (run by the builder and re-run in `--check-only` and the pytest):
+
+* AST extraction from the needle section reproduces the reference;
+* the entity is defined exactly once in the context (fillers that define the
+  entity are excluded and the question never needs a file path);
+* the distractor section does not define the entity;
+* the distractor value is not in the reference list;
+* the needle section is at the start, middle, or end of the file sections;
+* the recorded token count equals a fresh tokenization of the prompt;
+* the closed-book rows contain no context and the same reference as their
+  with-context twin.
+
+Contexts come in three buckets, 30 tasks each, with ten tasks at each depth
+(`start`, `middle`, `end`):
+
+| file | tasks | target tokens | token range | kinds (base/constant/default/param_count) |
+| --- | --- | --- | --- | --- |
+| `repo-qa-1k.jsonl.gz` | 30 | 1,000 | 999-1,001 | 10 / 10 / 1 / 9 |
+| `repo-qa-10k.jsonl.gz` | 30 | 10,000 | 9,999-10,001 | 8 / 8 / 7 / 7 |
+| `repo-qa-100k.jsonl.gz` | 30 | 100,000 | 99,989-100,001 | 8 / 8 / 7 / 7 |
+| `repo-qa-closed.jsonl.gz` | 90 | n/a | short prompts | same questions, no context |
+
+The 1K bucket is skewed toward base-class and constant questions because the
+needle and distractor must both fit in 1K tokens; **default has only one task**.
+Per-kind comparisons only make sense at 10K and 100K. Use the 1K bucket for the
+overall long-context regression only. Needle files are included whole.
+Distractor files are included whole when they fit the bucket budget, otherwise
+the relevant definition is included as an excerpt (`(excerpt)` in its header).
+
+`tokens` is the token count of the complete prompt (context plus question),
+counted with the DeepSeek-V4.1-Flash tokenizer at
+`~/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json`
+(`BENCHSUITE_TOKENIZER` overrides the path).
+
+### Closed-book control
+
+`repo-qa-closed.jsonl.gz` repeats the same 90 questions with no context: the
+question plus "answer from your knowledge of the vLLM codebase". vLLM source is
+almost certainly in model training data, so a model can answer some of these
+from memory without reading the haystack. The headline metric is therefore
+**with-context accuracy minus closed-book accuracy**, per bucket and per kind,
+not raw with-context accuracy.
+
+This CPU-only build cannot measure closed-book accuracy (no model endpoint).
+By inspection, the risk is not concentrated where it is usually assumed:
+14 of 23 `param_count` answers are 0-2, and 11 of 15 `default` answers are small
+integers, booleans, or common strings such as `tanh`; base-class answers are
+mostly specific (5 of 26 generic, 3 of them `nn.Module`), and constants are
+mostly specific (5 of 26 small integers). Treat every per-kind delta as suspect
+until the closed-book run says otherwise.
+
+### Files, sizes, and determinism
+
+gzip is deterministic: `mtime=0`, no embedded filename, compression level 9.
+`repo-qa.manifest.json` records the compressed and uncompressed sha256 and byte
+sizes for every file, plus per-bucket counts, token statistics, and the source
+and tokenizer revisions. Rebuilding from the same commit and tokenizer produces
+byte-identical `.gz` files.
+
+| file | tasks | compressed bytes |
+| --- | --- | --- |
+| `repo-qa-1k.jsonl.gz` | 30 | 33,094 |
+| `repo-qa-10k.jsonl.gz` | 30 | 275,930 |
+| `repo-qa-100k.jsonl.gz` | 30 | 2,661,803 |
+| `repo-qa-closed.jsonl.gz` | 90 | 7,100 |
+
+Total committed size is about 3.0 MB, versus 13.3 MB for the uncompressed JSONL.
+The runner needs `.jsonl.gz` support (superinfer-45 is adding it at
+integration); until then the files can be read with `gzip.open`.
