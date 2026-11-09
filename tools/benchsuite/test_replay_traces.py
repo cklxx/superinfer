@@ -37,15 +37,30 @@ HISTORIES = {
 }
 TURNS = {"sess-a": [2, 4, 6], "sess-b": [2]}
 
+TOOL_HISTORIES = {
+    "sess-t": [
+        {"role": "system", "content": "sys-t"},
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "tool", "content": "tool-result", "tool_call_id": "call_recorded"},
+        {"role": "user", "content": "q2"},
+        {"role": "assistant", "content": "a2"},
+    ]
+}
+TOOL_TURNS = {"sess-t": [2, 5]}
+
 
 class State:
     def __init__(self) -> None:
         self.mode = "ok"
         self.delay = 0.0
+        self.chunks = 25
         self.fail_prefix: tuple[str, int] | None = None
         self.lock = threading.Lock()
         self.requests: list[dict] = []
         self.active: dict[str, bool] = {}
+        self.active_requests = 0
+        self.max_active_requests = 0
         self.overlaps: list[tuple[str, int]] = []
         self.barrier: threading.Barrier | None = None
         self.seen: set[str] = set()
@@ -61,7 +76,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self) -> None:
-        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        try:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        except OSError:
+            return
         payload = json.loads(raw)
         session = payload["messages"][0]["content"]
         prefix = len(payload["messages"])
@@ -77,6 +95,10 @@ class Handler(BaseHTTPRequestHandler):
             if STATE.active.get(session):
                 STATE.overlaps.append((session, prefix))
             STATE.active[session] = True
+            STATE.active_requests += 1
+            STATE.max_active_requests = max(
+                STATE.max_active_requests, STATE.active_requests
+            )
             entry = {
                 "session": session,
                 "prefix": prefix,
@@ -93,6 +115,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(429)
                 self.end_headers()
                 self.wfile.write(b"slow down")
+                return
+            if STATE.mode == "http_400":
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b"bad request")
                 return
             if STATE.fail_prefix == (session, prefix):
                 self.send_response(500)
@@ -119,21 +146,39 @@ class Handler(BaseHTTPRequestHandler):
                         previous = message.get("content") or ""
                         break
                 text = previous or "S"
+            tool_calls = None
+            if STATE.mode == "tool_repeat":
+                tool_calls = [
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": ""},
+                    }
+                ]
             total = payload["max_tokens"]
+            chunks = STATE.chunks if STATE.mode == "slow_stream" else total
             if STATE.mode != "no_tokens":
-                for _ in range(total):
+                for _ in range(chunks):
+                    delta = {"content": text}
+                    if STATE.mode == "reasoning":
+                        delta["reasoning_content"] = "r"
+                    if tool_calls is not None:
+                        delta["tool_calls"] = tool_calls
                     chunk = {
                         "choices": [
                             {
                                 "index": 0,
-                                "delta": {"content": text},
+                                "delta": delta,
                                 "finish_reason": None,
                             }
                         ]
                     }
                     self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                     self.wfile.flush()
-                    time.sleep(0.003)
+                    time.sleep(STATE.delay if STATE.mode == "slow_stream" else 0.003)
+            if STATE.mode == "late_usage":
+                time.sleep(STATE.delay)
             finish = {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
             self.wfile.write(f"data: {json.dumps(finish)}\n\n".encode())
             self.wfile.flush()
@@ -150,11 +195,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:
             pass
         finally:
             with STATE.lock:
                 STATE.active[session] = False
+                STATE.active_requests -= 1
                 entry["ended"] = time.monotonic()
 
 
@@ -173,14 +219,14 @@ def fake_server():
         server.server_close()
 
 
-@pytest.fixture
-def kit(tmp_path):
-    archive = tmp_path / "histories.json.gz"
+def make_kit(out_dir: Path, histories: dict, turns_by_traj: dict):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / "histories.json.gz"
     with gzip.open(archive, "wt", encoding="utf-8") as handle:
-        json.dump(HISTORIES, handle)
+        json.dump(histories, handle)
     archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
     sessions = []
-    for traj_id, indices in TURNS.items():
+    for traj_id, indices in turns_by_traj.items():
         turns = [
             {
                 "turn": index,
@@ -203,12 +249,22 @@ def kit(tmp_path):
                 "messages_source": {"path": "fixture", "sha256": archive_sha},
             }
         )
-    traces = tmp_path / "traces.jsonl"
+    traces = out_dir / "traces.jsonl"
     traces.write_text(
         "".join(json.dumps(session) + "\n" for session in sessions),
         encoding="utf-8",
     )
-    return tmp_path, traces, archive
+    return out_dir, traces, archive
+
+
+@pytest.fixture
+def kit(tmp_path):
+    return make_kit(tmp_path, HISTORIES, TURNS)
+
+
+@pytest.fixture
+def tool_kit(tmp_path):
+    return make_kit(tmp_path / "tool", TOOL_HISTORIES, TOOL_TURNS)
 
 
 def _command(kit, url: str | None, *extra) -> list[str]:
@@ -312,7 +368,7 @@ def test_closed_loop_stops_after_a_failed_turn(kit, fake_server):
     url, state = fake_server
     state.fail_prefix = ("sys-a", 4)
     result = run_client(kit, url, False, "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     groups: dict[str, list[dict]] = {}
     for request in state.requests:
         groups.setdefault(request["session"], []).append(request)
@@ -337,32 +393,43 @@ def test_closed_loop_stops_after_a_failed_turn(kit, fake_server):
     assert summary["failed_sessions"] == 1
     assert summary["valid_sessions"] == 1
     assert summary["endpoint_error_rate"] == pytest.approx(0.5)
+    assert summary["client_invalid_rate"] == 0.0
+    assert summary["endpoint_failed_sessions"] == 1
+    assert summary["client_invalid_sessions"] == 0
     assert summary["error_rate"] == pytest.approx(1 / 3)
+    assert summary["metrics_status"] == "FAILED"
+    assert "status=FAILED" in result.stdout
+    assert "MEASURED(run=" not in result.stdout
 
 
 def test_a_shape_miss_counts_as_zero_speed_and_fails_the_session(kit, fake_server):
     url, state = fake_server
     state.mode = "shape_miss"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert len(rows) == 4
     assert all(row["shape_ok"] is False for row in rows)
+    assert all(row["failure_class"] == "client" for row in rows)
     summary = json.loads((kit[0] / "out/summary.json").read_text())
     assert summary["shape_misses"] == 4
     assert summary["failed_turns"] == 4
     assert summary["failed_sessions"] == 2
     assert summary["valid_sessions"] == 0
     assert summary["output_speed_tok_s_pooled"] == 0.0
-    assert summary["metrics_status"] == "MEASURED"
-    assert "failed_sessions=2" in result.stdout
+    assert summary["endpoint_error_rate"] == 0.0
+    assert summary["client_invalid_rate"] == 1.0
+    assert summary["client_invalid_sessions"] == 2
+    assert summary["metrics_status"] == "FAILED"
+    assert "status=FAILED" in result.stdout
+    assert "MEASURED(run=" not in result.stdout
 
 
 def test_missing_usage_is_none_not_a_guess(kit, fake_server):
     url, state = fake_server
     state.mode = "missing_usage"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert all(row["usage"] is None for row in rows)
     assert all(row["completion_tokens"] is None for row in rows)
@@ -371,13 +438,15 @@ def test_missing_usage_is_none_not_a_guess(kit, fake_server):
     assert summary["failed_turns"] == 4
     assert summary["output_speed_tok_s_pooled"] == 0.0
     assert summary["cost_status"] == "PARTIAL"
+    assert summary["cost_per_session_usd_mean"] == 0.0
+    assert summary["metrics_status"] == "FAILED"
 
 
 def test_missing_ttft_counts_as_a_failed_turn(kit, fake_server):
     url, state = fake_server
     state.mode = "no_tokens"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert all(row["ttft_s"] is None and row["wall_s"] is None for row in rows)
     summary = json.loads((kit[0] / "out/summary.json").read_text())
@@ -385,18 +454,21 @@ def test_missing_ttft_counts_as_a_failed_turn(kit, fake_server):
     assert summary["failed_turns"] == 4
     assert summary["ttft_turns"] == 0
     assert summary["ttft_ms_p50"] is None
+    assert summary["metrics_status"] == "FAILED"
 
 
 def test_a_prompt_token_mismatch_fails_the_turn(kit, fake_server):
     url, state = fake_server
     state.mode = "prompt_mismatch"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert all(row["prompt_ok"] is False for row in rows)
     summary = json.loads((kit[0] / "out/summary.json").read_text())
     assert summary["prompt_mismatches"] == 4
     assert summary["failed_turns"] == 4
+    assert summary["client_invalid_sessions"] == 2
+    assert summary["metrics_status"] == "FAILED"
 
 
 def test_cached_tokens_and_cost_use_actual_usage(kit, fake_server):
@@ -436,10 +508,15 @@ def test_cached_tokens_and_cost_use_actual_usage(kit, fake_server):
     assert summary["cache_hit_fraction_p50"] == pytest.approx(0.5)
     assert summary["cache_reporting_sessions"] == 2
     assert summary["cost_status"] == "MEASURED"
+    assert summary["cost_sessions_priced"] == 2
+    assert summary["cost_per_session_usd_mean"] == pytest.approx(10.671e-6)
     assert summary["cost_per_session_usd_p50"] == pytest.approx(10.671e-6)
     assert summary["cost_usd_total"] == pytest.approx(21.342e-6)
+    assert summary["metrics_status"] == "MEASURED"
+    assert "AA-SHAPED: replay deviations=" in result.stdout
     assert "cache_hit_fraction=0.5000" in result.stdout
     assert "MEASURED(run=" in result.stdout
+    assert "AA-V3:" not in result.stdout
 
 
 def test_unpriced_profile_prints_unpriced(kit, fake_server):
@@ -452,7 +529,10 @@ def test_unpriced_profile_prints_unpriced(kit, fake_server):
     summary = json.loads((kit[0] / "out/summary.json").read_text())
     assert summary["cost_status"] == "UNPRICED"
     assert summary["cost_usd_total"] is None
-    assert "cost_per_session_usd UNPRICED" in result.stdout
+    assert summary["cost_per_session_usd_mean"] is None
+    assert summary["metrics_status"] == "MEASURED"
+    assert "cost_per_session_usd" in result.stdout
+    assert "status=UNPRICED" in result.stdout
 
 
 def test_missing_cached_tokens_make_the_session_cost_unknown(kit, fake_server):
@@ -466,11 +546,17 @@ def test_missing_cached_tokens_make_the_session_cost_unknown(kit, fake_server):
     }
     first = sessions["swe-smith:sess-a"]
     assert first["cache_hit_fraction"] is None
-    assert first["cost_usd"] is None
-    assert first["cost_status"] == "UNKNOWN(missing_cached_tokens)"
+    assert first["cost_usd"] == pytest.approx(17.706e-6)
+    assert first["cost_status"] == "UPPER_BOUND"
+    assert "missing_cached_tokens_priced_at_input" in first["cost_assumptions"]
     summary = json.loads((kit[0] / "out/summary.json").read_text())
     assert summary["cost_status"] == "PARTIAL"
+    assert summary["cost_sessions_priced"] == 2
+    assert summary["cost_upper_bound_sessions"] == 1
+    assert summary["cost_per_session_usd_mean"] == pytest.approx(11.406e-6)
     assert summary["cache_reporting_sessions"] == 1
+    assert summary["metrics_status"] == "PARTIAL"
+    assert "MEASURED(run=" not in result.stdout
 
 
 def test_dry_run_prints_the_plan_and_sends_nothing(kit, fake_server):
@@ -478,25 +564,32 @@ def test_dry_run_prints_the_plan_and_sends_nothing(kit, fake_server):
     result = run_client(kit, None, False, "--dry-run")
     assert result.returncode == 0, result.stderr
     assert state.requests == []
+    assert "AA-SHAPED: replay deviations=" in result.stdout
     assert "PLAN: session=swe-smith:sess-a turns=3" in result.stdout
     assert (
-        "AA-V3: replay plan sessions=2 turns=4 input_tokens=14 "
+        "AA-SHAPED: replay plan sessions=2 turns=4 input_tokens=14 "
         "new_input_tokens=14 output_tokens=16 concurrency=1 mode=closed-loop "
         "NOT-RUN(dry-run)" in result.stdout
     )
+    assert "AA-V3:" not in result.stdout
 
 
 def test_endpoint_errors_are_counted_and_keep_their_denominators(kit, fake_server):
     url, state = fake_server
     state.mode = "error"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     summary = json.loads((kit[0] / "out/summary.json").read_text())
     assert summary["error_rate"] == 1.0
     assert summary["errors"] == 4
     assert summary["failed_turns"] == 4
     assert summary["failed_sessions"] == 2
+    assert summary["endpoint_error_rate"] == 1.0
+    assert summary["client_invalid_rate"] == 0.0
     assert summary["output_speed_tok_s_pooled"] == 0.0
+    assert summary["metrics_status"] == "FAILED"
+    assert "status=FAILED" in result.stdout
+    assert "MEASURED(run=" not in result.stdout
     # Open loop keeps sending the recorded turns after a failure.
     assert len(state.requests) == 4
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
@@ -507,15 +600,19 @@ def test_http_429_is_a_failed_turn_not_an_abort(kit, fake_server):
     url, state = fake_server
     state.mode = "http_429"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert len(rows) == 4
     assert all(row["http_status"] == 429 for row in rows)
     assert all(row["error_kind"] == "http_429" for row in rows)
+    assert all(row["failure_class"] == "endpoint" for row in rows)
     summary = json.loads((kit[0] / "out/summary.json").read_text())
     assert summary["failed_turns"] == 4
     assert summary["failed_sessions"] == 2
+    assert summary["endpoint_error_rate"] == 1.0
+    assert summary["client_invalid_rate"] == 0.0
     assert summary["output_speed_tok_s_pooled"] == 0.0
+    assert summary["metrics_status"] == "FAILED"
     sessions = read_jsonl(kit[0] / "out/sessions.jsonl")
     assert all(session["output_speed_tok_s"] == 0.0 for session in sessions)
 
@@ -539,11 +636,15 @@ def test_a_request_timeout_is_a_real_deadline(kit, fake_server):
         "1",
     )
     elapsed = time.monotonic() - started
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert len(rows) == 3
     assert all("TimeoutError" in row["error"] for row in rows)
     assert all(row["request_s"] >= 0.9 for row in rows)
+    assert all(row["failure_class"] == "endpoint" for row in rows)
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 1.0
+    assert summary["metrics_status"] == "FAILED"
     assert elapsed < 10.0
 
 
@@ -616,12 +717,232 @@ def test_a_malformed_chunk_is_recorded_and_the_outputs_are_still_written(
     url, state = fake_server
     state.mode = "malformed"
     result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3, result.stderr
     rows = read_jsonl(kit[0] / "out/turns.jsonl")
     assert len(rows) == 4
     assert all("ReplayError" in row["error"] for row in rows)
+    assert all(row["failure_class"] == "endpoint" for row in rows)
     assert (kit[0] / "out/sessions.jsonl").exists()
     assert "REPLAY-ERROR:" in result.stdout
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 1.0
+    assert summary["client_invalid_rate"] == 0.0
+    assert summary["metrics_status"] == "FAILED"
+
+
+def test_max_error_rate_allows_partial_and_fails_when_exceeded(kit, fake_server):
+    url, state = fake_server
+    state.mode = "cached"
+    state.fail_prefix = ("sys-a", 4)
+    allowed = run_client(
+        kit,
+        url,
+        False,
+        "--mode",
+        "open-loop",
+        "--max-error-rate",
+        "0.5",
+    )
+    assert allowed.returncode == 0, allowed.stderr
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 0.5
+    assert summary["metrics_status"] == "PARTIAL"
+    assert "PARTIAL(run=" in allowed.stdout
+    assert "MEASURED(run=" not in allowed.stdout
+
+    exceeded = run_client(
+        kit,
+        url,
+        False,
+        "--mode",
+        "open-loop",
+        "--max-error-rate",
+        "0.49",
+    )
+    assert exceeded.returncode == 3, exceeded.stderr
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 0.5
+    assert summary["metrics_status"] == "FAILED"
+    assert "status=FAILED" in exceeded.stdout
+
+
+def test_zero_successful_sessions_fail_even_with_an_error_budget(kit, fake_server):
+    url, state = fake_server
+    state.mode = "shape_miss"
+    result = run_client(
+        kit,
+        url,
+        False,
+        "--mode",
+        "open-loop",
+        "--max-error-rate",
+        "1.0",
+    )
+    assert result.returncode == 3, result.stderr
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["valid_sessions"] == 0
+    assert summary["endpoint_error_rate"] == 0.0
+    assert summary["client_invalid_rate"] == 1.0
+    assert summary["metrics_status"] == "FAILED"
+
+
+def test_timeout_closes_the_streamed_response(kit, fake_server):
+    url, state = fake_server
+    state.mode = "slow_stream"
+    state.delay = 0.2
+    state.chunks = 25
+    started = time.monotonic()
+    result = run_client(
+        kit,
+        url,
+        False,
+        "--mode",
+        "open-loop",
+        "--sessions",
+        "1",
+        "--timeout",
+        "1",
+        "--concurrency",
+        "1",
+    )
+    elapsed = time.monotonic() - started
+    assert result.returncode == 3, result.stderr
+    rows = read_jsonl(kit[0] / "out/turns.jsonl")
+    assert len(rows) == 3
+    assert all("TimeoutError" in row["error"] for row in rows)
+    wait_until = time.monotonic() + 3.0
+    while (
+        any(request["ended"] is None for request in state.requests)
+        and time.monotonic() < wait_until
+    ):
+        time.sleep(0.05)
+    assert all(request["ended"] is not None for request in state.requests)
+    durations = [request["ended"] - request["started"] for request in state.requests]
+    assert len(durations) == 3
+    # The un-closed stream would run for 5 s per turn.
+    assert max(durations) < 3.0
+    assert elapsed < 10.0
+    assert "request thread still alive" not in result.stdout
+
+
+def test_speed_uses_the_full_request_duration(kit, fake_server):
+    url, state = fake_server
+    state.mode = "late_usage"
+    state.delay = 0.25
+    result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
+    assert result.returncode == 0, result.stderr
+    sessions = {
+        session["session_id"]: session
+        for session in read_jsonl(kit[0] / "out/sessions.jsonl")
+    }
+    first = sessions["swe-smith:sess-a"]
+    assert first["valid"] is True
+    for row in first["turns"]:
+        assert row["request_s"] - row["wall_s"] >= 0.2
+    assert first["wall_s"] == pytest.approx(
+        sum(row["request_s"] for row in first["turns"])
+    )
+    expected_speed = (
+        sum(row["completion_tokens"] for row in first["turns"]) / first["wall_s"]
+    )
+    assert first["output_speed_tok_s"] == pytest.approx(expected_speed)
+
+
+def test_reasoning_content_is_kept_in_the_closed_loop_history(kit, fake_server):
+    url, state = fake_server
+    state.mode = "reasoning"
+    result = run_client(kit, url, False, "--concurrency", "1")
+    assert result.returncode == 0, result.stderr
+    groups: dict[str, list[dict]] = {}
+    for request in state.requests:
+        groups.setdefault(request["session"], []).append(request)
+    second = groups["sys-a"][1]["payload"]["messages"]
+    assert second[2]["role"] == "assistant"
+    assert second[2]["content"] == "x" * 4
+    assert second[2]["reasoning_content"] == "r" * 4
+
+
+def test_repeated_tool_call_names_are_not_duplicated(kit, fake_server):
+    url, state = fake_server
+    state.mode = "tool_repeat"
+    result = run_client(kit, url, False, "--concurrency", "1")
+    assert result.returncode == 0, result.stderr
+    groups: dict[str, list[dict]] = {}
+    for request in state.requests:
+        groups.setdefault(request["session"], []).append(request)
+    second = groups["sys-a"][1]["payload"]["messages"]
+    tool_calls = second[2]["tool_calls"]
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["function"]["name"] == "get_weather"
+
+
+def test_failed_session_cost_keeps_reported_usage(kit, fake_server):
+    url, state = fake_server
+    state.mode = "cached"
+    state.fail_prefix = ("sys-a", 4)
+    result = run_client(
+        kit,
+        url,
+        False,
+        "--mode",
+        "open-loop",
+        "--concurrency",
+        "1",
+        "--price-input-per-mtok",
+        "0.30",
+        "--price-cached-input-per-mtok",
+        "0.006",
+        "--price-output-per-mtok",
+        "1.20",
+    )
+    assert result.returncode == 3, result.stderr
+    sessions = {
+        session["session_id"]: session
+        for session in read_jsonl(kit[0] / "out/sessions.jsonl")
+    }
+    failed = sessions["swe-smith:sess-a"]
+    assert failed["cost_usd"] == pytest.approx(10.824e-6)
+    assert failed["cost_status"] == "PARTIAL"
+    assert "missing_usage_priced_at_0" in failed["cost_assumptions"]
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["cost_sessions_priced"] == 2
+    assert summary["cost_zero_priced_sessions"] == 0
+    assert summary["cost_per_session_usd_mean"] == pytest.approx(7.965e-6)
+
+
+def test_http_400_is_client_invalid_not_endpoint(kit, fake_server):
+    url, state = fake_server
+    state.mode = "http_400"
+    result = run_client(kit, url, False, "--mode", "open-loop", "--concurrency", "1")
+    assert result.returncode == 3, result.stderr
+    rows = read_jsonl(kit[0] / "out/turns.jsonl")
+    assert all(row["http_status"] == 400 for row in rows)
+    assert all(row["failure_class"] == "client" for row in rows)
+    summary = json.loads((kit[0] / "out/summary.json").read_text())
+    assert summary["endpoint_error_rate"] == 0.0
+    assert summary["client_invalid_rate"] == 1.0
+    assert summary["client_invalid_sessions"] == 2
+    assert summary["metrics_status"] == "FAILED"
+
+
+def test_tool_role_history_fails_closed(tool_kit, fake_server):
+    url, state = fake_server
+    state.mode = "echo"
+    result = run_client(tool_kit, url, False, "--concurrency", "1")
+    assert result.returncode == 3, result.stderr
+    assert len(state.requests) == 1
+    assert "call_recorded" not in json.dumps(state.requests[0]["payload"])
+    sessions = read_jsonl(tool_kit[0] / "out/sessions.jsonl")
+    assert len(sessions) == 1
+    session = sessions[0]
+    assert session["stop_reason"] == "tool_history_mismatch"
+    assert session["client_invalid"] is True
+    assert session["turns_attempted"] == 1
+    assert session["skipped_turns"] == 1
+    summary = json.loads((tool_kit[0] / "out/summary.json").read_text())
+    assert summary["client_invalid_sessions"] == 1
+    assert summary["valid_sessions"] == 0
+    assert summary["metrics_status"] == "FAILED"
 
 
 def test_a_corrupt_archive_pin_fails_closed(kit, fake_server):
