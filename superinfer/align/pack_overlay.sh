@@ -7,7 +7,7 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 REV=${1:?usage: pack_overlay.sh REV OUT.tgz} OUT=${2:?usage: pack_overlay.sh REV OUT.tgz}
-pin() { grep -m1 -E "^\s*$1:" superinfer/pins.yaml | sed -E "s/^\s*$1:\s*//; s/\s*#.*//"; }
+pin() { grep -m1 -E "^[[:space:]]*$1:" superinfer/pins.yaml | sed -E "s/^[[:space:]]*$1:[[:space:]]*//; s/[[:space:]]*#.*//; s/[[:space:]]+$//"; }
 IMPORT=$(pin import_commit) BASE=$(pin vllm_commit)
 git merge-base --is-ancestor "$IMPORT" "$REV" || { echo "PACK FAIL: $REV does not descend from import $IMPORT"; exit 1; }
 git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch -q --depth 1 https://github.com/vllm-project/vllm.git "$BASE" \
