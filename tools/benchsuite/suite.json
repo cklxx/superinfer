@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "why": "An LLM benchmark we can defend: open task definitions, deterministic checks where possible, time and cost per completed task, variance across repeats.",
   "price_input_per_mtok": 0.0,
   "price_output_per_mtok": 0.0,
@@ -11,8 +11,9 @@
       "kind": "single-turn",
       "question": "Can it change one function so a hidden test passes?",
       "dataset": "tools/benchsuite/data/code-edit.jsonl",
-      "fields": {"prompt": "prompt", "reference": "test_file", "check": "pytest"},
+      "fields": {"prompt": "prompt", "files": "files", "reference": "reference", "check": "pytest"},
       "scorer": "test-pass",
+      "max_tokens": 32768,
       "tasks": 40
     },
     {
@@ -22,6 +23,7 @@
       "dataset": "tools/benchsuite/data/repo-qa.jsonl",
       "fields": {"prompt": "prompt", "reference": "answers", "check": "any-of"},
       "scorer": "exact-match",
+      "max_tokens": 32768,
       "tasks": 100
     },
     {
@@ -31,6 +33,7 @@
       "dataset": "tools/benchsuite/data/tool-use.jsonl",
       "fields": {"prompt": "prompt", "reference": "expected_state", "check": "state"},
       "scorer": "state-match",
+      "max_tokens": 32768,
       "tasks": 25
     },
     {
@@ -40,6 +43,7 @@
       "dataset": "tools/benchsuite/data/math.jsonl",
       "fields": {"prompt": "prompt", "reference": "answer", "check": "numeric"},
       "scorer": "numeric-match",
+      "max_tokens": 32768,
       "tasks": 100
     }
   ]
