@@ -45,9 +45,14 @@ def test_shipped_sets_are_well_formed_and_every_reference_is_scorable():
             assert task["check"] == "numeric"
             assert task["license"] in {"Apache-2.0", "MIT"}
             assert task["source_revision"]
-            assert isinstance(task["max_tokens"], int) and task["max_tokens"] > 0
+            assert "max_tokens" not in task
             assert "ANSWER:" in task["prompt"]
             assert rs.score_numeric(task["reference"], task["reference"])
+            if category == "science":
+                assert task["rel_tol"] == 0.05
+                assert float(task["reference"]) != 0
+            else:
+                assert "rel_tol" not in task
 
 
 def test_math_uses_both_competition_sources_and_science_covers_every_subject():
@@ -71,11 +76,11 @@ def test_math_uses_both_competition_sources_and_science_covers_every_subject():
     }
 
 
-def test_references_are_normalized_and_rounded_deterministically():
-    assert build.canonical_reference("−1.642876", 4) == "-1.643"
-    assert build.canonical_reference("89,034.79", 4) == "89030"
-    assert build.canonical_reference("0.0029", 4) == "0.002900"
-    assert build.canonical_reference("1", 4) == "1.000"
+def test_references_are_normalized_without_losing_precision():
+    assert build.canonical_reference("−1.642876") == "-1.642876"
+    assert build.canonical_reference("89,034.79") == "89034.79"
+    assert build.canonical_reference("0.0029") == "0.0029"
+    assert build.canonical_reference("1") == "1"
     assert build.canonical_reference("142.0") == "142"
     assert build.canonical_reference("1/2") is None
 
@@ -95,9 +100,28 @@ def test_the_builder_refuses_a_reference_the_runner_cannot_score():
         "prompt": "p",
         "reference": "1/2",
         "check": "numeric",
-        "max_tokens": 16,
     }
     errors = build.validate_tasks([task], rs.score_numeric)
+    assert any("not scorable" in error for error in errors)
+
+
+def test_a_relative_tolerance_rejects_a_zero_reference():
+    task = {
+        "id": "science-bad-000",
+        "category": "science",
+        "source": "test",
+        "license": "MIT",
+        "source_revision": "deadbeef",
+        "prompt": "p",
+        "reference": "0",
+        "check": "numeric",
+        "rel_tol": 0.05,
+    }
+    errors = build.validate_tasks([task], rs.score_numeric)
+    assert any("zero reference" in error for error in errors)
+
+    unscorable = dict(task, id="science-bad-001", reference="1/2")
+    errors = build.validate_tasks([unscorable], rs.score_numeric)
     assert any("not scorable" in error for error in errors)
 
 

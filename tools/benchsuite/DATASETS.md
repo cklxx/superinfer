@@ -26,7 +26,8 @@ Datasets are JSONL: one task per line, UTF-8, no blank lines required.
 | `messages` | array | one of `prompt`/`messages` | Multi-turn `[{role, content}]` prefix. |
 | `reference` | string / number / list | yes | Expected answer or accepted answers. For `numeric`, a decimal string. |
 | `check` | string | yes | `numeric`, `any-of`, `pytest`, or `state`. |
-| `max_tokens` | int | yes | Generation budget for this task. |
+| `max_tokens` | int | no | Per-task generation cap. Omit to inherit the workload default; set only when a task genuinely needs a lower cap. |
+| `rel_tol` | float | no | Relative tolerance for `numeric` checks. When present, overrides the decimal-place comparison. |
 | `files` | object | no | Code tasks only: `{relpath: file_content}` written before the model runs. `reference` is then the test relpath. |
 
 The runner currently reads `task["prompt"]` and `task["reference"]` directly;
@@ -35,9 +36,9 @@ canonical names above.
 
 ### Numeric references
 
-`score_numeric` takes the **last** number in the model output and compares it
-with the reference after rounding both to the number of decimal places written
-in the reference. Therefore:
+`score_numeric` takes the **last** number in the model output. By default it
+compares that number with the reference after rounding both to the number of
+decimal places written in the reference. Therefore:
 
 * A numeric reference must match `^-?\d+(\.\d+)?$` after normalization and must
   survive `float()`.
@@ -49,10 +50,18 @@ in the reference. Therefore:
 * The builder asserts `score_numeric(reference, reference) is True` for every
   emitted task, so a reference the runner cannot score never ships.
 
-Science answers are computed values and are rounded to **four significant
-figures** before shipping. This keeps the decimal-place check meaningful across
-magnitudes and gives roughly a `1e-4` relative tolerance. Math competition
-answers are exact integers and are not rounded.
+If a task carries `rel_tol`, the runner compares with
+`abs(got - reference) <= rel_tol * abs(reference)` instead. Science rows use
+`rel_tol = 0.05`, the same value as SciBench's own grader
+(`math.isclose(..., rel_tol=0.05)` in its `eval/eval_zero.py`), so our
+pass/fail agrees with upstream. Reference strings keep the source precision;
+they are not rounded. A relative tolerance has no scale at zero, so zero-answer
+tasks are dropped, and the builder rejects a zero reference on any `rel_tol`
+row. Math answers are exact integers and do not carry `rel_tol`.
+
+Per-task `max_tokens` is optional and omitted from these sets: the runner
+inherits the workload default (32768), so reasoning models are not cut off on
+AIME.
 
 ## Licence policy
 
@@ -139,18 +148,30 @@ Built by `build/build_numeric.py` (CPU-only, no GPU). Run:
 
 ```bash
 HF_ENDPOINT=https://huggingface.co .venv/bin/python tools/benchsuite/build/build_numeric.py
+.venv/bin/python tools/benchsuite/build/build_numeric.py --check-only
 .venv/bin/python -m pytest tools/benchsuite/test_build_numeric.py -q
 ```
 
+The builder honors `HF_ENDPOINT` (default `https://huggingface.co`). In
+restricted networks use `HF_ENDPOINT=https://hf-mirror.com`; content is pinned
+by source sha256, so the mirror does not change the output.
+
 | set | source | license | revision | candidates | shipped | why |
 | --- | --- | --- | --- | --- | --- | --- |
-| `math.jsonl` | [`project-numina/aimo-validation-amc`](https://huggingface.co/datasets/project-numina/aimo-validation-amc) | Apache-2.0 | `69d78a4a2c84…` | 83 | 48 | 2022 AMC problems with exact numeric answers; competition data is less mirrored than GSM8K. |
-| `math.jsonl` | [`project-numina/aimo-validation-aime`](https://huggingface.co/datasets/project-numina/aimo-validation-aime) | Apache-2.0 | `13f9e12f613e…` | 90 | 52 | 2022 AIME problems, integer answers; recent enough to avoid classic MATH/GSM8K contamination. |
-| `science.jsonl` | [`xw27/scibench`](https://huggingface.co/datasets/xw27/scibench) | MIT | `93931252bc1b…` | 580 | 100 | College textbook problems across ten subjects with computed numeric answers; 2023 release, not a standard leaderboard set. |
+| `math.jsonl` | [`project-numina/aimo-validation-amc`](https://huggingface.co/datasets/project-numina/aimo-validation-amc) | Apache-2.0 | `69d78a4a2c84…` | 83 | 48 | AMC 2022-2023 (selected 26 from 2022, 22 from 2023), exact numeric answers; competition data is less mirrored than GSM8K. |
+| `math.jsonl` | [`project-numina/aimo-validation-aime`](https://huggingface.co/datasets/project-numina/aimo-validation-aime) | Apache-2.0 | `13f9e12f613e…` | 90 | 52 | AIME 2022-2024 (selected 18 from 2022, 20 from 2023, 14 from 2024), integer answers. |
+| `science.jsonl` | [`xw27/scibench`](https://huggingface.co/datasets/xw27/scibench) | MIT | `93931252bc1b…` | 579 | 100 | College textbook problems across ten subjects with computed numeric answers; one exact-zero answer is dropped. 2023 release, not a standard leaderboard set. |
 
 Selection is stratified: math uses a proportional AMC/AIME split; science uses
-a proportional subject split (atkins, calculus, chemmc, class, diff, fund,
-matter, quan, stat, thermo), so every subject appears.
+a proportional subject split, so every subject appears. Shipped science counts
+are: atkins 17, calculus 7, chemmc 7, class 10, diff 9, fund 12, matter 8,
+quan 6, stat 13, thermo 11.
+
+Contamination: the math rows are well-known public competition problems from
+2022-2024 and the science rows are textbook problems from a 2023 dataset. Treat
+them as seen by models trained on public data. That is acceptable for a paired
+serving-regression guard, but these sets must not be used for absolute accuracy
+claims.
 
 Citations: AIMO validation sets derive from AoPS competition problems
 (Apache-2.0, project-numina). SciBench: Wang et al., *SciBench: Evaluating

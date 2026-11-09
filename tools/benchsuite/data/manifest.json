@@ -2,18 +2,17 @@
   "generator": "tools/benchsuite/build/build_numeric.py",
   "outputs": {
     "math.jsonl": {
-      "sha256": "2442a280759e75058ccedb3984fcfb45fa7e145293e2a20180e8a4444f2471b4",
+      "sha256": "2369c79a50516a47a131c8760d728e0626225970a91426fbe95940f429ce23d4",
       "tasks": 100
     },
     "science.jsonl": {
-      "sha256": "fc55c465ec76e4b575f75a704f52e20f92fb24c87e231f275451742d5eb7e8ec",
+      "sha256": "801f2830dc69db1cc02bab688508da91e978929196a0810670ecd56309a4923f",
       "tasks": 100
     }
   },
   "reference_policy": {
     "check": "numeric",
-    "max_tokens": 4096,
-    "science_significant_figures": 4
+    "science_rel_tol": 0.05
   },
   "schema_version": 1,
   "sources": [
@@ -26,6 +25,7 @@
       ],
       "license": "Apache-2.0",
       "name": "aimo-validation-amc",
+      "published": "2022-2023",
       "repo": "project-numina/aimo-validation-amc",
       "revision": "69d78a4a2c840e82d69af6bc742bda09005f6316"
     },
@@ -38,6 +38,7 @@
       ],
       "license": "Apache-2.0",
       "name": "aimo-validation-aime",
+      "published": "2022-2024",
       "repo": "project-numina/aimo-validation-aime",
       "revision": "13f9e12f613e720c2a2b2f345dd04b998a29494d"
     },
@@ -86,6 +87,7 @@
       ],
       "license": "MIT",
       "name": "scibench",
+      "published": "2023",
       "repo": "xw27/scibench",
       "revision": "93931252bc1b71d495e67390235940643d926958"
     }
