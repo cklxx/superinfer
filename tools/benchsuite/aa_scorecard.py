@@ -1454,11 +1454,21 @@ def compare_runs(
         "sampling_profile",
         "suite_hash",
     )
+    conditional_keys = ("dataset_hashes", "task_subset_hash")
     metadata_problems = []
     for key in metadata_keys:
         if cand_manifest.get(key) is None or base_manifest.get(key) is None:
             metadata_problems.append(f"{key} missing")
         elif cand_manifest.get(key) != base_manifest.get(key):
+            metadata_problems.append(f"{key} differs")
+    for key in conditional_keys:
+        cand_value = cand_manifest.get(key)
+        base_value = base_manifest.get(key)
+        if cand_value is None and base_value is None:
+            continue
+        if cand_value is None or base_value is None:
+            metadata_problems.append(f"{key} missing")
+        elif cand_value != base_value:
             metadata_problems.append(f"{key} differs")
     if cand_suite_errors or base_suite_errors:
         metadata_problems.extend(cand_suite_errors + base_suite_errors)
