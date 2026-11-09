@@ -158,3 +158,29 @@ The pinned wheel's `gumbel.py` and `triton_utils/` are byte-identical to this tr
   tail loop. The cache is *not* bitwise at tp 3: cuBLAS `F.linear` on a 43,094-row shard moves 1–4
   bf16 bias elements per column against the full GEMV. That is the same heuristic dependence seen at
   tp 8 with 1 row, and it is info only (tp 3 is not a served config).
+
+## Fixed-kernel re-time on 1×H200 (MEASURED, 2026-11-09)
+
+Run `markov-retime-20261109-064845`: Vast instance 59850295, NVIDIA H200 (143,771 MiB, driver
+595.91.07), image `nvidia/cuda:12.8.1-base-ubuntu24.04` + `runtime_venv.sh`, kernel at commit
+a104c0886 (the 11-07 `spec_step_seed` fix). Command: `scripts/markov-retime-h200.sh`. Evidence:
+`superinfer/reports/data/markov-retime-2026-11-09/` (full tarball sha256 in
+`evidence.tgz.sha256`).
+
+| Check | Result |
+| --- | --- |
+| Bitwise (`check_markov_shard.py --tp 4`, 240 loops) | PASS |
+| Mutant (`--mutant`) | FAIL at loop 21, as required |
+| Loop µs, rows 1, cold L2, median of 10 blocks × 20 | stock 177.07, shard-cublas 54.93, shard-fused 57.74 |
+| Saving, shard-cublas, minus 5 × 3.9 µs exchange MODEL | +102.57 µs, 95% CI [+102.29, +102.86] |
+| Saving, shard-fused (info) | +99.72 µs, CI [+99.43, +100.01] |
+
+- The seed fix did not slow the kernel: run 25 measured +98.64 µs on the pre-fix kernel.
+- Rows-1 per-call cost is 54.93 + 19.5 = 74.43 µs, consistent with the Step 2 rows-1 figure of
+  74.18 µs (PR #525). Read as "saving ≥ 90 µs at rows 1", the kernel clears the bar; read as #525's
+  rule (per-call cost ≤ 90 µs at rows 1 *and* rows 8), rows 8 at 90.83 µs misses it by 0.83 µs,
+  inside the exchange MODEL range. This record adds no rows-8 data.
+- **The serving chain cannot run on H200.** `sharded_markov.py` rejects capability < (10, 0), and
+  `SUPERINFER_DSPARK_SHARDED_MARKOV=1` on SM90 falls back to the fused sampler without raising
+  (`flags.py` checks only the group size). A serving A/B on 4×H200 would compare fused against
+  fused. It needs SM100 (B200/B300) or a Hopper port of the serving chain.

@@ -1,0 +1,141 @@
+{
+  "generator": "tools/benchsuite/build/build_numeric.py",
+  "outputs": {
+    "math.jsonl": {
+      "sha256": "8ff1d38399e454c68b49adafcd047ea63a2315b10cf16c0f2c5311f68d6b2618",
+      "tasks": 100
+    },
+    "science.jsonl": {
+      "sha256": "e77cb058fea9ac601217ed3e768e2e839d229b40dbb625110ce05f0005940e8e",
+      "tasks": 100
+    }
+  },
+  "reference_policy": {
+    "check": "numeric",
+    "scaled_references": "full value in base unit",
+    "science_rel_tol": 0.05
+  },
+  "schema_version": 1,
+  "selection": {
+    "dropped_science": [
+      "atkins:e2.12(a)(a)",
+      "atkins:p1.31",
+      "atkins:p2.45(b)",
+      "chemmc:1-13",
+      "chemmc:1-28",
+      "class:2.18 B.",
+      "class:2.54 B.",
+      "fund:Question 21.67",
+      "matter:2.7(a)",
+      "matter:56.1",
+      "quan:15.57",
+      "stat:5.6-9"
+    ],
+    "fixed_math": [
+      "2022_AMC_12B_Problems/Problem_22",
+      "2023_AMC_12B_Problems/Problem_2"
+    ],
+    "fixed_science": [
+      "atkins:e2.12(a)(b)",
+      "chemmc:1-37",
+      "chemmc:1-51",
+      "fund:4.06",
+      "stat:5.3-3",
+      "thermo:18.14"
+    ],
+    "math_sources": {
+      "project-numina/aimo-validation-aime": 52,
+      "project-numina/aimo-validation-amc": 48
+    },
+    "science_scaled": 17,
+    "science_subjects": {
+      "atkins": 15,
+      "calculus": 8,
+      "chemmc": 7,
+      "class": 9,
+      "diff": 9,
+      "fund": 13,
+      "matter": 8,
+      "quan": 6,
+      "stat": 13,
+      "thermo": 12
+    }
+  },
+  "sources": [
+    {
+      "files": [
+        {
+          "path": "data/train-00000-of-00001.parquet",
+          "sha256": "4de056fd006062cee46e3900727dd5d00094b8592ed0bfd6b5dfae2267f72dd7"
+        }
+      ],
+      "license": "Apache-2.0",
+      "name": "aimo-validation-amc",
+      "published": "2022-2023",
+      "repo": "project-numina/aimo-validation-amc",
+      "revision": "69d78a4a2c840e82d69af6bc742bda09005f6316"
+    },
+    {
+      "files": [
+        {
+          "path": "data/train-00000-of-00001.parquet",
+          "sha256": "025484a99fea498e7d0c3b0ee42afcbec0176405c19c5dbf557b9f6ca6445675"
+        }
+      ],
+      "license": "Apache-2.0",
+      "name": "aimo-validation-aime",
+      "published": "2022-2024",
+      "repo": "project-numina/aimo-validation-aime",
+      "revision": "13f9e12f613e720c2a2b2f345dd04b998a29494d"
+    },
+    {
+      "files": [
+        {
+          "path": "atkins.json",
+          "sha256": "458308ae6d925dddbab5fbf5fe25ba6b891a8394d879b0a45b8ee78e44e29ae2"
+        },
+        {
+          "path": "calculus.json",
+          "sha256": "d49cd6accc96a72626ffe55268fccf45b1494b16cc0d51b3a58d7783cc196771"
+        },
+        {
+          "path": "chemmc.json",
+          "sha256": "0f09239b4a9e7befc78f8ff9b512d0eab381c360e7021ae7a87228ffdcedf964"
+        },
+        {
+          "path": "class.json",
+          "sha256": "1fc4a41a03237c71073f6bec0b2f4ef1b687b3458a1183a7b98542f7ce9d33a3"
+        },
+        {
+          "path": "diff.json",
+          "sha256": "f6d4962acb52d54f37965ad588d42f77b4e5509b8d4bbd6989a0448c83c7e242"
+        },
+        {
+          "path": "fund.json",
+          "sha256": "7a7a8b8e408552aea5663b14b02ad6e6c19534156b58dea6319869c0c361e022"
+        },
+        {
+          "path": "matter.json",
+          "sha256": "1820a5d853231e4a9075142df0cef62d27272af6c1b032fde56664baf9b71c3c"
+        },
+        {
+          "path": "quan.json",
+          "sha256": "82ff2e6863f63b72a5ff860d3b75b505919430e79511fb149cd9df83f2d95c2c"
+        },
+        {
+          "path": "stat.json",
+          "sha256": "233a0a01e2ec1e81cc416ac964217f9c329e18f922d5d278cfc1c2d28e3c54eb"
+        },
+        {
+          "path": "thermo.json",
+          "sha256": "4f2f4eeb5c673c0c5ae52141f1deff5a4c4247309aa76331189ce2e462315cb5"
+        }
+      ],
+      "license": "MIT",
+      "name": "scibench",
+      "published": "2023",
+      "repo": "xw27/scibench",
+      "revision": "93931252bc1b71d495e67390235940643d926958"
+    }
+  ]
+}

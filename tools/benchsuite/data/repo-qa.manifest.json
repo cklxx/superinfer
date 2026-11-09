@@ -1,0 +1,114 @@
+{
+  "buckets": {
+    "100k": {
+      "depths": {
+        "end": 10,
+        "middle": 10,
+        "start": 10
+      },
+      "kinds": {
+        "base": 8,
+        "constant": 8,
+        "default": 7,
+        "param_count": 7
+      },
+      "target_tokens": 100000,
+      "tasks": 30,
+      "tokens": {
+        "max": 100001,
+        "median": 100000.0,
+        "min": 99989
+      }
+    },
+    "10k": {
+      "depths": {
+        "end": 10,
+        "middle": 10,
+        "start": 10
+      },
+      "kinds": {
+        "base": 8,
+        "constant": 8,
+        "default": 7,
+        "param_count": 7
+      },
+      "target_tokens": 10000,
+      "tasks": 30,
+      "tokens": {
+        "max": 10001,
+        "median": 10000.0,
+        "min": 9999
+      }
+    },
+    "1k": {
+      "depths": {
+        "end": 10,
+        "middle": 10,
+        "start": 10
+      },
+      "kinds": {
+        "base": 10,
+        "constant": 10,
+        "default": 1,
+        "param_count": 9
+      },
+      "target_tokens": 1000,
+      "tasks": 30,
+      "tokens": {
+        "max": 1001,
+        "median": 1000.0,
+        "min": 999
+      }
+    }
+  },
+  "closed_book": {
+    "output": "repo-qa-closed.jsonl.gz",
+    "tasks": 90,
+    "tokens": {
+      "max": 73,
+      "median": 63.0,
+      "min": 55
+    }
+  },
+  "generator": "tools/benchsuite/build/build_repo_qa.py",
+  "license": "Apache-2.0",
+  "outputs": {
+    "repo-qa-100k.jsonl.gz": {
+      "compressed_bytes": 2661803,
+      "compressed_sha256": "649368942ed60e9b2507dd5fc2cdb34a151357500a2da459e77e1a15d6b8c231",
+      "path": "repo-qa-100k.jsonl.gz",
+      "tasks": 30,
+      "uncompressed_bytes": 11982062,
+      "uncompressed_sha256": "fe8d689a8212ea2456cdcc06ead5a6b829b66cf347133ad7bd672387e444ab9c"
+    },
+    "repo-qa-10k.jsonl.gz": {
+      "compressed_bytes": 275930,
+      "compressed_sha256": "bcfb847a570f196791fc3b5861b7f922d537f17a735e3c249f7687ebaaaec3d8",
+      "path": "repo-qa-10k.jsonl.gz",
+      "tasks": 30,
+      "uncompressed_bytes": 1197738,
+      "uncompressed_sha256": "f1b61bdce289eb960ce184e64b45cacb1f658861bec0b895f04bc9c5113b5d7c"
+    },
+    "repo-qa-1k.jsonl.gz": {
+      "compressed_bytes": 33094,
+      "compressed_sha256": "d6c57e6c1f0eb381d664e2a58c53f17653123b218c9e2a54613088c982c66993",
+      "path": "repo-qa-1k.jsonl.gz",
+      "tasks": 30,
+      "uncompressed_bytes": 134404,
+      "uncompressed_sha256": "0a63aee9b560a1dcd229c109eb9f4df2d492af16838f5e1ac21c896c2b1862af"
+    },
+    "repo-qa-closed.jsonl.gz": {
+      "compressed_bytes": 7100,
+      "compressed_sha256": "d05b4a2b7a27ced2e4f1eab0395789f13bd82cfdb8edb60b5e7d4004823ef47e",
+      "path": "repo-qa-closed.jsonl.gz",
+      "tasks": 90,
+      "uncompressed_bytes": 81853,
+      "uncompressed_sha256": "d923276cc7f89068e7ac1a570aec675094e73e3da46b48f45e48014d4bc1e51e"
+    }
+  },
+  "schema_version": 1,
+  "source": "cklxx/superinfer",
+  "source_revision": "bfcdbe3a76bcff129acc1a9d96f329278b5a59de",
+  "tokenizer": "/Users/flora/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json",
+  "tokenizer_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+}

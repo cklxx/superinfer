@@ -39,6 +39,7 @@ vllm/vllm-rs
 .Python
 build/
 !requirements/build/
+!tools/benchsuite/build/
 cmake-build-*/
 CMakeUserPresets.json
 develop-eggs/
@@ -232,6 +233,10 @@ hip_compat.h
 
 # Benchmark dataset
 benchmarks/**/*.json
+
+# Benchsuite build cache and non-redistributable runtime-fetched datasets
+tools/benchsuite/data/_cache/
+tools/benchsuite/data/private/
 
 # Linting
 actionlint

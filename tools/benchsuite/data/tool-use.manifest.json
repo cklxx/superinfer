@@ -1,0 +1,15 @@
+{
+  "by_environment": {
+    "calendar": 13,
+    "filetree": 12,
+    "inventory": 13,
+    "tickets": 12
+  },
+  "dataset_sha256": "5c91002e66cfe563a7c1bcb56212fa163296e9e2c82c74f9ab09fa0b88634c75",
+  "generator": "tools/benchsuite/build/build_tool_use.py",
+  "license": "Apache-2.0",
+  "max_reference_calls": 8,
+  "min_reference_calls": 3,
+  "source": "synthetic",
+  "tasks": 50
+}
