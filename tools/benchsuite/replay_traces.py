@@ -799,6 +799,9 @@ def summarize(
         "missing_ttft": missing_ttft,
         "cache_inconsistent": cache_inconsistent,
         "error_rate": errors / attempted_turns if attempted_turns else None,
+        "endpoint_error_rate": (
+            (len(sessions) - valid_sessions) / len(sessions) if sessions else None
+        ),
         "failure_reason": ",".join(reason_parts) or None,
         "metrics_status": "ABORTED" if aborted_run else "MEASURED",
         "stop_reason": stop_reason,
@@ -957,7 +960,9 @@ def verdict_lines(summary: dict) -> list[str]:
             f"price_profile={summary['price_profile']} MEASURED(run={run})"
         )
     lines.append(
-        f"AA-V3: replay error_rate={_fmt(summary['error_rate'], 4)} "
+        f"AA-V3: replay endpoint_error_rate="
+        f"{_fmt(summary['endpoint_error_rate'], 4)} "
+        f"error_rate={_fmt(summary['error_rate'], 4)} "
         f"errors={summary['errors']} failed_turns={summary['failed_turns']} "
         f"turns={summary['turns_attempted']}/{summary['turns_total']} "
         f"failed_sessions={summary['failed_sessions']} MEASURED(run={run})"

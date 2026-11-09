@@ -91,10 +91,11 @@ A turn is `FAILED` if any of these hold:
 
 Per AA v3, a failed turn contributes **zero output tokens**, and a multi-turn session
 counts as one request: if any turn fails, the session's output speed is **zero** and it
-stays in the aggregate denominator as a zero. `error_rate` counts failed turns over
-attempted turns; `failed_turns`, `failed_sessions` and `skipped_turns` are reported
-separately. Per-turn usage from a failed turn is still recorded and charged when the
-provider returned it.
+stays in the aggregate denominator as a zero. `endpoint_error_rate` is failed sessions /
+sessions, matching AA's session-as-request rule; `error_rate` is the diagnostic failed
+turns / attempted turns. `failed_turns`, `failed_sessions` and `skipped_turns` are
+reported separately. Per-turn usage from a failed turn is still recorded and charged
+when the provider returned it.
 
 `--timeout` is a real per-request deadline, not only a socket timeout. `--deadline-min`
 is a whole-run deadline. On deadline or SIGINT the client stops sending, lets in-flight

@@ -336,6 +336,8 @@ def test_closed_loop_stops_after_a_failed_turn(kit, fake_server):
     assert summary["skipped_turns"] == 1
     assert summary["failed_sessions"] == 1
     assert summary["valid_sessions"] == 1
+    assert summary["endpoint_error_rate"] == pytest.approx(0.5)
+    assert summary["error_rate"] == pytest.approx(1 / 3)
 
 
 def test_a_shape_miss_counts_as_zero_speed_and_fails_the_session(kit, fake_server):
