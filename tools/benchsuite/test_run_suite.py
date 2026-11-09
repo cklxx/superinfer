@@ -36,8 +36,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         time.sleep(script.get("ttft_delay", 0.0))
-        for delta in script["chunks"]:
-            payload = {"choices": [{"delta": delta}]}
+        last = len(script["chunks"]) - 1
+        for index, delta in enumerate(script["chunks"]):
+            choice = {"delta": delta}
+            if script.get("finish_reason") and index == last:
+                choice["finish_reason"] = script["finish_reason"]
+            payload = {"choices": [choice]}
             self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
             self.wfile.flush()
             time.sleep(script.get("chunk_delay", 0.0))
@@ -80,16 +84,24 @@ def endpoint():
     fake.close()
 
 
-def _text_script(text, pieces=1, ttft_delay=0.0, chunk_delay=0.0, usage=None):
+def _text_script(
+    text,
+    pieces=1,
+    ttft_delay=0.0,
+    chunk_delay=0.0,
+    usage="default",
+    finish_reason="stop",
+):
     step = max(1, len(text) // pieces)
     content = [{"content": text[i : i + step]} for i in range(0, len(text), step)]
+    if usage == "default":
+        usage = {"prompt_tokens": 10, "completion_tokens": len(content)}
     return {
         "chunks": [{"role": "assistant"}] + content,
         "ttft_delay": ttft_delay,
         "chunk_delay": chunk_delay,
-        "usage": usage
-        if usage is not None
-        else {"prompt_tokens": 10, "completion_tokens": len(content)},
+        "usage": usage,
+        "finish_reason": finish_reason,
     }
 
 
@@ -178,6 +190,77 @@ def test_code_edit_without_its_reference_test_is_invalid(endpoint):
     assert rows[0]["invalid_reason"] == "check"
 
 
+def test_code_edit_guard_blocks_sockets(endpoint):
+    endpoint.push(
+        _text_script("import socket\n\n\ndef connect():\n    return socket.socket()\n")
+    )
+    task = {
+        "prompt": "open a socket",
+        "files": {
+            "test_solution.py": (
+                "import solution\n\n\ndef test_network():\n    solution.connect()\n"
+            ),
+        },
+        "reference": "test_solution.py",
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0]["passed"] is False
+
+
+def test_code_edit_guard_blocks_writes_outside_the_workspace(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    escaped = tmp_path / "escaped.txt"
+    (workspace / "conftest.py").write_text(rs.WORKSPACE_GUARD)
+    (workspace / "solution.py").write_text(
+        "from pathlib import Path\n\n\ndef write():\n"
+        f"    Path({str(escaped)!r}).write_text('x')\n"
+    )
+    (workspace / "test_solution.py").write_text(
+        "import solution\n\n\ndef test_write():\n    solution.write()\n"
+    )
+    ran, passed, _ = rs.score_test_pass(workspace, "test_solution.py", timeout_s=30)
+    assert ran and not passed
+    assert not escaped.exists()
+
+
+def test_code_edit_guard_bounds_each_test(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "conftest.py").write_text(rs.WORKSPACE_GUARD)
+    (workspace / "solution.py").write_text(
+        "def spin():\n    while True:\n        pass\n"
+    )
+    (workspace / "test_solution.py").write_text(
+        "import solution\n\n\ndef test_spin():\n    solution.spin()\n"
+    )
+    started = time.monotonic()
+    ran, passed, _ = rs.score_test_pass(workspace, "test_solution.py", timeout_s=30)
+    assert ran and not passed
+    assert time.monotonic() - started < 20
+
+
+def test_code_edit_guard_keeps_task_conftest_fixtures(endpoint):
+    endpoint.push(_text_script("def answer():\n    return 7\n"))
+    task = {
+        "prompt": "return seven",
+        "files": {
+            "conftest.py": (
+                "import pytest\n\n\n@pytest.fixture\ndef expected():\n    return 7\n"
+            ),
+            "test_solution.py": "from solution import answer\n\n\n"
+            "def test_answer(expected):\n    assert answer() == expected\n",
+        },
+        "reference": "test_solution.py",
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0]["passed"] is True
+
+
 # ---------------------------------------------------------------- request shape
 def test_every_task_is_attempted_once_per_repeat_and_rows_carry_the_index(endpoint):
     tasks = [{"prompt": "1+1?", "reference": "2"}, {"prompt": "2+2?", "reference": "4"}]
@@ -234,6 +317,7 @@ def test_streaming_captures_ttft_and_the_reported_token_count(endpoint):
             "chunk_delay": 0.02,
             "chunks": [{"role": "assistant"}, {"content": "4"}, {"content": "2"}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 2},
+            "finish_reason": "stop",
         }
     )
     completion = rs.chat_completion(
@@ -242,6 +326,7 @@ def test_streaming_captures_ttft_and_the_reported_token_count(endpoint):
     assert completion.text == "42"
     assert completion.tokens_in == 7
     assert completion.tokens_out == 2
+    assert completion.finish_reason == "stop"
     assert completion.ttft_s is not None and completion.ttft_s >= 0.03
     assert completion.wall_s > completion.ttft_s
 
@@ -258,6 +343,7 @@ def _row(
     ttft=None,
     invalid_reason=None,
     task=None,
+    finish_reason=None,
 ):
     row = {
         "workload": workload,
@@ -267,6 +353,7 @@ def _row(
         "tokens_in": tin,
         "tokens_out": tout,
         "repeat": repeat,
+        "finish_reason": finish_reason,
     }
     if ttft is not None:
         row["ttft_s"] = ttft
@@ -333,18 +420,64 @@ def test_report_includes_the_spread_across_repeats():
     assert "acc_spread=0.5000" in line and "time_spread=1.000s" in line
 
 
-def test_derived_time_is_median_output_tokens_over_output_speed():
+def test_derived_time_uses_the_whole_request_speed_not_decode_speed():
     rows = [
-        _row("math", True, 2.0, tout=100, ttft=0.5),  # 100 tokens / 1.5s decode
-        _row("math", True, 4.0, tout=200, ttft=0.5),  # 200 tokens / 3.5s decode
+        _row("math", True, 2.0, tout=100, ttft=0.5),  # AA: 100 / 2.0 = 50 tok/s
+        _row("math", True, 8.0, tout=200, ttft=0.5),  # AA: 200 / 8.0 = 25 tok/s
     ]
     summary = rs.aggregate(rows, 0, 0, repeats=1)
     row = summary["rows"][0]
-    speed = statistics.median([100 / 1.5, 200 / 3.5])
-    assert row["derived_time_per_task_s"] == round(150 / speed, 3)
-    assert row["time_per_task_s"] == 3.0
+    aa_speed = statistics.median([100 / 2.0, 200 / 8.0])
+    decode_speed = statistics.median([100 / 1.5, 200 / 7.5])
+    assert row["derived_time_per_task_s"] == round(150 / aa_speed, 3)
+    assert row["decode_tok_s"] == round(decode_speed, 3)
+    assert row["derived_time_per_task_s"] != round(150 / decode_speed, 3)
     line = rs.verdict_lines(summary)[0]
     assert "MEASURED(wall-clock)" in line and "DERIVED(AA-v3)" in line
+    assert "decode_tok_s=" in line
+
+
+def test_missing_usage_is_not_guessed_and_is_excluded_from_cost(endpoint):
+    endpoint.push(_text_script("42", usage=None))
+    task = {"prompt": "answer 42", "reference": "42"}
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID" and rows[0]["passed"]
+    assert rows[0]["tokens_in"] is None and rows[0]["tokens_out"] is None
+    summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
+    row = summary["rows"][0]
+    assert row["usage_missing"] == 1
+    assert row["derived_time_per_task_s"] is None
+    assert row["cost_per_task_usd"] is None
+    line = rs.verdict_lines(summary)[0]
+    assert "usage_missing=1" in line and "NO-USAGE" in line
+
+
+def test_cost_and_derived_time_skip_rows_without_usage():
+    rows = [
+        _row("math", True, 2.0, tin=100, tout=50),
+        _row("math", True, 2.0, tin=None, tout=None),
+    ]
+    summary = rs.aggregate(rows, price_in=3.0, price_out=15.0, repeats=1)
+    row = summary["rows"][0]
+    assert row["usage_missing"] == 1
+    expected = (100 * 3 + 50 * 15) / 1e6
+    assert row["cost_per_task_usd"] == round(expected, 6)  # divided by one, not two
+
+
+def test_truncated_answers_are_counted_on_the_suite_line(endpoint):
+    endpoint.push(_text_script("42", finish_reason="length"))
+    endpoint.push(_text_script("42", finish_reason="stop"))
+    tasks = [
+        {"prompt": "first", "reference": "42"},
+        {"prompt": "second", "reference": "42"},
+    ]
+    workload = {"name": "math", "dataset": "x", "scorer": "numeric-match"}
+    rows = rs.run_workload(workload, tasks, endpoint.url, "m", Path("."), 128, 10, 1)
+    assert [r["finish_reason"] for r in rows] == ["length", "stop"]
+    summary = rs.aggregate(rows, 0, 0, repeats=1)
+    assert summary["rows"][0]["truncated"] == 1
+    assert "truncated=1" in rs.verdict_lines(summary)[0]
 
 
 def test_endpoint_failures_count_toward_the_endpoint_error_rate(endpoint):
@@ -368,12 +501,48 @@ def test_check_failures_do_not_count_as_endpoint_errors():
     assert summary["rows"][0]["endpoint_error_rate"] == 0.0
 
 
+# ---------------------------------------------------------------- requirements
+def test_a_missing_requirement_makes_the_task_invalid_without_calling(endpoint):
+    task = {
+        "prompt": "unused",
+        "files": {"test_solution.py": "def test_x():\n    assert True\n"},
+        "reference": "test_solution.py",
+        "requires": ["definitely-not-installed-benchsuite==1.0"],
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "INVALID"
+    assert rows[0]["invalid_reason"] == "check"
+    assert rows[0]["detail"].startswith("requires: ")
+    assert endpoint.requests == []
+
+
+def test_a_matching_requirement_lets_the_task_run(endpoint):
+    endpoint.push(_text_script("def answer():\n    return 7\n"))
+    task = {
+        "prompt": "return seven",
+        "files": {
+            "test_solution.py": (
+                "from solution import answer\n\n\n"
+                "def test_answer():\n    assert answer() == 7\n"
+            ),
+        },
+        "reference": "test_solution.py",
+        "requires": ["pytest>=8"],
+    }
+    workload = {"name": "code-edit", "dataset": "x", "scorer": "test-pass"}
+    rows = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 10, 1)
+    assert rows[0]["status"] == "VALID"
+    assert rows[0]["passed"] is True
+
+
 # ---------------------------------------------------------------- end to end
 def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
-    endpoint, tmp_path, monkeypatch
+    endpoint, tmp_path, monkeypatch, capsys
 ):
     (tmp_path / "math.jsonl").write_text(
-        json.dumps({"prompt": "1+1?", "reference": "2"}) + "\n"
+        json.dumps({"prompt": "1+1?", "reference": "2", "requires": ["pytest>=8"]})
+        + "\n"
     )
     suite = {
         "repeats": 2,
@@ -408,10 +577,63 @@ def test_main_uses_the_raised_default_max_tokens_and_the_suite_repeats(
     )
     assert rs.main() == 0
     assert [request["max_tokens"] for request in endpoint.requests] == [32768, 32768]
+    assert "SUITE-REQUIRES: workload=math ok=1/1" in capsys.readouterr().out
     rows = json.loads((tmp_path / "out" / "tasks.json").read_text())
     assert [row["repeat"] for row in rows] == [0, 1]
     summary = json.loads((tmp_path / "out" / "summary.json").read_text())
     assert summary["rows"][0]["repeats"] == 2
+
+
+def test_main_reports_a_missing_requirement_and_invalidates_the_task(
+    endpoint, tmp_path, monkeypatch, capsys
+):
+    (tmp_path / "code.jsonl").write_text(
+        json.dumps(
+            {
+                "prompt": "unused",
+                "files": {"test_solution.py": "def test_x():\n    assert True\n"},
+                "reference": "test_solution.py",
+                "requires": ["definitely-not-installed-benchsuite==1.0"],
+            }
+        )
+        + "\n"
+    )
+    suite = {
+        "workloads": [
+            {
+                "name": "code-edit",
+                "dataset": "code.jsonl",
+                "scorer": "test-pass",
+                "tasks": 1,
+            }
+        ]
+    }
+    (tmp_path / "suite.json").write_text(json.dumps(suite))
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        [
+            "run_suite.py",
+            "--suite",
+            str(tmp_path / "suite.json"),
+            "--root",
+            str(tmp_path),
+            "--url",
+            endpoint.url,
+            "--model",
+            "m",
+            "--out",
+            str(tmp_path / "out"),
+        ],
+    )
+    assert rs.main() == 0
+    out = capsys.readouterr().out
+    assert "SUITE-REQUIRES: workload=code-edit ok=0/1" in out
+    assert "not installed" in out
+    rows = json.loads((tmp_path / "out" / "tasks.json").read_text())
+    assert rows[0]["status"] == "INVALID"
+    assert rows[0]["detail"].startswith("requires: ")
+    assert endpoint.requests == []
 
 
 # ---------------------------------------------------------------- suite definition
