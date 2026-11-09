@@ -7,7 +7,7 @@ semantics, and a request/whole-run deadline. No serving number has been measured
 only numbers in the companion report are CPU-counted corpus facts, and the full-replay
 estimate below is labelled MODEL.
 
-The verdict lines are prefixed `AA-SHAPED`, not `AA`: the replay uses temperature 0,
+The verdict lines are prefixed `AA-SHAPED`, not `AA`: the replay uses temperature 0.6 by default (`--temperature` overrides),
 `ignore_eos`, fixed trace output lengths, an unpublished concurrency and the trace's
 `reasoning_effort=high`, while AA uses its own sampling, concurrency and (for this
 model) max reasoning effort. Each run prints one deviation header line.
@@ -56,7 +56,7 @@ Two modes are supported. `closed-loop` is the default:
    - **open-loop:** send `source[: turns[k].message_index]`, the recorded prefix.
    - Use `max_tokens=turns[k].replay_max_tokens` (the recorded output length),
      `ignore_eos=true`, `stream=true`, `stream_options.include_usage=true`, `n=1`, and
-     `temperature=0`.
+     `temperature=0.6` by default; `--temperature` overrides it.
    - Record `t_send(k)`, `t_first(k)` (first streamed content token), and `t_last(k)`
      (last streamed token). Record `usage.prompt_tokens`,
      `usage.completion_tokens` and `prompt_tokens_details.cached_tokens` from the final
@@ -129,11 +129,11 @@ carry `metrics_status=ABORTED` and the stop reason.
 Each verdict run starts with one line of the form:
 
 ```text
-AA-SHAPED: replay deviations=temperature=0,ignore_eos=true,max_tokens=replay_max_tokens,concurrency=<c>(unpublished),reasoning_effort=high(trace; suite aa=max),output_len=fixed; not AA methodology
+AA-SHAPED: replay deviations=temperature=0.6,ignore_eos=true,max_tokens=replay_max_tokens,concurrency=<c>(unpublished),reasoning_effort=high(trace; suite aa=max),output_len=fixed; not AA methodology
 ```
 
 `AA-SHAPED` means the definitions are AA-like, not an AA measurement. The deviations
-are temperature 0 instead of AA's per-workload sampling, `ignore_eos` with a fixed
+are temperature 0.6 by default (the AA reasoning-model profile) instead of AA's per-workload sampling, `ignore_eos` with a fixed
 per-turn output length from the trace, an unpublished concurrency, and the trace's
 pinned `reasoning_effort=high` instead of the suite's AA profile of `max`.
 
@@ -180,6 +180,7 @@ Per session:
 | `cost_status`, `cost_assumptions` | `MEASURED`, `UPPER_BOUND` or `PARTIAL`, with the exact assumption labels |
 | `ok`, `endpoint_failure` | AA's session-as-one-request success and endpoint-failure flags |
 | `answered_requests`, `answered_output_tokens`, `answering_time_s`, `answering_speed_tok_s` | failed sessions count only answered requests; `answering_time_s` excludes unanswered turns |
+| `started_at`, `ended_at` | session start and end monotonic timestamps; `summary.json` reports their span as `wall_clock_s` and `node_throughput_tok_s` = scored output / wall clock |
 | `turns_attempted`, `turns_total`, `skipped_turns` | closed-loop stops after a failed turn; open loop attempts every turn |
 
 Time per session is measured, not `tokens / headline speed`: `wall_s` uses the full

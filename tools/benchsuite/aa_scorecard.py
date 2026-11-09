@@ -71,6 +71,11 @@ LABEL_RATIO = (
     "transfer unverified; NOT-AA-INDEX"
 )
 CAP_HIT_LIMIT = 0.10
+SUITE_FAILURE_TOLERANCE = 0.01
+Z_GATE = 1.645
+Z_95 = 1.645
+Z_80 = 0.8416
+DEFAULT_ASSUMED_FLIP_RATE = 0.10
 FIVE_DAY_CAVEAT = (
     "AA uses a 5-day mean of 6-hourly runs; this scorecard is one run at the "
     "stated concurrency. It is not an AA measurement."
@@ -188,6 +193,10 @@ def classify_error_kind(kind: str | None) -> str:
     return "client"
 
 
+def _normal_cdf(value: float) -> float:
+    return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
+
+
 def percentile(values: list[float], q: float) -> float | None:
     if not values:
         return None
@@ -300,7 +309,6 @@ def compute_sweep_cell(cell: dict) -> dict:
                 )
             missing_failure_durations += 1
             duration = 0.0
-        durations.append(float(duration))
         total_duration += float(duration)
         output = int(out) if isinstance(out, (int, float)) else 0
         if ok:
@@ -311,13 +319,16 @@ def compute_sweep_cell(cell: dict) -> dict:
             speeds.append(output / float(duration) if duration > 0 else 0.0)
             outputs.append(output)
             total_output += output
-        else:
+        elif _request_endpoint_failure(request):
+            endpoint_failures += 1
             speeds.append(0.0)
             outputs.append(0)
-            if _request_endpoint_failure(request):
-                endpoint_failures += 1
-            else:
-                client_invalid += 1
+        else:
+            # AA excludes client-side failures from the speed denominator;
+            # they are reported separately, not scored as zero.
+            client_invalid += 1
+            continue
+        durations.append(float(duration))
         request_ids.append(request.get("request_id"))
         ttft = request.get("ttft_s")
         if isinstance(ttft, (int, float)):
@@ -327,6 +338,8 @@ def compute_sweep_cell(cell: dict) -> dict:
             itls.append(float(itl) * 1000.0)
         elif isinstance(itl, list):
             itls.extend(float(value) * 1000.0 for value in itl)
+    if not speeds:
+        raise MissingInput(f"{workload}@{concurrency}: only client-side failures")
     wall_value = float(wall) if isinstance(wall, (int, float)) and wall > 0 else None
     return {
         "workload": workload,
@@ -478,6 +491,8 @@ def compute_replay_session(session: dict) -> dict:
         "answered_output_tokens": answered_output,
         "answering_time_s": answering_time,
         "speed_tok_s": speed,
+        "started_at": session.get("started_at"),
+        "ended_at": session.get("ended_at"),
         "prompt_tokens": session.get("prompt_tokens"),
         "cached_input_tokens": session.get("cached_input_tokens"),
         "turns_attempted": session.get("turns_attempted"),
@@ -485,11 +500,31 @@ def compute_replay_session(session: dict) -> dict:
     }
 
 
-def compute_replay_stats(sessions: list[dict]) -> dict:
+def compute_replay_stats(
+    sessions: list[dict], wall_clock_s: float | None = None
+) -> dict:
     stats = [compute_replay_session(session) for session in sessions]
     speeds = [item["speed_tok_s"] for item in stats]
     total_output = sum(item["answered_output_tokens"] for item in stats)
     total_time = sum(item["answering_time_s"] for item in stats)
+    if wall_clock_s is None:
+        starts = [
+            item["started_at"]
+            for item in stats
+            if isinstance(item["started_at"], (int, float))
+        ]
+        ends = [
+            item["ended_at"]
+            for item in stats
+            if isinstance(item["ended_at"], (int, float))
+        ]
+        if starts and ends:
+            wall_clock_s = max(ends) - min(starts)
+    wall_clock_s = (
+        float(wall_clock_s)
+        if isinstance(wall_clock_s, (int, float)) and wall_clock_s > 0
+        else None
+    )
     endpoint_failures = sum(item["endpoint_failure"] for item in stats)
     client_invalid = sum(item["client_invalid"] for item in stats)
     prompted = sum(
@@ -513,7 +548,11 @@ def compute_replay_stats(sessions: list[dict]) -> dict:
         "speeds": speeds,
         "median_speed_tok_s": statistics.median(speeds) if speeds else None,
         "aggregate_speed_tok_s": (
-            total_output / total_time if total_time > 0 else None
+            total_output / wall_clock_s if wall_clock_s else None
+        ),
+        "run_wall_clock_s": wall_clock_s,
+        "aggregate_basis": (
+            "run_wall_clock" if wall_clock_s else "run_wall_clock_missing"
         ),
         "endpoint_failures": endpoint_failures,
         "client_invalid": client_invalid,
@@ -557,7 +596,9 @@ def load_replay(replay_dir: Path) -> tuple[dict[int, dict], list[str]]:
             errors.append(f"duplicate replay concurrency {concurrency}")
             continue
         try:
-            by_c[int(concurrency)] = compute_replay_stats(sessions)
+            by_c[int(concurrency)] = compute_replay_stats(
+                sessions, wall_clock_s=summary.get("wall_clock_s")
+            )
         except MissingInput as exc:
             errors.append(f"{path}: {exc}")
     return by_c, errors
@@ -635,6 +676,14 @@ def _row_cap_hit(row: dict) -> bool:
     return row.get("cap_hit") is True or row.get("finish_reason") == "length"
 
 
+def _row_failure(row: dict) -> bool:
+    """A suite task that failed, excluding cap hits and deadline bookkeeping."""
+    return (
+        row.get("status") in ("INVALID", "TRUNCATED")
+        or row.get("endpoint_failure") is True
+    )
+
+
 def suite_stats(rows: list[dict], concurrency: int) -> dict:
     selected = [row for row in rows if int(row["c"]) == concurrency]
     if not selected:
@@ -651,6 +700,7 @@ def suite_stats(rows: list[dict], concurrency: int) -> dict:
         truncated = sum(row["status"] == "TRUNCATED" for row in items)
         invalid = sum(row["status"] == "INVALID" for row in items)
         cap_hits = sum(_row_cap_hit(row) for row in items)
+        failures = sum(_row_failure(row) for row in items)
         spans = [sum(float(value) for value in row["request_spans_s"]) for row in items]
         workloads[workload] = {
             "tasks": len(items),
@@ -662,6 +712,8 @@ def suite_stats(rows: list[dict], concurrency: int) -> dict:
             "invalid": invalid,
             "cap_hits": cap_hits,
             "cap_hit_rate": cap_hits / len(items) if items else None,
+            "failures": failures,
+            "failure_rate": failures / len(items) if items else None,
             "wall_per_task_s": statistics.mean(spans) if spans else None,
             "label": LABEL_NOT_AA_INDEX,
         }
@@ -682,12 +734,15 @@ def suite_stats(rows: list[dict], concurrency: int) -> dict:
         sum(float(value) for value in row["request_spans_s"]) for row in selected
     ]
     cap_hits = sum(_row_cap_hit(row) for row in selected)
+    failures = sum(_row_failure(row) for row in selected)
     return {
         "rows": selected,
         "workloads": workloads,
         "macro_accuracy": macro,
         "cap_hits": cap_hits,
         "cap_hit_rate": cap_hits / len(selected) if selected else None,
+        "failures": failures,
+        "failure_rate": failures / len(selected) if selected else None,
         "correct_by_key": correct_by_key,
         "tokens_by_key": tokens_by_key,
         "wall_per_task_s": statistics.mean(all_spans),
@@ -731,10 +786,7 @@ def bootstrap_ratio(
     ci_low = percentile(ratios, 2.5)
     ci_high = percentile(ratios, 97.5)
     flag = (
-        abs(value - 1.0) > 0.05
-        and ci_low is not None
-        and ci_high is not None
-        and (ci_high < 1.0 or ci_low > 1.0)
+        ci_low is not None and ci_high is not None and (ci_high < 1.0 or ci_low > 1.0)
     )
     return {
         "value": value,
@@ -796,6 +848,15 @@ def aa_null_distribution(
         signed = sum(1 if rng.random() < 0.5 else -1 for _ in range(flips))
         signed_deltas.append(signed / pairs)
         abs_deltas.append(abs(signed) / pairs)
+    se = math.sqrt(flip_rate / pairs)
+    if se > 0:
+        margin = max(0.02, (Z_GATE + Z_95) * se)
+        expected_false_fail = _normal_cdf(Z_GATE - margin / se)
+        minimum_drop = (Z_95 + Z_80) * se
+    else:
+        margin = 0.02
+        expected_false_fail = 0.0
+        minimum_drop = 0.0
     return {
         "status": "MEASURED",
         "flip_rate": flip_rate,
@@ -806,7 +867,10 @@ def aa_null_distribution(
         "signed_delta_p97_5": percentile(signed_deltas, 97.5),
         "mean_abs_delta": statistics.mean(abs_deltas),
         "p95_abs_delta": percentile(abs_deltas, 95.0),
-        "se": math.sqrt(flip_rate / pairs),
+        "se": se,
+        "margin_pts": margin,
+        "expected_false_fail": expected_false_fail,
+        "minimum_detectable_drop_pts": max(0.0, minimum_drop),
         "samples": samples,
         "label": LABEL_NOT_AA_INDEX,
     }
@@ -868,9 +932,28 @@ def aa_calibration(
             "mean_abs_delta": null["mean_abs_delta"],
             "p95_abs_delta": null["p95_abs_delta"],
             "se": null["se"],
-            "margin_pts": max(0.02, null["p95_abs_delta"]),
+            "margin_pts": null["margin_pts"],
+            "expected_false_fail": null["expected_false_fail"],
+            "minimum_detectable_drop_pts": null["minimum_detectable_drop_pts"],
+            "source_concurrency": concurrency,
             "label": LABEL_NOT_AA_INDEX,
         }
+    for concurrency in CONCURRENCIES:
+        key = str(concurrency)
+        entry = per_c.get(key)
+        if entry is not None and entry.get("status") == "MEASURED":
+            continue
+        for source in CONCURRENCIES:
+            other = per_c.get(str(source))
+            if source == concurrency or not other:
+                continue
+            if other.get("status") == "MEASURED":
+                carried = dict(other)
+                carried["label"] = f"{LABEL_NOT_AA_INDEX} (A/A measured at c={source})"
+                carried["source_concurrency"] = source
+                carried["applied_at_concurrency"] = concurrency
+                per_c[key] = carried
+                break
     return {
         "schema_version": 1,
         "kind": "aa-aa-calibration",
@@ -898,6 +981,7 @@ def _workload_vectors(
                 "output": cell["request_outputs"],
                 "duration": cell["request_durations"],
                 "ids": cell["request_ids"],
+                "wall": cell["wall_clock_s"],
             }
     if replay is not None:
         vectors["agentic"] = {
@@ -907,6 +991,7 @@ def _workload_vectors(
             ],
             "duration": [item["answering_time_s"] for item in replay["session_stats"]],
             "ids": replay["session_ids"],
+            "wall": replay.get("run_wall_clock_s"),
         }
     if set(vectors) != set(WORKLOADS):
         return None
@@ -949,6 +1034,7 @@ def bootstrap_primary(
     baseline_node_usd_per_hour: float | None,
     samples: int,
     seed: int,
+    token_pairs: list[tuple[int, int]] | None = None,
 ) -> dict:
     candidate = _workload_vectors(candidate_cells, candidate_replay)
     baseline = _workload_vectors(baseline_cells, baseline_replay)
@@ -957,6 +1043,12 @@ def bootstrap_primary(
             "status": "NOT-COMPARABLE",
             "reason": "one or more workloads missing",
         }
+    for workload in WORKLOADS:
+        if not candidate[workload]["wall"] or not baseline[workload]["wall"]:
+            return {
+                "status": "NOT-COMPARABLE",
+                "reason": f"missing wall clock for {workload}",
+            }
     paired = _pairs_are_aligned(candidate, baseline)
     if paired:
         candidate_by_id = {
@@ -969,6 +1061,18 @@ def bootstrap_primary(
     time_deltas: list[float] = []
     self_deltas: list[float] = []
     for _ in range(samples):
+        if token_pairs:
+            picked_pairs = [
+                token_pairs[rng.randrange(len(token_pairs))] for _ in token_pairs
+            ]
+            base_tokens = sum(pair[1] for pair in picked_pairs)
+            r_sample = (
+                sum(pair[0] for pair in picked_pairs) / base_tokens
+                if base_tokens > 0
+                else r_candidate
+            )
+        else:
+            r_sample = r_candidate
         cand_medians = []
         base_medians = []
         cand_aggregates = []
@@ -1005,11 +1109,9 @@ def bootstrap_primary(
             cand_medians.append(statistics.median([item[0] for item in cand_sample]))
             base_medians.append(statistics.median([item[0] for item in base_sample]))
             cand_out = sum(item[1] for item in cand_sample)
-            cand_time = sum(item[2] for item in cand_sample)
             base_out = sum(item[1] for item in base_sample)
-            base_time = sum(item[2] for item in base_sample)
-            cand_aggregates.append(cand_out / cand_time if cand_time > 0 else 0.0)
-            base_aggregates.append(base_out / base_time if base_time > 0 else 0.0)
+            cand_aggregates.append(cand_out / candidate[workload]["wall"])
+            base_aggregates.append(base_out / baseline[workload]["wall"])
         cand_speed = statistics.mean(cand_medians)
         base_speed = statistics.mean(base_medians)
         cand_x = harmonic_mean(cand_aggregates)
@@ -1019,11 +1121,11 @@ def bootstrap_primary(
                 "status": "NOT-COMPARABLE",
                 "reason": "a sampled workload had zero speed",
             }
-        cand_time = reference_time_per_task(reference, r_candidate, cand_speed)
+        cand_time = reference_time_per_task(reference, r_sample, cand_speed)
         base_time = reference_time_per_task(reference, 1.0, base_speed)
         cand_self = self_hosted_cost(
             reference,
-            r_candidate,
+            r_sample,
             cand_x,
             candidate_node_usd_per_hour or 0.0,
         )
@@ -1035,17 +1137,25 @@ def bootstrap_primary(
     return {
         "status": "MEASURED",
         "paired": paired,
+        "r_joint": bool(token_pairs),
+        "aggregate_basis": "run wall clock",
         "time_delta_s": {
             "value": statistics.median(time_deltas),
             "ci_low": percentile(time_deltas, 2.5),
             "ci_high": percentile(time_deltas, 97.5),
-            "label": "bootstrap over per-request speeds",
+            "label": (
+                "bootstrap over per-request speeds, wall-clock throughput "
+                "and token ratio"
+            ),
         },
         "self_hosted_delta_usd": {
             "value": statistics.median(self_deltas),
             "ci_low": percentile(self_deltas, 2.5),
             "ci_high": percentile(self_deltas, 97.5),
-            "label": "bootstrap over per-request speeds and node price",
+            "label": (
+                "bootstrap over per-request speeds, wall-clock throughput, "
+                "token ratio and node price"
+            ),
         },
     }
 
@@ -1460,6 +1570,87 @@ def _gate(status: str, reason: str | None = None, **extra) -> dict:
     return data
 
 
+def _accuracy_margin(
+    concurrency: int,
+    accuracy_source: int | None,
+    accuracy: dict | None,
+    aa_calibration_data: dict | None,
+    aa_flip_rate: float | None,
+    aa_pairs: int | None,
+    samples: int,
+    seed: int,
+) -> tuple[float, str, str | None, float | None, float | None, float | None]:
+    """Return (margin, label, problem, expected false-fail, assumed d, mdd)."""
+    margin = 0.02
+    label = "margin uncalibrated (no A/A)"
+    problem = None
+    expected = None
+    assumed = None
+    minimum_drop = None
+    pairs = (
+        accuracy["pairs"]
+        if accuracy is not None and accuracy.get("status") == "MEASURED"
+        else 0
+    )
+    if aa_calibration_data is not None:
+        per_c = aa_calibration_data.get("per_concurrency", {})
+        calibrated = per_c.get(str(concurrency)) or {}
+        if calibrated.get("status") not in (None, "MEASURED"):
+            calibrated = {}
+        if not calibrated and accuracy_source not in (None, concurrency):
+            calibrated = per_c.get(str(accuracy_source)) or {}
+        if not calibrated:
+            calibrated = aa_calibration_data
+        margin_value = calibrated.get("margin_pts")
+        flip = calibrated.get("flip_rate")
+        cal_pairs = calibrated.get("pairs")
+        if margin_value is None and flip is not None and cal_pairs:
+            null = aa_null_distribution(flip, cal_pairs, samples, seed)
+            margin_value = null.get("margin_pts")
+            minimum_drop = null.get("minimum_detectable_drop_pts")
+            expected = null.get("expected_false_fail")
+        if margin_value is None and calibrated.get("p95_abs_delta") is not None:
+            margin_value = calibrated["p95_abs_delta"]
+        if margin_value is None:
+            problem = "A/A calibration has no usable margin"
+        else:
+            margin = max(0.02, float(margin_value))
+            if minimum_drop is None:
+                minimum_drop = calibrated.get("minimum_detectable_drop_pts")
+            if expected is None:
+                expected = calibrated.get("expected_false_fail")
+            label = f"A/A-calibrated margin {margin * 100:.2f} pts"
+            if minimum_drop is not None:
+                label += (
+                    f"; min detectable drop at 80% power {minimum_drop * 100:.2f} pts"
+                )
+    elif aa_flip_rate is not None:
+        null = aa_null_distribution(aa_flip_rate, aa_pairs or pairs, samples, seed)
+        if null.get("status") == "MEASURED":
+            margin = null["margin_pts"]
+            minimum_drop = null["minimum_detectable_drop_pts"]
+            expected = null["expected_false_fail"]
+            label = (
+                f"A/A-calibrated margin {margin * 100:.2f} pts; "
+                f"min detectable drop at 80% power "
+                f"{minimum_drop * 100:.2f} pts "
+                f"(flip rate {aa_flip_rate:.4f})"
+            )
+        else:
+            problem = null.get("reason")
+    else:
+        assumed = DEFAULT_ASSUMED_FLIP_RATE
+        if pairs:
+            se = math.sqrt(assumed / pairs)
+            expected = _normal_cdf(Z_GATE - margin / se)
+            label = (
+                "margin uncalibrated (no A/A); expected A/A false-fail "
+                f"{expected:.0%} at assumed d={assumed:.0%}, n={pairs}"
+            )
+            minimum_drop = max(0.0, (Z_95 + Z_80) * se)
+    return margin, label, problem, expected, assumed, minimum_drop
+
+
 def compare_runs(
     candidate_dir: Path,
     baseline_dir: Path,
@@ -1527,6 +1718,7 @@ def compare_runs(
         "basis": "no baseline",
     }
     r_by_c: dict[int, dict] = {}
+    token_pairs_by_c: dict[int, list[tuple[int, int]]] = {}
     if not metadata_problems:
         for concurrency in CONCURRENCIES:
             cand_rows = {}
@@ -1549,7 +1741,10 @@ def compare_runs(
             uncapped = [
                 key
                 for key in paired
-                if not _row_cap_hit(cand_rows[key]) and not _row_cap_hit(base_rows[key])
+                if cand_rows[key]["status"] == "VALID"
+                and base_rows[key]["status"] == "VALID"
+                and not _row_cap_hit(cand_rows[key])
+                and not _row_cap_hit(base_rows[key])
             ]
             cand_tokens = {
                 key: (
@@ -1567,7 +1762,19 @@ def compare_runs(
                 )
                 for key in uncapped
             }
+            token_pairs_by_c[concurrency] = [
+                (cand_tokens[key], base_tokens[key])
+                for key in uncapped
+                if cand_tokens[key] is not None
+                and base_tokens[key] is not None
+                and base_tokens[key] > 0
+            ]
             ratio = bootstrap_ratio(cand_tokens, base_tokens, samples, seed)
+            cap_excluded = sum(
+                1
+                for key in paired
+                if _row_cap_hit(cand_rows[key]) or _row_cap_hit(base_rows[key])
+            )
             cand_with_output = [
                 row for row in cand_all if row.get("completion_tokens") is not None
             ]
@@ -1587,7 +1794,8 @@ def compare_runs(
                     if base_with_output
                     else None
                 ),
-                cap_hit_excluded_pairs=len(paired) - len(uncapped),
+                cap_hit_excluded_pairs=cap_excluded,
+                excluded_pairs=len(paired) - len(uncapped),
                 paired_tasks=len(paired),
                 cap_hit_limit=CAP_HIT_LIMIT,
                 source_concurrency=concurrency,
@@ -1610,11 +1818,13 @@ def compare_runs(
                     fallback["source_concurrency"] = source
                     fallback["applied_at_concurrency"] = concurrency
                     r_by_c[concurrency] = fallback
+                    token_pairs_by_c[concurrency] = token_pairs_by_c.get(source, [])
                     break
         # Accuracy is a property of the serving numerics, not the load level.
         # Measure it at every concurrency that has suite rows; the per-c loop
         # carries a measured result to a level that has none.
         accuracy_by_c: dict[int, dict] = {}
+        suite_by_c: dict[int, tuple[dict, dict]] = {}
         accuracy_reason = "suite has no rows at any concurrency"
         saw_suite = False
         for concurrency in CONCURRENCIES:
@@ -1624,6 +1834,7 @@ def compare_runs(
             except MissingInput:
                 continue
             saw_suite = True
+            suite_by_c[concurrency] = (first, second)
             paired_accuracy = bootstrap_accuracy_delta(
                 first["correct_by_key"],
                 second["correct_by_key"],
@@ -1727,59 +1938,51 @@ def compare_runs(
             accuracy_label = (
                 f"{LABEL_NOT_AA_INDEX} (accuracy measured at c={accuracy_source})"
             )
-        margin = 0.02
-        margin_label = "margin uncalibrated (no A/A)"
-        margin_problem = None
-        if aa_calibration_data is not None:
-            calibrated = aa_calibration_data.get("per_concurrency", {}).get(
-                str(concurrency), {}
-            )
-            p95 = calibrated.get("p95_abs_delta")
-            if p95 is None and accuracy_source not in (None, concurrency):
-                calibrated = aa_calibration_data.get("per_concurrency", {}).get(
-                    str(accuracy_source), {}
-                )
-                p95 = calibrated.get("p95_abs_delta")
-            if p95 is None:
-                p95 = aa_calibration_data.get("p95_abs_delta")
-            if p95 is None:
-                margin_problem = "A/A calibration has no p95 for this concurrency"
-            else:
-                margin = max(0.02, float(p95))
-                margin_label = f"A/A-calibrated margin {margin * 100:.2f} pts"
-        elif aa_flip_rate is not None:
-            null_pairs = aa_pairs
-            if (
-                null_pairs is None
-                and accuracy is not None
-                and accuracy["status"] == "MEASURED"
-            ):
-                null_pairs = accuracy["pairs"]
-            null = aa_null_distribution(aa_flip_rate, null_pairs or 0, samples, seed)
-            if null["status"] == "MEASURED":
-                margin = max(0.02, null["p95_abs_delta"])
-                margin_label = (
-                    f"A/A-calibrated margin {margin * 100:.2f} pts "
-                    f"(flip rate {aa_flip_rate:.4f})"
-                )
-            else:
-                margin_problem = null.get("reason")
+        suite_pair = suite_by_c.get(concurrency)
+        suite_source = concurrency if suite_pair is not None else None
+        if suite_pair is None:
+            for source in CONCURRENCIES:
+                if source in suite_by_c:
+                    suite_pair = suite_by_c[source]
+                    suite_source = source
+                    break
+        (
+            margin,
+            margin_label,
+            margin_problem,
+            expected_false_fail,
+            assumed_flip_rate,
+            minimum_detectable_drop,
+        ) = _accuracy_margin(
+            concurrency,
+            accuracy_source,
+            accuracy,
+            aa_calibration_data,
+            aa_flip_rate,
+            aa_pairs,
+            samples,
+            seed,
+        )
+        accuracy_extra = {
+            "margin": margin,
+            "margin_label": margin_label,
+            "source_concurrency": accuracy_source,
+            "expected_false_fail": expected_false_fail,
+            "assumed_flip_rate": assumed_flip_rate,
+            "minimum_detectable_drop_pts": minimum_detectable_drop,
+            "label": accuracy_label,
+        }
         if accuracy is None:
             gate_results["accuracy"] = _gate(
                 "NOT-COMPARABLE",
                 accuracy_reason,
-                margin=margin,
-                margin_label=margin_label,
-                source_concurrency=None,
-                label=accuracy_label,
+                **accuracy_extra,
             )
         elif margin_problem is not None:
             gate_results["accuracy"] = _gate(
                 "NOT-COMPARABLE",
                 margin_problem,
-                margin_label=margin_label,
-                source_concurrency=accuracy_source,
-                label=accuracy_label,
+                **accuracy_extra,
             )
         elif accuracy["status"] == "MEASURED":
             passed = accuracy["lower"] >= -margin
@@ -1789,19 +1992,13 @@ def compare_runs(
                 delta=accuracy["value"],
                 lower=accuracy["lower"],
                 pairs=accuracy["pairs"],
-                margin=margin,
-                margin_label=margin_label,
-                source_concurrency=accuracy_source,
-                label=accuracy_label,
+                **accuracy_extra,
             )
         else:
             gate_results["accuracy"] = _gate(
                 "NOT-COMPARABLE",
                 accuracy.get("reason"),
-                margin=margin,
-                margin_label=margin_label,
-                source_concurrency=accuracy_source,
-                label=accuracy_label,
+                **accuracy_extra,
             )
         token_info = r_by_c.get(concurrency, r_info)
         cap_candidate = token_info.get("cap_hit_rate_candidate")
@@ -1836,6 +2033,37 @@ def compare_runs(
         else:
             gate_results["token_profile"] = _gate(
                 "NOT-COMPARABLE", token_info.get("reason"), **token_fields
+            )
+        if suite_pair is None:
+            gate_results["suite-failures"] = _gate(
+                "NOT-COMPARABLE", accuracy_reason, label=LABEL_NOT_AA_INDEX
+            )
+        else:
+            cand_failures = suite_pair[0]["failure_rate"]
+            base_failures = suite_pair[1]["failure_rate"]
+            failures_ok = (
+                cand_failures is not None
+                and base_failures is not None
+                and cand_failures <= base_failures + SUITE_FAILURE_TOLERANCE
+            )
+            failures_label = LABEL_NOT_AA_INDEX
+            if suite_source is not None and suite_source != concurrency:
+                failures_label = (
+                    f"{LABEL_NOT_AA_INDEX} "
+                    f"(suite failures measured at c={suite_source})"
+                )
+            gate_results["suite-failures"] = _gate(
+                "PASS" if failures_ok else "FAIL",
+                (
+                    None
+                    if failures_ok
+                    else "candidate suite failure rate exceeds baseline + 1 pt"
+                ),
+                candidate=cand_failures,
+                baseline=base_failures,
+                tolerance=SUITE_FAILURE_TOLERANCE,
+                source_concurrency=suite_source,
+                label=failures_label,
             )
         cand_cells = cand_sweep.get(concurrency)
         base_cells = base_sweep.get(concurrency)
@@ -1890,6 +2118,7 @@ def compare_runs(
                 baseline["run"]["node_usd_per_hour"],
                 samples,
                 seed,
+                token_pairs=token_pairs_by_c.get(concurrency),
             )
         except MissingInput as exc:
             primary = {"status": "NOT-COMPARABLE", "reason": str(exc)}
@@ -1916,11 +2145,8 @@ def compare_runs(
             better = (
                 time_delta["ci_high"] is not None
                 and self_delta["ci_high"] is not None
-                and (time_delta["ci_high"] < 0 or self_delta["ci_high"] < 0)
-                and time_delta["ci_low"] is not None
-                and self_delta["ci_low"] is not None
-                and time_delta["ci_low"] <= 0
-                and self_delta["ci_low"] <= 0
+                and time_delta["ci_high"] < 0
+                and self_delta["ci_high"] < 0
             )
             verdict = "BETTER" if better else "NOT-COMPARABLE"
         comparison["per_concurrency"][str(concurrency)] = {
@@ -2052,7 +2278,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"SCORECARD: c={concurrency} flip_rate={block['flip_rate']:.4f} "
                     f"p95|delta|={block['p95_abs_delta']:.4f} "
-                    f"margin={block['margin_pts']:.4f}"
+                    f"margin={block['margin_pts']:.4f} "
+                    f"min_detectable_drop_80="
+                    f"{block['minimum_detectable_drop_pts']:.4f} "
+                    f"expected_false_fail="
+                    f"{block['expected_false_fail']:.3f}"
                 )
             else:
                 print(f"SCORECARD: c={concurrency} {block['status']}")
