@@ -50,6 +50,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if callable(script):
             script = script(request)
+        if script.get("trickle_headers"):
+            self.wfile.write(b"HTTP/1.0 200 OK\r\n")
+            for _ in range(100):
+                self.wfile.write(b"X-Progress: tick\r\n")
+                self.wfile.flush()
+                time.sleep(0.02)
+            return
         time.sleep(script.get("header_delay", 0.0))
         status = script.get("status", 200)
         if status != 200:
@@ -1109,12 +1116,15 @@ def test_derived_time_needs_an_aa_speed_and_never_mixes_medians():
     summary = rs.aggregate(rows, 0, 0, repeats=1, aa_output_speed=40.0)
     row = summary["rows"][0]
     assert row["derived_time_per_task_s"] == round(150 / 40.0, 3)
-    assert row["derived_label"] == "DERIVED(AA-v3, speed=40tok/s)"
+    assert (
+        row["derived_label"]
+        == "DERIVED(AA-v3 formula; ours, not AA-measured; speed=40tok/s)"
+    )
     decode_speed = statistics.median([100 / 1.5, 200 / 7.5])
     assert row["decode_tok_s"] == round(decode_speed, 3)
     line = rs.verdict_lines(summary)[0]
     assert "MEASURED(completed-task wall-clock)" in line
-    assert "DERIVED(AA-v3, speed=40tok/s)" in line
+    assert "DERIVED(AA-v3 formula; ours, not AA-measured; speed=40tok/s)" in line
 
 
 def test_without_an_aa_speed_no_derived_time_is_invented():
@@ -1796,7 +1806,7 @@ def test_concurrency_reduces_suite_elapsed_time_without_changing_results(
             ],
         )
         started = time.monotonic()
-        assert rs.main() == 0
+        assert rs.main() == 3
         elapsed[concurrency] = time.monotonic() - started
         rows = read_jsonl(out / "tasks.jsonl")
         rows.sort(key=lambda row: (row["repeat"], row["task"]))
@@ -2294,9 +2304,11 @@ def test_real_http_coding_inherits_budget_and_keeps_solution_after_2048_tokens(
     assert capped["tokens_out"] == 2048
 
 
+@pytest.mark.parametrize("deadline_mode", [False, True])
 def test_cli_sigint_flushes_completed_rows_and_waits_for_active_http_timeout(
     endpoint,
     tmp_path,
+    deadline_mode,
 ):
     """Interrupt stops queued work but lets active socket I/O reach its timeout."""
     import os
@@ -2318,6 +2330,8 @@ def test_cli_sigint_flushes_completed_rows_and_waits_for_active_http_timeout(
 
     tasks = [{"prompt": str(index), "reference": "7"} for index in range(3)]
     argv = _http_suite_cli(tmp_path, endpoint, tasks)
+    if deadline_mode:
+        argv += ["--deadline-min", "0.1", "--deadline-grace-s", "0.1"]
     endpoint.push(_text_script("7"), blocked_response, _text_script("7"))
     env = os.environ.copy()
     env.pop("SUPERINFER_NOTIFY_WEBHOOK", None)
@@ -2588,3 +2602,373 @@ def test_all_failed_cost_is_unavailable_but_reported_usage_subtotal_survives():
     assert cell["priced"] is False
     assert cell["known_cost_per_task_usd"] > 0
     assert "cost_per_task=NO-COMPLETED-TASKS" in rs.verdict_lines({"rows": [cell]})[0]
+
+
+# ---------------------------------------------------------------- run budget
+@pytest.mark.parametrize("only_markers", [False, True])
+def test_deadline_rows_never_enter_metric_populations(only_markers):
+    rows = [
+        _row("math", False, 3, status="NOT-DISPATCHED", repeat=1),
+        _row("math", False, 5, status="TRUNCATED", tin=999, tout=999),
+    ]
+    if not only_markers:
+        rows += [_row("math", True, 2, tin=10, tout=5)]
+    cell = rs.aggregate(rows, price_in=0.3, price_out=1.2)["rows"][0]
+    assert cell["scheduled"] == len(rows)
+    assert cell["not_dispatched"] == cell["deadline_truncated"] == 1
+    assert cell["attempts"] == (0 if only_markers else 1)
+    assert cell["accuracy_all"] == (None if only_markers else 1)
+    assert cell["cost_per_task_usd"] == (None if only_markers else 0.000009)
+    assert cell["usage_missing"] == cell["endpoint_failures"] == 0
+    assert "concurrency=1" in rs.verdict_lines({"rows": [cell]})[0]
+
+
+def test_cli_global_deadline_accounts_for_later_cells_and_all_task_identities(
+    endpoint, tmp_path, monkeypatch
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [{"prompt": str(i), "reference": "7"} for i in range(3)],
+        suite_settings={"repeats": 2},
+    )
+    suite_path = tmp_path / "suite.json"
+    suite = json.loads(suite_path.read_text())
+    suite["workloads"].append({**suite["workloads"][0], "name": "science"})
+    suite_path.write_text(json.dumps(suite))
+    endpoint.push({**_text_script("7"), "header_delay": 0.5})
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + [
+            "--concurrency",
+            "1,10",
+            "--deadline-min",
+            "0.006",
+            "--deadline-grace-s",
+            "1",
+        ],
+    )
+    assert rs.main() == 4
+    assert len(endpoint.requests) == 1
+    rows = read_jsonl(tmp_path / "out/tasks.jsonl")
+    tasks = [r for r in rows if "task" in r]
+    assert len(tasks) == 24
+    identities = {
+        (r["workload"], r["concurrency"], r["repeat"], r["task"]) for r in tasks
+    }
+    assert len(identities) == 24
+    assert sum(r["status"] == "VALID" for r in tasks) == 1
+    assert sum(r["status"] == "NOT-DISPATCHED" for r in tasks) == 23
+    summary = json.loads((tmp_path / "out/summary.json").read_text())
+    assert summary["status"] == "TRUNCATED-BY-DEADLINE"
+    assert all(r["status"] == "TRUNCATED-BY-DEADLINE" for r in summary["rows"])
+    assert summary["rows"][0]["accuracy_all"] == 1
+    assert summary["rows"][1]["accuracy_all"] is None
+
+
+@pytest.mark.parametrize(
+    "mode", ["headers", "header-trickle", "silent", "partial", "stream"]
+)
+def test_cli_deadline_reaps_http_before_long_request_timeout(
+    endpoint, tmp_path, monkeypatch, mode
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
+    script = {
+        "headers": {**_text_script("7"), "header_delay": 1.5},
+        "header-trickle": {"trickle_headers": True},
+        "silent": {**_text_script("7"), "ttft_delay": 1.5},
+        "partial": {"fragments": [b"data: incomplete"] * 100, "chunk_delay": 0.02},
+        "stream": _text_script("7" * 100, pieces=100, chunk_delay=0.02),
+    }[mode]
+    endpoint.push(script)
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + [
+            "--concurrency",
+            "1",
+            "--timeout",
+            "30",
+            "--deadline-min",
+            "0.006",
+            "--deadline-grace-s",
+            "0.15",
+        ],
+    )
+    started = time.monotonic()
+    assert rs.main() == 4
+    assert time.monotonic() - started < 1.5
+    rows = read_jsonl(tmp_path / "out/tasks.jsonl")
+    task = next(r for r in rows if "task" in r)
+    assert task["status"] == "TRUNCATED"
+    assert task.get("passed") is None
+    assert not task.get("endpoint_failure") and not task.get("timed_out")
+    cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
+    assert cell["attempts"] == 0 and cell["deadline_truncated"] == 1
+    assert cell["accuracy_all"] is None and cell["cost_per_task_usd"] is None
+
+
+def test_any_requirement_invalid_row_fails_a_mixed_cell(
+    endpoint, tmp_path, monkeypatch
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [
+            {"prompt": "q", "reference": "7"},
+            {
+                "prompt": "q",
+                "reference": "7",
+                "requires": ["missing-benchsuite-pkg==1"],
+            },
+        ],
+    )
+    endpoint.push(_text_script("7"))
+    monkeypatch.setattr(
+        rs.sys, "argv", argv + ["--concurrency", "1", "--max-error-rate", "1"]
+    )
+    assert rs.main() == 3
+    cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
+    assert cell["requirement_invalid"] == 1 and cell["completed"] == 1
+    assert len(endpoint.requests) == 1
+
+
+def test_selected_grader_python_checks_and_grades_in_its_own_environment(
+    endpoint, tmp_path, monkeypatch
+):
+    import subprocess
+    import sys
+
+    grader = tmp_path / "grader"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "venv",
+            "--without-pip",
+            "--system-site-packages",
+            str(grader),
+        ],
+        check=True,
+    )
+    executable = grader / "bin/python"
+    site = (
+        grader
+        / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    )
+    import site as controller_site
+
+    (site / "runner-dependencies.pth").write_text(
+        "\n".join(controller_site.getsitepackages()) + "\n"
+    )
+    metadata = site / "benchsuite_grader_only-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: benchsuite-grader-only\nVersion: 1.0\n")
+    task = {
+        "prompt": "return seven",
+        "reference": "test_solution.py",
+        "requires": ["benchsuite-grader-only==1.0"],
+        "files": {
+            "test_solution.py": (
+                "def test_answer():\n"
+                "    import importlib.metadata\n"
+                "    from solution import answer\n"
+                "    version = importlib.metadata.version('benchsuite-grader-only')\n"
+                "    assert version == '1.0'\n"
+                "    assert answer() == 7\n"
+            )
+        },
+    }
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [task],
+        workload={"name": "code-edit", "scorer": "test-pass"},
+    )
+    endpoint.push(_text_script("def answer():\n    return 7\n"))
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv + ["--concurrency", "1", "--grader-python", str(executable)],
+    )
+    assert rs.main() == 0
+    assert read_jsonl(tmp_path / "out/tasks.jsonl")[0]["passed"] is True
+    summary = json.loads((tmp_path / "out/summary.json").read_text())
+    assert summary["grader_python"] == str(executable)
+    assert (
+        rs.requirement_problem("benchsuite-grader-only==1.0", str(executable)) is None
+    )
+    assert (
+        rs.requirement_problem("benchsuite-grader-only==1.0", sys.executable)
+        is not None
+    )
+
+
+def test_tool_deadline_skips_new_turn_without_scoring_partial_state(endpoint):
+    endpoint.push(
+        {
+            **_stream_tool_script("set", "set_item", '{"key":"a","qty":5}'),
+            "header_delay": 0.5,
+        }
+    )
+    cutoff = time.monotonic() + 0.35
+    rows = rs.run_workload(
+        _tool_workload(),
+        [_tool_task({"items": {"a": 5}}, {"items": {"a": 1}})],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        30,
+        1,
+        budget=rs.RunBudget(cutoff, cutoff + 1),
+    )
+    assert len(endpoint.requests) == 1
+    assert rows[0]["status"] == "TRUNCATED" and rows[0]["passed"] is None
+    assert rows[0]["known_tokens_in"] == 10
+    assert rs.aggregate(rows)["rows"][0]["attempts"] == 0
+
+
+def test_grading_already_started_is_not_cancelled_at_network_grace(endpoint):
+    task = {
+        "prompt": "return seven",
+        "reference": "test_solution.py",
+        "files": {
+            "test_solution.py": (
+                "def test_answer():\n    import time\n    time.sleep(0.7)\n"
+                "    from solution import answer\n    assert answer() == 7\n"
+            )
+        },
+    }
+    endpoint.push(_text_script("def answer():\n    return 7\n"))
+    cutoff = time.monotonic() + 0.4
+    rows = rs.run_workload(
+        {"name": "code-edit", "scorer": "test-pass"},
+        [task],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        30,
+        1,
+        budget=rs.RunBudget(cutoff, cutoff + 0.1),
+    )
+    assert time.monotonic() > cutoff + 0.1
+    assert rows[0]["status"] == "VALID" and rows[0]["passed"] is True
+
+
+def test_http_child_blocked_before_headers_is_killed_and_reaped(monkeypatch):
+    import subprocess
+    import sys
+
+    real_popen = subprocess.Popen
+    children = []
+
+    def blocked_child(command, **kwargs):
+        assert command[-1] == "--_http-worker"
+        child = real_popen(
+            [sys.executable, "-I", "-c", "import time; time.sleep(30)"], **kwargs
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(rs.subprocess, "Popen", blocked_child)
+    cutoff = time.monotonic() + 0.1
+    with pytest.raises(rs.DeadlineTruncated):
+        rs.chat_completion(
+            "http://127.0.0.1:1",
+            "m",
+            [],
+            10,
+            30,
+            budget=rs.RunBudget(cutoff, cutoff + 0.05),
+        )
+    assert children[0].poll() is not None
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("--deadline-min", "0"),
+        ("--deadline-min", "nan"),
+        ("--deadline-grace-s", "-1"),
+        ("--deadline-grace-s", "inf"),
+        ("--grader-python", "/nonexistent/benchsuite-python"),
+    ],
+)
+def test_invalid_budget_or_grader_fails_before_http(
+    endpoint, tmp_path, monkeypatch, flag, value
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
+    monkeypatch.setattr(rs.sys, "argv", argv + [flag, value])
+    with pytest.raises(SystemExit) as error:
+        rs.main()
+    assert error.value.code == 2 and not endpoint.requests
+
+
+@pytest.mark.parametrize("mode", ["408", "429", "timeout"])
+def test_budget_transport_preserves_ordinary_endpoint_failure_classification(
+    endpoint, mode
+):
+    script = (
+        {**_text_script("7"), "header_delay": 0.3}
+        if mode == "timeout"
+        else {"status": int(mode)}
+    )
+    endpoint.push(script)
+    cutoff = time.monotonic() + 1
+    rows = rs.run_workload(
+        {"name": "math", "scorer": "numeric-match"},
+        [{"prompt": "q", "reference": "7"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        0.08,
+        1,
+        budget=rs.RunBudget(cutoff, cutoff + 1),
+    )
+    assert rows[0]["status"] == "INVALID" and rows[0]["endpoint_failure"] is True
+    assert rows[0]["http_status"] == (None if mode == "timeout" else int(mode))
+    assert rows[0]["client_timed_out"] == (mode == "timeout")
+
+
+def test_deadline_cli_process_flushes_summary_and_exits_four(endpoint, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}] * 2)
+    endpoint.push({**_text_script("7"), "header_delay": 2})
+    env = os.environ.copy()
+    env.pop("SUPERINFER_NOTIFY_WEBHOOK", None)
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            *argv,
+            "--concurrency",
+            "1,10",
+            "--deadline-min",
+            "0.006",
+            "--deadline-grace-s",
+            "0.1",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        env=env,
+    )
+    assert process.returncode == 4, process.stderr
+    assert "SUITE-DONE" not in process.stdout
+    assert "SUITE-TRUNCATED-BY-DEADLINE" in process.stdout
+    rows = read_jsonl(tmp_path / "out/tasks.jsonl")
+    assert len([r for r in rows if "task" in r]) == 4
+    assert rows[-1]["status"] == "TRUNCATED-BY-DEADLINE"
+    summary = json.loads((tmp_path / "out/summary.json").read_text())
+    assert summary["transport_mode"] == "isolated-http"
+    assert summary["status"] == "TRUNCATED-BY-DEADLINE"

@@ -148,7 +148,10 @@ Each primary `SUITE` line and `summary.json` cell includes:
 TTFT is the first output token of any kind, including reasoning.
 `decode_tok_s` is separately labelled, after-TTFT diagnostic speed, not the
 full-request output-speed metric. `--aa-output-speed TOK_S` supplies an externally
-measured c=1 speed for the separate `DERIVED(AA-v3)` time diagnostic. Without it,
+measured c=1 speed for the separate
+`DERIVED(AA-v3 formula; ours, not AA-measured; speed=...)` diagnostic. This applies
+our mean completed-task output-token count to that external speed; it is neither
+AA-measured latency nor our measured task wall time. Without external speed,
 derived time is unavailable/`NOT-AA`; measured task time is still reported.
 We do not combine cell speeds into an equal-weight AA headline.
 
@@ -171,7 +174,8 @@ SUITE: workload=NAME status=STATUS accuracy_all=A accuracy_valid=V ... concurren
 Fields remain in this order: workload/status, accuracy, task times and timing
 label, completed/failed counts, token cost and its denominator/assumptions,
 endpoint errors, throughput/output speeds, completeness counters, diagnostics,
-valid/attempted counts, tasks/repeats, then `concurrency=N`. Consumers must match
+valid/attempted counts, tasks/repeats, deadline/requirement counts, then
+`concurrency=N`. Consumers must match
 `concurrency=` anywhere in the line rather than assume it follows `workload=`.
 Labels can contain spaces and parentheses; this is not shell-assignment syntax.
 Use `summary.json` for structured values.
@@ -201,7 +205,10 @@ even with `--max-error-rate 1`. A completed but incorrect model answer is still
 a successful request for this gate; accuracy is reported separately. The
 process exits **3** and prints `SUITE-FAILED`, not `SUITE-DONE`, if any requested
 cell fails. Exit **0** means all requested cells passed the run gate. Invalid
-CLI configuration exits **2**; SIGINT exits **130**.
+CLI configuration exits **2**; requirement-INVALID attempts fail the cell/run even
+when other tasks complete and endpoint error tolerance is permissive. SIGINT exits
+**130**. Deadline truncation exits **4**, taking precedence over ordinary failure
+but not SIGINT; underlying requirement and endpoint counts remain available.
 
 A workload absent because its data has not landed may opt out explicitly with
 `"not_landed": true` in the suite. Only this explicit marker permits a missing
@@ -214,6 +221,61 @@ $REPO` or the launcher's `--root $REPO/tools/benchsuite` therefore selects the
 same files. Absolute dataset paths are unchanged. Other relative paths resolve
 under `--root`, with a suite-file-directory fallback for portable custom suites.
 Resolved paths are also used for hashes, so loading and reporting cannot differ.
+
+### Global dispatch budget and network grace
+
+`--deadline-min MINUTES` optionally sets one global dispatch window for all
+workloads, repeats, and concurrency cells. It must be finite and positive. The
+monotonic clock starts after CLI/interpreter validation, before output setup,
+workload loading and requirement preflight. No cell resets it. At cutoff, no new
+task or subsequent tool turn is sent. `--deadline-grace-s SECONDS` (default **120**,
+finite and nonnegative) allows already-active HTTP operations to drain until the
+same cutoff plus grace; zero requests immediate cancellation at cutoff.
+
+Tasks never sent are journalled as `NOT-DISPATCHED`. A started request cancelled
+at grace, or a tool session unable to start its next turn, is `TRUNCATED` with no
+pass/fail score, not an endpoint failure or wrong answer. Both populations stay
+outside accuracy, speed, usage-completeness, error-rate and cost denominators and
+numerators. `scheduled`, `not_dispatched`, and `deadline_truncated` counts retain
+coverage; the existing `truncated` count still means model output hit its token
+limit. Partial reported usage remains on excluded journal rows for billing audit;
+headline cost is **not** a total bill for a deadline-aborted run. Zero eligible
+attempts yield unavailable accuracy/rates/cost, not invented zero scores.
+
+Every affected cell and the run use `status=TRUNCATED-BY-DEADLINE`; partial latency
+is labelled `PARTIAL-CELL`, not `MEASURED`. Later cells retain their unstarted task
+identities. The runner flushes a terminal deadline record and summary and exits
+**4**, printing `SUITE-TRUNCATED-BY-DEADLINE` instead of `SUITE-DONE`.
+
+When a run budget is enabled, each HTTP operation runs in a bounded child process
+using the runner's interpreter, so grace cancellation kills and reaps transport
+work even during DNS, connection or header stalls. `summary.json` records
+`transport_mode=isolated-http` (`direct-http` without a budget). Request latency
+is measured inside the child; process startup/IPC still adds to cell wall and
+reduces throughput. Compare like transport modes. A request's ordinary `--timeout`
+still applies independently; ordinary timeouts before cancellation remain endpoint
+failures. Answers completed during grace may be graded normally. Hidden pytest
+already running is allowed its own grading timeout (120 seconds), so grading and
+bounded process cleanup may extend exit beyond the HTTP grace window. This is not
+an unconditional wall-clock kill of every subprocess.
+
+### Separate grading interpreter
+
+Use `--grader-python /absolute/path/to/grading-venv/bin/python` to select the
+interpreter for both dependency-version probes and hidden pytest. The default is
+the runner's own Python; relative paths are made absolute without resolving
+virtualenv symlinks. The selected Python must be 3.12 or newer and have pytest for
+code-edit workloads; unusable interpreters fail before HTTP work. No dependencies
+are installed automatically. Keep the grading environment hash-locked separately
+from the serving runtime: shipped coding rows require NumPy **2.2.6**, regardless
+of the NumPy installed in the server or controller environment.
+
+Requirement results are cached by interpreter and requirement. Missing/mismatched
+requirements produce structural `requirement_invalid` counts and fail the run,
+not merely a warning. These attempted checks remain in `accuracy_all`, unlike
+unstarted deadline records. The selected `grader_python` is recorded in the run
+summary. Existing grading isolation/guards and process timeout remain unchanged;
+selecting a different interpreter does not create an OS sandbox.
 
 ## Token pricing and separate compute cost
 
