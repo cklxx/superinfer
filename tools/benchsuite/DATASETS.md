@@ -185,14 +185,14 @@ ICML 2024; data MIT-licensed by the upstream authors.
 
 ## Long-context repo-qa set
 
-`data/repo-qa.jsonl` is built by `build/build_repo_qa.py` from this repository
-at the pinned commit `bfcdbe3a76bcff129acc1a9d96f329278b5a59de` (Apache-2.0).
-Only Python files under `vllm/` that carry an
+`build/build_repo_qa.py` builds four gzipped files from this repository at the
+pinned commit `bfcdbe3a76bcff129acc1a9d96f329278b5a59de` (Apache-2.0). Only
+Python files under `vllm/` that carry an
 `SPDX-License-Identifier: Apache-2.0` header are used as context, so every
 committed excerpt is redistributable. No network is needed.
 
-Each task is one haystack plus one question whose answer is a short value
-extracted from the needle source by `ast`:
+Each context task is one haystack plus one question whose answer is a short
+value extracted from the needle source by `ast`:
 
 * the default value of a named parameter in a named function,
 * the value of a module-level constant,
@@ -208,9 +208,10 @@ string search on the parameter or name fragment therefore returns several
 candidates; the model must resolve the entity. The distractor's value is stored
 as `wrong_answer` and must not appear in `reference`.
 
-Answers are exact strings. `reference` is an any-of list covering raw, quoted,
-and `ANSWER: <value>` forms, matching the prompt's requested output format and
-the runner's `exact-match` scorer. There is no judge model.
+Answers are exact strings; `reference` holds raw and quoted variants. The
+runner is being updated to score the last `ANSWER:` line when present, so
+reasoning models that add prose still pass; until that lands, `exact-match`
+compares the whole response. There is no judge model.
 
 Validation (run by the builder and re-run in `--check-only` and the pytest):
 
@@ -220,32 +221,64 @@ Validation (run by the builder and re-run in `--check-only` and the pytest):
 * the distractor section does not define the entity;
 * the distractor value is not in the reference list;
 * the needle section is at the start, middle, or end of the file sections;
-* the recorded token count equals a fresh tokenization of the prompt.
+* the recorded token count equals a fresh tokenization of the prompt;
+* the closed-book rows contain no context and the same reference as their
+  with-context twin.
 
 Contexts come in three buckets, 30 tasks each, with ten tasks at each depth
 (`start`, `middle`, `end`):
 
-| bucket | target tokens | shipped | token range | kinds (base/constant/default/param_count) |
+| file | tasks | target tokens | token range | kinds (base/constant/default/param_count) |
 | --- | --- | --- | --- | --- |
-| `1k` | 1,000 | 30 | 999-1,001 | 10 / 10 / 1 / 9 |
-| `10k` | 10,000 | 30 | 9,999-10,001 | 8 / 8 / 7 / 7 |
-| `100k` | 100,000 | 30 | 99,989-100,001 | 8 / 8 / 7 / 7 |
+| `repo-qa-1k.jsonl.gz` | 30 | 1,000 | 999-1,001 | 10 / 10 / 1 / 9 |
+| `repo-qa-10k.jsonl.gz` | 30 | 10,000 | 9,999-10,001 | 8 / 8 / 7 / 7 |
+| `repo-qa-100k.jsonl.gz` | 30 | 100,000 | 99,989-100,001 | 8 / 8 / 7 / 7 |
+| `repo-qa-closed.jsonl.gz` | 90 | n/a | short prompts | same questions, no context |
 
 The 1K bucket is skewed toward base-class and constant questions because the
-needle and distractor must both fit in 1K tokens; the 10K and 100K buckets are
-balanced across all four kinds. Needle files are included whole. Distractor
-files are included whole when they fit the bucket budget, otherwise the
-relevant definition is included as an excerpt (`(excerpt)` in its file header).
+needle and distractor must both fit in 1K tokens; **default has only one task**.
+Per-kind comparisons only make sense at 10K and 100K. Use the 1K bucket for the
+overall long-context regression only. Needle files are included whole.
+Distractor files are included whole when they fit the bucket budget, otherwise
+the relevant definition is included as an excerpt (`(excerpt)` in its header).
 
 `tokens` is the token count of the complete prompt (context plus question),
 counted with the DeepSeek-V4.1-Flash tokenizer at
 `~/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json`
-(`BENCHSUITE_TOKENIZER` overrides the path). `repo-qa.manifest.json` pins the
-output sha256, the tokenizer sha256, the source revision, and per-bucket counts
-and token statistics. Rebuilding from the same commit and tokenizer produces
-byte-identical JSONL.
+(`BENCHSUITE_TOKENIZER` overrides the path).
 
-The suite should expose one workload per bucket, filtered on the `bucket` field
-(see the report for the entries); the current `load_workload` only supports a
-leading `tasks` slice, so a bucket filter or per-bucket files are needed before
-the three workloads can share this file.
+### Closed-book control
+
+`repo-qa-closed.jsonl.gz` repeats the same 90 questions with no context: the
+question plus "answer from your knowledge of the vLLM codebase". vLLM source is
+almost certainly in model training data, so a model can answer some of these
+from memory without reading the haystack. The headline metric is therefore
+**with-context accuracy minus closed-book accuracy**, per bucket and per kind,
+not raw with-context accuracy.
+
+This CPU-only build cannot measure closed-book accuracy (no model endpoint).
+By inspection, the risk is not concentrated where it is usually assumed:
+14 of 23 `param_count` answers are 0-2, and 11 of 15 `default` answers are small
+integers, booleans, or common strings such as `tanh`; base-class answers are
+mostly specific (5 of 26 generic, 3 of them `nn.Module`), and constants are
+mostly specific (5 of 26 small integers). Treat every per-kind delta as suspect
+until the closed-book run says otherwise.
+
+### Files, sizes, and determinism
+
+gzip is deterministic: `mtime=0`, no embedded filename, compression level 9.
+`repo-qa.manifest.json` records the compressed and uncompressed sha256 and byte
+sizes for every file, plus per-bucket counts, token statistics, and the source
+and tokenizer revisions. Rebuilding from the same commit and tokenizer produces
+byte-identical `.gz` files.
+
+| file | tasks | compressed bytes |
+| --- | --- | --- |
+| `repo-qa-1k.jsonl.gz` | 30 | 33,094 |
+| `repo-qa-10k.jsonl.gz` | 30 | 275,930 |
+| `repo-qa-100k.jsonl.gz` | 30 | 2,661,803 |
+| `repo-qa-closed.jsonl.gz` | 90 | 7,100 |
+
+Total committed size is about 3.0 MB, versus 13.3 MB for the uncompressed JSONL.
+The runner needs `.jsonl.gz` support (superinfer-45 is adding it at
+integration); until then the files can be read with `gzip.open`.
