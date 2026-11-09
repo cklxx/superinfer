@@ -10,6 +10,7 @@ makes the driver exit nonzero.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import importlib.util
 import json
@@ -29,6 +30,14 @@ PLAN = TOOLS / "plan.json"
 DRIVER = TOOLS / "run_plan.py"
 TESTDATA = TOOLS / "testdata"
 REPO = TOOLS.parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _scrub_serving_env(monkeypatch):
+    """An ambient VLLM_*/SUPERINFER_* key is now a refusal; keep tests hermetic."""
+    for key in list(os.environ):
+        if key.startswith(("VLLM_", "SUPERINFER_")):
+            monkeypatch.delenv(key, raising=False)
 
 
 # ---------------------------------------------------------------- sweep helpers
@@ -141,7 +150,12 @@ def _run_main(
     env_extra: dict | None = None,
     timeout: float = 120,
 ) -> subprocess.CompletedProcess:
-    env = {**os.environ, "VAST_INSTANCE_ID": ""}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("VLLM_", "SUPERINFER_"))
+    }
+    env["VAST_INSTANCE_ID"] = ""
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
@@ -331,6 +345,28 @@ def test_comb_paths_match_the_sweep_helpers(real_sweep, tmp_path):
     assert rp._comb_run_path(experiment, 3).name == "run=3.json"
 
 
+def test_the_pinned_additional_config_reaches_the_serve_command(real_sweep, plan):
+    """The latency-specialized decode backend is pinned in pins.yaml; it must be
+    carried by the real ParameterSweepItem conversion, not only by the JSON."""
+    literal = None
+    for line in (REPO / "superinfer/pins.yaml").read_text().splitlines():
+        if "--additional-config" in line:
+            literal = line.split("--additional-config", 1)[1].strip().strip("'\"")
+            break
+    assert literal is not None, "pins.yaml has no pinned --additional-config"
+    pinned = json.loads(literal)
+    cmd = real_sweep["item"](plan["serve"]).apply_to_cmd(
+        ["/venv/bin/vllm", "serve", "--port", "8000"]
+    )
+    assert "--additional-config" in cmd
+    value = cmd[cmd.index("--additional-config") + 1]
+    assert json.loads(value) == pinned
+    assert pinned == {"decode_backend": "latency_specialized"}
+    assert plan["serving"]["_source"]["additional_config"].startswith(
+        "superinfer/pins.yaml:68"
+    )
+
+
 def test_run_paths_finds_every_run_and_skips_failure_and_summary(real_sweep, tmp_path):
     plan = rp.load_plan(_copy_plan(tmp_path))
     base = cell_base(real_sweep, tmp_path / "out", plan, "aa-1k-c1")
@@ -412,6 +448,54 @@ def test_failed_requests_are_zero_speed_and_stay_in_n():
     assert metrics["e2e_p50_ms"] == pytest.approx(1490.0)
 
 
+def test_error_kind_reads_status_codes_not_traceback_line_numbers():
+    traceback = (
+        'Traceback (most recent call last):\n  File "client.py", line 429, in send'
+    )
+    assert rp._error_kind(traceback) == "failed"
+    assert rp._error_kind("HTTP 429: Too Many Requests") == "http_429"
+    assert rp._error_kind("status code 429") == "http_429"
+    assert rp._error_kind("asyncio.TimeoutError: request timed out") == "timeout"
+
+
+def test_an_all_failed_cell_fails_under_the_plan_error_rate(plan):
+    cell = cell_map(plan)["aa-1k-c1"]
+    workload = cell["_workload"]
+    count = cell["num_prompts"]
+    result = make_result(
+        ttft=[0.5] * count,
+        tokens=[0] * count,
+        itl=[0.001] * count,
+        input_tokens=1000,
+        errors=["HTTP 429 Too Many Requests"] * count,
+    )
+    metrics = rp.aa_metrics(result, workload["output_len"])
+    assert metrics["requests"] == count
+    kind, reason = rp.cell_problem(
+        workload, cell, metrics, plan["runs"], plan["max_error_rate"]
+    )
+    assert kind == "FAIL"
+    assert "error_rate=1.0000 > max_error_rate=0.0100" in reason
+
+
+def test_one_failure_out_of_32_exceeds_the_one_percent_threshold(plan):
+    cell = cell_map(plan)["aa-1k-c1"]
+    workload = cell["_workload"]
+    count = cell["num_prompts"]
+    result = make_result(
+        ttft=[0.5] * count,
+        tokens=[1000] * count,
+        itl=[0.001] * count,
+        input_tokens=1000,
+        errors=[None] * (count - 1) + ["connection reset by peer"],
+    )
+    metrics = rp.aa_metrics(result, workload["output_len"])
+    kind, reason = rp.cell_problem(workload, cell, metrics, 1, 0.01)
+    assert kind == "FAIL"
+    assert "error_rate=0.0312 > max_error_rate=0.0100" in reason
+    assert rp.cell_problem(workload, cell, metrics, 1, 0.05) is None
+
+
 def test_output_speed_includes_ttft():
     result = make_result(ttft=0.5, tokens=100, itl=0.01)
     metrics = rp.aa_metrics(result, 100)
@@ -490,7 +574,7 @@ def test_aa_line_reports_speed_p50_mean_throughput_and_failure_counts(plan):
     lines, failures = rp.aa_lines(
         {"aa-1k-c1": cells["aa-1k-c1"]},
         {"aa-1k-c1": result},
-        plan,
+        {**plan, "max_error_rate": 0.05},
         {"config": "dspark-tp4-overlay@abc123"},
         {},
     )
@@ -628,6 +712,47 @@ def test_a_source_for_an_unset_env_key_is_rejected(plan, tmp_path):
     assert "not set" in str(exc.value)
 
 
+def test_the_driver_forces_unbuffered_child_logs(plan, tmp_path):
+    venv = _write_fake_venv(tmp_path / "venv")
+    overlay_plan = json.loads(json.dumps(plan))
+    overlay_plan["serving"]["venv_py"] = str(venv / "python")
+    del overlay_plan["serving"]["env"]["PYTHONUNBUFFERED"]
+    del overlay_plan["serving"]["_source"]["PYTHONUNBUFFERED"]
+    serving = rp.resolve_serving(overlay_plan, "overlay", tmp_path, dry_run=False)
+    assert serving["env"]["PYTHONUNBUFFERED"] == "1"
+    assert "driver requirement" in serving["env_sources"]["PYTHONUNBUFFERED"]
+
+
+def test_an_ambient_vllm_key_without_a_source_is_refused(plan, tmp_path):
+    venv = _write_fake_venv(tmp_path / "venv")
+    overlay_plan = json.loads(json.dumps(plan))
+    overlay_plan["serving"]["venv_py"] = str(venv / "python")
+    os.environ["VLLM_ALLOW_LONG_MAX_MODEL_LEN"] = "1"
+    try:
+        with pytest.raises(SystemExit) as exc:
+            rp.resolve_serving(overlay_plan, "overlay", tmp_path, dry_run=False)
+    finally:
+        del os.environ["VLLM_ALLOW_LONG_MAX_MODEL_LEN"]
+    assert "ambient serving env without a source" in str(exc.value)
+    assert "VLLM_ALLOW_LONG_MAX_MODEL_LEN" in str(exc.value)
+
+
+def test_a_stock_run_on_an_overlaid_venv_is_labelled_not_sold_as_stock(plan, tmp_path):
+    serving = rp.resolve_serving(
+        plan, "stock", tmp_path, dry_run=False, overlay_check=lambda: True
+    )
+    assert "stock-env-on-overlaid-venv" in serving["config"]
+    assert serving["overlay_installed"] is True
+    assert "overlaid vLLM files" in serving["stock_warning"]
+    text = "\n".join(rp.serving_lines(serving))
+    assert "SERVING: WARNING" in text and "overlaid vLLM files" in text
+    stock = rp.resolve_serving(
+        plan, "stock", tmp_path, dry_run=False, overlay_check=lambda: False
+    )
+    assert stock["config"].startswith("dspark-tp4-stock@")
+    assert stock["overlay_installed"] is False and stock["stock_warning"] is None
+
+
 def test_serving_names_the_measured_config_in_every_line(plan):
     serving = {"config": "dspark-tp4-overlay@deadbee"}
     cells = cell_map(plan)
@@ -701,7 +826,8 @@ def test_dry_run_prints_the_mapping_and_writes_the_params(tmp_path):
     assert "cells=15" in text
     assert "AA-CELL: SKIP(dry-run)" in text
     assert "SWEEP-RUN: SKIP(dry-run)" in text
-    assert "EXTRA: step=real-al SKIP(dry-run)" in text
+    assert "EXTRA: step=real160-p95 NOT-RUN optional" in text
+    assert "EXTRA: step=gsm8k-c1 NOT-RUN optional" in text
     assert "PLAN-DONE:" in text
     rows = json.loads((out / "bench-params.json").read_text())
     assert len(rows) == 15
@@ -728,6 +854,23 @@ def test_a_real_run_with_a_missing_prompt_file_refuses_to_start(tmp_path):
     assert "prompt set missing for workload 1k" in proc.stdout
     assert "SERVING: FAIL" in proc.stdout
     assert "PLAN-DONE" not in proc.stdout
+
+
+def test_a_real_run_refuses_an_ambient_vllm_value_without_a_source(tmp_path):
+    plan_path = _copy_plan(tmp_path)
+    out = tmp_path / "out"
+    proc = _run_main(
+        plan_path,
+        out,
+        "--skip-sweep",
+        "--skip-extra",
+        env_extra={"VLLM_SOME_AMBIENT_SWITCH": "1"},
+    )
+    output = proc.stdout + proc.stderr
+    assert proc.returncode != 0
+    assert "ambient serving env without a source" in output
+    assert "VLLM_SOME_AMBIENT_SWITCH" in output
+    assert "PLAN-DONE" not in output
 
 
 def test_stale_output_dir_is_refused(real_sweep, tmp_path):
@@ -782,6 +925,37 @@ def test_a_cell_with_fewer_requests_than_num_prompts_exits_nonzero(
     assert "requests=3 != num_prompts=32" in proc.stdout
 
 
+def test_a_cell_that_is_all_failures_exits_nonzero(real_sweep, tmp_path):
+    plan_path = _copy_plan(tmp_path)
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    count = cell_map(plan)["aa-1k-c1"]["num_prompts"]
+    failed = make_result(
+        ttft=[0.5] * count,
+        tokens=[0] * count,
+        itl=[0.001] * count,
+        input_tokens=1000,
+        errors=["HTTP 429 Too Many Requests"] * count,
+    )
+    write_cell(real_sweep, out, plan, "aa-1k-c1", failed)
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
+    assert proc.returncode != 0
+    assert "SWEEP-FAIL: workload=1k cell=aa-1k-c1" in proc.stdout
+    assert "error_rate=1.0000 > max_error_rate=0.0100" in proc.stdout
+    assert "AA-CELL: workload=1k cell=aa-1k-c1 concurrency=1 " not in proc.stdout
+
+
+def test_a_planned_run_missing_from_disk_fails_the_expected_count(real_sweep, tmp_path):
+    plan_path = _copy_plan(tmp_path, runs=2)
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan, runs=1)
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
+    assert proc.returncode != 0
+    assert "requests=32 != num_prompts=64" in proc.stdout
+
+
 def test_a_failure_file_makes_the_exit_nonzero(real_sweep, tmp_path):
     plan_path = _copy_plan(tmp_path)
     plan = rp.load_plan(plan_path)
@@ -831,7 +1005,29 @@ def test_a_budget_stop_makes_the_exit_nonzero(real_sweep, tmp_path):
     assert "BUDGET: STOP" in proc.stdout
 
 
-def test_needs_server_extras_are_not_run_without_a_server(real_sweep, tmp_path):
+def test_an_optional_needs_server_extra_is_not_run_and_not_a_failure(
+    real_sweep, tmp_path
+):
+    plan_path = _copy_plan(
+        tmp_path,
+        extra=[
+            {
+                "name": "needs-8000",
+                "needs_server": True,
+                "optional": True,
+                "cmd": ["bash", "-c", "exit 0"],
+            }
+        ],
+    )
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results")
+    assert proc.returncode == 0, proc.stdout
+    assert "EXTRA: step=needs-8000 NOT-RUN optional" in proc.stdout
+
+
+def test_a_required_needs_server_extra_that_cannot_run_fails(real_sweep, tmp_path):
     plan_path = _copy_plan(
         tmp_path,
         extra=[
@@ -846,8 +1042,54 @@ def test_needs_server_extras_are_not_run_without_a_server(real_sweep, tmp_path):
     out = tmp_path / "out"
     write_all_valid(real_sweep, out, plan)
     proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results")
-    assert proc.returncode == 0, proc.stdout
-    assert "EXTRA: step=needs-8000 NOT-RUN" in proc.stdout
+    assert proc.returncode != 0
+    assert "EXTRA: step=needs-8000 NOT-RUN required" in proc.stdout
+    assert "EXTRA NOT-RUN needs-8000" in proc.stdout
+
+
+def test_an_extra_is_bounded_by_its_own_timeout(real_sweep, tmp_path):
+    plan_path = _copy_plan(
+        tmp_path,
+        extra=[
+            {
+                "name": "sleeper",
+                "cmd": [sys.executable, "-c", "import time; time.sleep(600)"],
+                "timeout_min": 0.02,
+            }
+        ],
+    )
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    started = time.monotonic()
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results")
+    assert time.monotonic() - started < 60
+    assert proc.returncode != 0
+    assert "EXTRA: step=sleeper FAIL TIMEOUT" in proc.stdout
+
+
+def test_a_failed_sweep_skips_the_extras(real_sweep, tmp_path):
+    venv = tmp_path / "venv"
+    bin_dir = _write_fake_venv(venv)
+    (bin_dir / "vllm").write_text("#!/bin/sh\nexit 1\n")
+    (bin_dir / "vllm").chmod(0o755)
+    marker = tmp_path / "extra-ran"
+    plan_path = _copy_plan(
+        tmp_path,
+        venv=venv,
+        extra=[
+            {
+                "name": "would-run",
+                "cmd": ["sh", "-c", f"touch {marker}"],
+            }
+        ],
+    )
+    out = tmp_path / "out"
+    proc = _run_main(plan_path, out)
+    assert proc.returncode != 0
+    assert "SWEEP-RUN: FAIL rc=1" in proc.stdout
+    assert "EXTRA: SKIP all 1 steps (sweep failed)" in proc.stdout
+    assert not marker.exists()
 
 
 def test_a_hanging_sweep_is_killed_and_exits_nonzero(tmp_path):
@@ -871,6 +1113,99 @@ def test_a_hanging_sweep_is_killed_and_exits_nonzero(tmp_path):
     assert (out / "sweep.log").exists()
 
 
+def test_a_timed_out_sweep_kills_its_detached_server(tmp_path):
+    """`vllm serve` runs in its own session, so a timeout must follow the
+    descendants and SIGKILL a server that ignores SIGTERM."""
+    venv = tmp_path / "venv"
+    bin_dir = _write_fake_venv(venv)
+    pidfile = tmp_path / "server.pid"
+    server = tmp_path / "server.py"
+    server.write_text(
+        "import os, signal, sys, time\n"
+        "if os.fork() == 0:\n"
+        "    os.setsid()\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "    with open(sys.argv[1], 'w') as handle:\n"
+        "        handle.write(str(os.getpid()))\n"
+        "    time.sleep(600)\n"
+        "time.sleep(600)\n"
+    )
+    (bin_dir / "vllm").write_text(
+        "#!/bin/sh\n"
+        "echo '[BEGIN BENCHMARK]'\n"
+        "echo \"Benchmark overrides: {'_benchmark_name': 'aa-1k-c1'}\"\n"
+        f"{sys.executable} {server} {pidfile}\n"
+    )
+    (bin_dir / "vllm").chmod(0o755)
+    plan_path = _copy_plan(tmp_path, venv=venv, budget_min=10, cell_timeout_min=0.02)
+    proc = _run_main(plan_path, tmp_path / "out", "--skip-extra", timeout=60)
+    assert proc.returncode != 0
+    assert "SWEEP-RUN: FAIL TIMEOUT" in proc.stdout
+    assert pidfile.exists(), proc.stdout
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 15
+    alive = True
+    while time.monotonic() < deadline:
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if not stat or stat.startswith("Z"):
+            alive = False
+            break
+        time.sleep(0.1)
+    if alive:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    assert not alive, f"detached server pid {pid} survived the sweep timeout"
+
+
+def test_a_signal_during_the_last_extra_still_fails_the_run(real_sweep, tmp_path):
+    marker = tmp_path / "extra-started"
+    plan_path = _copy_plan(
+        tmp_path,
+        extra=[
+            {
+                "name": "sleeper",
+                "cmd": ["sh", "-c", f"touch {marker}; sleep 30"],
+            }
+        ],
+    )
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("VLLM_", "SUPERINFER_"))
+    }
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(DRIVER),
+            "--plan",
+            str(plan_path),
+            "--out",
+            str(out),
+            "--skip-sweep",
+            "--reuse-results",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    deadline = time.monotonic() + 30
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.exists(), "the extra never started"
+    proc.send_signal(signal.SIGTERM)
+    stdout, stderr = proc.communicate(timeout=60)
+    assert proc.returncode != 0, stdout + stderr
+    assert "SIGNAL 15" in stdout
+
+
 def test_sigterm_kills_the_sweep_and_runs_the_instance_stop(tmp_path):
     venv = tmp_path / "venv"
     bin_dir = _write_fake_venv(venv)
@@ -889,11 +1224,17 @@ def test_sigterm_kills_the_sweep_and_runs_the_instance_stop(tmp_path):
     plan["self_destruct"] = True
     plan_path.write_text(json.dumps(plan))
     env = {
-        **os.environ,
-        "PATH": f"{fake_bin}:{os.environ['PATH']}",
-        "CONTAINER_ID": "12345",
-        "CONTAINER_API_KEY": "instance-key",
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("VLLM_", "SUPERINFER_"))
     }
+    env.update(
+        {
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "CONTAINER_ID": "12345",
+            "CONTAINER_API_KEY": "instance-key",
+        }
+    )
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -913,6 +1254,7 @@ def test_sigterm_kills_the_sweep_and_runs_the_instance_stop(tmp_path):
     proc.send_signal(signal.SIGTERM)
     stdout, stderr = proc.communicate(timeout=60)
     assert proc.returncode != 0, stdout + stderr
+    assert "SWEEP-RUN: FAIL SIGNAL" in stdout
     assert record.exists()
     lines = record.read_text().splitlines()
     assert lines[0] == "stop instance 12345"

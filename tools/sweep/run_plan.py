@@ -17,9 +17,9 @@ The numbers are only as trustworthy as the inputs:
 - Every cell names its serving configuration (`config=...`), and the driver refuses
   to read a result directory it did not create in this run (stale results are not
   MEASURED).
-- A cell is `FAIL` when its result has fewer requests than `num_prompts` or a successful
-  request misses the fixed output length. Missing data is `NOT-AA`. Both make the run
-  exit nonzero.
+- A cell is `FAIL` when its result has fewer requests than `num_prompts x runs`, its
+  endpoint error rate exceeds `max_error_rate`, or a successful request misses the fixed
+  output length. Missing data is `NOT-AA`. Both make the run exit nonzero.
 
     python tools/sweep/run_plan.py --plan tools/sweep/plan.json --out /data/tmp/sweep
     python tools/sweep/run_plan.py --plan tools/sweep/plan.json --out /tmp/s --dry-run
@@ -63,8 +63,45 @@ DEFAULT_COMMON = {
 INTERNAL_KEYS = ("_workload", "_concurrency")
 RUN_RE = re.compile(r"^run=(\d+)\.json$")
 FAILURE_RE = re.compile(r"^run=(\d+)\.failure\.json$")
+DRIVER_ENV = {
+    "SUPERINFER_NOTIFY_WEBHOOK",
+    "SUPERINFER_PRICE_PER_HOUR",
+    "SUPERINFER_BUDGET_MIN",
+    "SUPERINFER_RUN_STARTED_AT",
+    "SUPERINFER_SKU",
+}
+RATE_LIMIT_RE = re.compile(
+    r"(?i)too many requests|rate.?limit|http(?: error)?[ :=]*429|"
+    r"status(?: code)?[ :=]*429|\b429\b\s*(?:too many|rate|retry)"
+)
+TIMEOUT_RE = re.compile(
+    r"(?i)\b(?:TimeoutError|ReadTimeout|ConnectTimeout|ServerTimeoutError|"
+    r"asyncio\.TimeoutError)\b|timed out"
+)
+OVERLAY_CHECK = r"""
+import hashlib
+import importlib.metadata as metadata
+import sys
+
+import pybase64
+
+paths = set(sys.argv[1:])
+overlaid = False
+dist = metadata.distribution("vllm")
+for entry in dist.files or []:
+    if str(entry) not in paths or not entry.hash:
+        continue
+    data = entry.locate().read_bytes()
+    digest = pybase64.urlsafe_b64encode(
+        hashlib.sha256(data).digest()
+    ).rstrip(b"=").decode()
+    if digest != entry.hash.value:
+        overlaid = True
+print("OVERLAY-INSTALLED", "true" if overlaid else "false")
+"""
 _SIGNAL = None
 _ACTIVE_CHILD: subprocess.Popen | None = None
+_SERVER_GROUPS: set[int] = set()
 
 
 def _fail(message: str) -> None:
@@ -171,9 +208,12 @@ def load_plan(path: Path) -> dict:
     if len(set(concurrency)) != len(concurrency):
         _fail(f"duplicate concurrency levels: {concurrency}")
     if aa["single_concurrency"] != 1:
-        _fail("AA's single-prompt scenario is concurrency 1")
+        _fail("our single-request level is concurrency 1")
     if aa["parallel_concurrency"] != 10:
-        _fail("AA's parallel scenario is 10 concurrent requests")
+        _fail(
+            "our requested parallel level is concurrency 10; AA does not publish "
+            "its concurrent level"
+        )
     for key in ("single_concurrency", "parallel_concurrency"):
         if aa[key] not in concurrency:
             _fail(f"aa.{key}={aa[key]} is not in aa.concurrency={concurrency}")
@@ -195,6 +235,12 @@ def load_plan(path: Path) -> dict:
     timeout = plan.get("cell_timeout_min", 45)
     if not isinstance(timeout, (int, float)) or timeout <= 0:
         _fail("cell_timeout_min must be positive")
+    extra_timeout = plan.get("extra_timeout_min", 60)
+    if not isinstance(extra_timeout, (int, float)) or extra_timeout <= 0:
+        _fail("extra_timeout_min must be positive")
+    max_error_rate = plan.get("max_error_rate", 0.0)
+    if not isinstance(max_error_rate, (int, float)) or not 0 <= max_error_rate <= 1:
+        _fail("max_error_rate must be between 0 and 1")
     serving = plan["serving"]
     if serving.get("mode", "overlay") not in ("stock", "overlay"):
         _fail("serving.mode must be 'stock' or 'overlay'")
@@ -202,6 +248,11 @@ def load_plan(path: Path) -> dict:
         for key in ("name", "cmd"):
             if key not in step:
                 _fail(f"extra step misses {key!r}: {step}")
+        if "timeout_min" in step and (
+            not isinstance(step["timeout_min"], (int, float))
+            or step["timeout_min"] <= 0
+        ):
+            _fail(f"extra {step['name']}: timeout_min must be positive")
     sampling = plan.get("sampling")
     if not isinstance(sampling, dict):
         _fail("missing 'sampling' block (AA perf rule: temperature/top_p)")
@@ -375,7 +426,11 @@ def bench_params(plan: dict, cells: list[dict], prompts: dict[str, Path]) -> lis
 
 # ---------------------------------------------------------------- serving
 def resolve_serving(
-    plan: dict, mode: str | None, out: Path, dry_run: bool = False
+    plan: dict,
+    mode: str | None,
+    out: Path,
+    dry_run: bool = False,
+    overlay_check=None,
 ) -> dict:
     """The explicit serving configuration: overlay, env map, revision and config."""
     serving = dict(plan["serving"])
@@ -391,16 +446,35 @@ def resolve_serving(
     name = serving.get("name") or str(plan["serve"].get("_benchmark_name", "serve"))
     sources = serving.get("_source") or {}
     declared = serving.get("env") or {}
-    stale_sources = sorted(set(sources) - set(declared))
+    allowed = set(declared) | {key for key in plan["serve"] if key != "_benchmark_name"}
+    stale_sources = sorted(set(sources) - allowed)
     if stale_sources and not dry_run:
-        _fail(f"serving._source names env keys that are not set: {stale_sources}")
+        _fail(f"serving._source names params that are not set: {stale_sources}")
+    ambient_unsourced = sorted(
+        key
+        for key in os.environ
+        if key.startswith(("VLLM_", "SUPERINFER_"))
+        and key not in DRIVER_ENV
+        and not str(sources.get(key) or "").strip()
+    )
+    if ambient_unsourced and not dry_run:
+        _fail(
+            "ambient serving env without a source: "
+            + ", ".join(ambient_unsourced)
+            + "; unset it or add it to serving.env and serving._source"
+        )
     env = {
-        key: value for key, value in os.environ.items() if not key.startswith("SUPER")
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("VLLM_", "SUPERINFER_"))
     }
     env.pop("PYTHONPATH", None)
     env_sources: dict[str, str] = {}
     env_defaults: list[str] = []
     env_stock_skipped: list[str] = []
+    serve_sources = {
+        key: str(value) for key, value in sources.items() if key in plan["serve"]
+    }
     for key in sorted(declared):
         if not str(sources.get(key) or "").strip():
             env_defaults.append(key)
@@ -410,6 +484,10 @@ def resolve_serving(
             continue
         env[key] = str(declared[key])
         env_sources[key] = str(sources[key])
+    env["PYTHONUNBUFFERED"] = "1"
+    env_sources["PYTHONUNBUFFERED"] = (
+        "driver requirement: unbuffered child logs for cell-timeout parsing"
+    )
     if selected == "overlay":
         if not venv_py and not dry_run:
             _fail("overlay serving needs serving.venv_py or VENV_PY")
@@ -431,9 +509,23 @@ def resolve_serving(
             _fail("cannot name the overlay revision (git and overlay.list are absent)")
         config = f"{name}-overlay@{sha or 'unknown'}"
         overlay_sha = sha
+        overlay_installed = True
+        stock_warning = None
     else:
         env.pop("PYTHONPATH", None)
-        config = f"{name}-stock@{(_pin('vllm_commit') or 'unknown')[:9]}"
+        wheel = (_pin("vllm_commit") or "unknown")[:9]
+        checker = overlay_check or (lambda: _overlay_installed(venv_py))
+        overlay_installed = checker()
+        stock_warning = None
+        if overlay_installed:
+            config = f"{name}-stock-env-on-overlaid-venv@{wheel}"
+            stock_warning = (
+                "the venv contains overlaid vLLM files; this is not a stock wheel"
+            )
+        else:
+            config = f"{name}-stock@{wheel}"
+            if overlay_installed is None:
+                stock_warning = "could not verify whether the venv is stock"
         overlay_sha = None
     return {
         "mode": selected,
@@ -450,11 +542,67 @@ def resolve_serving(
         "env_sources": env_sources,
         "env_defaults": env_defaults,
         "env_stock_skipped": env_stock_skipped,
+        "ambient_unsourced": ambient_unsourced,
+        "serve_sources": serve_sources,
+        "serve_values": {key: plan["serve"].get(key) for key in serve_sources},
+        "overlay_installed": overlay_installed,
+        "stock_warning": stock_warning,
         "sampling": plan["sampling"],
         "overlay_sha": overlay_sha,
         "show_stdout": bool(serving.get("show_stdout", True)),
         "server_ready_timeout": int(serving.get("server_ready_timeout", 900)),
     }
+
+
+def _overlay_paths() -> list[str]:
+    """The vllm/ files this branch overlays, from git or the packed overlay.list."""
+    base = _pin("vllm_commit")
+    if base:
+        try:
+            proc = subprocess.run(
+                ["git", "diff", "--name-only", base, "HEAD", "--", "vllm"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            return [path for path in proc.stdout.splitlines() if path]
+    listing = REPO_ROOT / "superinfer/align/overlay.list"
+    if listing.exists():
+        paths = []
+        for line in listing.read_text().splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                paths.append(parts[1])
+        return paths
+    return []
+
+
+def _overlay_installed(venv_py: str | None) -> bool | None:
+    """Whether the venv's vLLM differs from its wheel RECORD (None when unknown)."""
+    paths = _overlay_paths()
+    if not paths or not venv_py:
+        return None
+    try:
+        proc = subprocess.run(
+            [venv_py, "-I", "-c", OVERLAY_CHECK, *paths],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in proc.stdout.splitlines():
+        if line == "OVERLAY-INSTALLED true":
+            return True
+        if line == "OVERLAY-INSTALLED false":
+            return False
+    return None
 
 
 def preflight_overlay(serving: dict) -> str | None:
@@ -502,7 +650,15 @@ def serving_lines(serving: dict) -> list[str]:
         lines.append(f"SERVING: default {key} (no source in plan; code default)")
     for key in serving["env_stock_skipped"]:
         lines.append(f"SERVING: default {key} (stock baseline; plan value not applied)")
+    for key, source in sorted(serving["serve_sources"].items()):
+        lines.append(
+            f"SERVING: serve {key}={serving['serve_values'].get(key, '')} "
+            f"source={source}"
+        )
+    for key in serving["ambient_unsourced"]:
+        lines.append(f"SERVING: ambient {key} has no source (a real run refuses this)")
     lines.append(f"SERVING: model_note={serving['model_note']}")
+    lines.append(f"SERVING: overlay_installed={serving['overlay_installed']}")
     sampling = serving["sampling"]
     lines.append(
         f"SERVING: sampling temperature={sampling['temperature']} "
@@ -510,6 +666,8 @@ def serving_lines(serving: dict) -> list[str]:
     )
     if serving["mode"] == "stock":
         lines.append("SERVING: stock wheel baseline; SUPERINFER_* switches not applied")
+    if serving["stock_warning"]:
+        lines.append(f"SERVING: WARNING {serving['stock_warning']}")
     return lines
 
 
@@ -685,10 +843,10 @@ def merge_runs(runs: list[dict]) -> dict:
 def _error_kind(error) -> str | None:
     if not error:
         return None
-    text = str(error).lower()
-    if "too many requests" in text or "429" in text:
+    text = str(error)
+    if RATE_LIMIT_RE.search(text):
         return "http_429"
-    if "timeout" in text or "timed out" in text:
+    if TIMEOUT_RE.search(text):
         return "timeout"
     return "failed"
 
@@ -774,7 +932,11 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
 
 
 def cell_problem(
-    workload: dict, cell: dict, metrics: dict | None, runs: int = 1
+    workload: dict,
+    cell: dict,
+    metrics: dict | None,
+    runs: int = 1,
+    max_error_rate: float = 0.0,
 ) -> tuple[str, str] | None:
     """(kind, reason) for a runnable cell; kind is FAIL or NOT-AA."""
     if metrics is None:
@@ -793,6 +955,14 @@ def cell_problem(
             "FAIL",
             f"{metrics['output_mismatch']} requests missed the fixed output length "
             f"{workload['output_len']}",
+        )
+    error_count = metrics["failed"] + metrics["http_429"] + metrics["timeout"]
+    error_rate = error_count / metrics["requests"] if metrics["requests"] else 1.0
+    if error_rate > max_error_rate:
+        return (
+            "FAIL",
+            f"error_rate={error_rate:.4f} > max_error_rate={max_error_rate:.4f} "
+            f"({error_count}/{metrics['requests']} endpoint failures)",
         )
     measured_input = metrics["input_tokens_p50"]
     if measured_input is None:
@@ -889,22 +1059,23 @@ def aa_map_lines(plan: dict, serving: dict | None = None) -> list[str]:
             "unverified; speculative acceptance is below greedy'"
         ),
         (
-            "AA-MAP: aggregation='AA publishes P50 over the trailing 72h "
-            "(100K: 14 days)' source='P50 over requests in one boot' "
-            "status='window deviation'"
+            "AA-MAP: aggregation='AA endpoint value is the mean of run medians "
+            "over 5 days, runs every 6h' source='P50 over requests in one boot' "
+            "status='window and aggregation deviation'"
         ),
         (
-            "AA-MAP: scenarios='single prompt (c=1); parallel prompts (10 "
-            "concurrent on the 1K workload)' "
-            "source='aa.single_concurrency, aa.parallel_concurrency' "
-            "status='other concurrencies are our throughput axis, not AA'"
+            "AA-MAP: scenarios='AA publishes single requests and a concurrent "
+            "workload; it does not publish the concurrency level' "
+            "source='aa.single_concurrency=1; the parallel level is our requested "
+            f"c={plan['aa']['parallel_concurrency']}' "
+            "status='c=1 is AA-shaped; c>1, including c=10, is ours, not published'"
         ),
     ]
     return lines
 
 
 def scenario_of(workload_id: str, concurrency: int, plan: dict) -> tuple[str, bool]:
-    """Name the load scenario, and whether AA publishes that scenario."""
+    """Name the load scenario; AA publishes single requests, not the level."""
     aa = plan["aa"]
     if concurrency == aa["single_concurrency"]:
         return "single", True
@@ -912,7 +1083,7 @@ def scenario_of(workload_id: str, concurrency: int, plan: dict) -> tuple[str, bo
         workload_id == aa["parallel_workload"]
         and concurrency == aa["parallel_concurrency"]
     ):
-        return "parallel", True
+        return "parallel", False
     return "throughput", False
 
 
@@ -957,7 +1128,13 @@ def aa_lines(
             )
             continue
         metrics = aa_metrics(result, workload["output_len"])
-        problem = cell_problem(workload, cell, metrics, result.get("runs", 1))
+        problem = cell_problem(
+            workload,
+            cell,
+            metrics,
+            plan.get("runs", 1),
+            plan.get("max_error_rate", 0.0),
+        )
         if problem is not None:
             failures += 1
             kind, reason = problem
@@ -969,6 +1146,12 @@ def aa_lines(
                 f"MEASURED({result.get('file', 'unknown')})"
             )
             continue
+        error_rate = (
+            (metrics["failed"] + metrics["http_429"] + metrics["timeout"])
+            / metrics["requests"]
+            if metrics["requests"]
+            else 1.0
+        )
         lines.append(
             f"AA-CELL: workload={workload['id']} cell={name} "
             f"concurrency={concurrency} scenario={scenario} "
@@ -983,6 +1166,7 @@ def aa_lines(
             f"itl_p50_ms={_fmt(result.get('itl_p50_ms'))} "
             f"requests={metrics['requests']} failed={metrics['failed']} "
             f"http_429={metrics['http_429']} timeout={metrics['timeout']} "
+            f"error_rate={error_rate:.4f} "
             f"runs={result.get('runs', 1)} "
             f"input_tokens_p50={_fmt(metrics['input_tokens_p50'])} "
             f"output_tokens_p50={_fmt(metrics['output_tokens_p50'])} "
@@ -1097,18 +1281,101 @@ def collect_results(
 
 
 # ---------------------------------------------------------------- processes
-def _kill_group(proc: subprocess.Popen | None) -> None:
-    if proc is None or proc.poll() is not None:
+def _signal_group(pgid: int, sig: int) -> None:
+    if pgid <= 1:
         return
     with contextlib.suppress(OSError):
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        os.killpg(pgid, sig)
+
+
+def _group_alive(pgid: int) -> bool:
+    if pgid <= 1:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _descendant_groups(root_pid: int) -> set[int]:
+    """Process groups of root_pid's live descendants.
+
+    The sweep starts `vllm serve` with start_new_session=True
+    (`vllm/benchmarks/sweep/server.py:47-53`), so the server sits in its own group;
+    killing only the sweep's group would leave it running.
+    """
+    try:
+        listing = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,pgid=,stat="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    children: dict[int, list[tuple[int, int]]] = {}
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        if parts[3].startswith("Z"):
+            continue
+        children.setdefault(ppid, []).append((pid, pgid))
+    groups: set[int] = set()
+    seen = {root_pid}
+    stack = [root_pid]
+    while stack:
+        for pid, pgid in children.get(stack.pop(), []):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            stack.append(pid)
+            groups.add(pgid)
+    return groups
+
+
+def _terminate_groups(groups, grace: float = 5.0) -> None:
+    """SIGTERM each group, then SIGKILL whatever survives the grace period."""
+    groups = {pgid for pgid in groups if pgid > 1}
+    for pgid in groups:
+        _signal_group(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline and any(_group_alive(pgid) for pgid in groups):
+        time.sleep(0.1)
+    for pgid in groups:
+        _signal_group(pgid, signal.SIGKILL)
+
+
+def _kill_group(proc: subprocess.Popen | None) -> int:
+    """Gracefully stop `proc` and every server group seen while it ran."""
+    groups = set(_SERVER_GROUPS)
+    if proc is not None:
+        groups.add(proc.pid)
+        groups |= _descendant_groups(proc.pid)
+    _terminate_groups(groups)
+    _SERVER_GROUPS.clear()
+    if proc is None:
+        return 0
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=30)
+    return proc.returncode if proc.returncode is not None else -signal.SIGKILL
 
 
 def _install_signal_handlers() -> None:
     def handler(signum, frame):
         global _SIGNAL
         _SIGNAL = signum
-        _kill_group(_ACTIVE_CHILD)
+        for pgid in set(_SERVER_GROUPS) | (
+            {_ACTIVE_CHILD.pid} if _ACTIVE_CHILD is not None else set()
+        ):
+            _signal_group(pgid, signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, handler)
     signal.signal(signal.SIGINT, handler)
@@ -1123,12 +1390,16 @@ def run_sweep(
     cell_timeout_s: float,
     cells: list[dict],
     dry_run: bool,
-) -> tuple[int, str | None]:
-    """Run the sweep, killing the process group on a per-cell or whole-run timeout."""
+) -> tuple[int, str | None, int | None]:
+    """Run the sweep and stop the sweep and its server groups on timeout or signal.
+
+    Returns (returncode, timeout reason, signal number); exactly one of the last two
+    is set when the driver stopped the run itself.
+    """
     global _ACTIVE_CHILD
     print("RUN:", " ".join(cmd), flush=True)
     if dry_run:
-        return 0, None
+        return 0, None, None
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("wb") as log:
         proc = subprocess.Popen(
@@ -1140,6 +1411,7 @@ def run_sweep(
             start_new_session=True,
         )
         _ACTIVE_CHILD = proc
+        groups = {proc.pid}
         started = time.monotonic()
         cell_started = None
         current_cell = None
@@ -1148,6 +1420,8 @@ def run_sweep(
         try:
             while proc.poll() is None:
                 now = time.monotonic()
+                groups |= _descendant_groups(proc.pid)
+                _SERVER_GROUPS.update(groups)
                 with contextlib.suppress(OSError):
                     with log_path.open("rb") as reader:
                         reader.seek(position)
@@ -1173,35 +1447,47 @@ def run_sweep(
                             if cell_index < len(cells):
                                 cell_index += 1
                             cell_started = None
+                if _SIGNAL is not None:
+                    return _kill_group(proc), None, _SIGNAL
                 if cell_started is not None and now - cell_started > cell_timeout_s:
-                    _kill_group(proc)
-                    proc.wait()
                     return (
-                        proc.returncode,
+                        _kill_group(proc),
                         f"cell {current_cell} exceeded {cell_timeout_s:.0f}s",
+                        None,
                     )
                 if now - started > timeout_s:
-                    _kill_group(proc)
-                    proc.wait()
-                    return proc.returncode, f"whole sweep exceeded {timeout_s:.0f}s"
-                if _SIGNAL is not None:
-                    _kill_group(proc)
-                    proc.wait()
-                    return proc.returncode, f"signal {_SIGNAL}"
+                    return (
+                        _kill_group(proc),
+                        f"whole sweep exceeded {timeout_s:.0f}s",
+                        None,
+                    )
                 time.sleep(0.5)
-            return proc.returncode, None
+            if _SIGNAL is not None:
+                return _kill_group(proc), None, _SIGNAL
+            return proc.returncode, None, None
         finally:
+            leftover = (
+                {pgid for pgid in groups if _group_alive(pgid)}
+                if proc.poll() is not None
+                else groups
+            )
+            if leftover:
+                _terminate_groups(leftover, grace=2.0)
             _ACTIVE_CHILD = None
+            _SERVER_GROUPS.clear()
 
 
-def run_extra(step: dict, out: Path, env: dict, dry_run: bool) -> tuple[int, bool]:
+def run_extra(
+    step: dict, out: Path, env: dict, dry_run: bool, default_timeout_min: float
+) -> tuple[int, bool]:
+    """Run one extra under its own timeout; a hung extra can never block the run."""
     cmd = [part.replace("{out}", str(out)) for part in step["cmd"]]
     log_path = out / f"extra-{step['name']}.log"
     if dry_run:
         print("RUN:", " ".join(cmd), flush=True)
         return 0, False
-    code, timed_out = _run_process(cmd, log_path, env, 0)
-    return code, timed_out
+    timeout_min = float(step.get("timeout_min", default_timeout_min))
+    return _run_process(cmd, log_path, env, timeout_min * 60.0)
 
 
 def _run_process(
@@ -1224,9 +1510,7 @@ def _run_process(
             proc.wait(timeout=timeout_s if timeout_s > 0 else None)
             return proc.returncode, False
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
-            proc.wait()
-            return proc.returncode, True
+            return _kill_group(proc), True
         finally:
             _ACTIVE_CHILD = None
 
@@ -1440,6 +1724,11 @@ def main() -> int:
     serving_json["env_sources"] = serving["env_sources"]
     serving_json["env_defaults"] = serving["env_defaults"]
     serving_json["env_stock_skipped"] = serving["env_stock_skipped"]
+    serving_json["serve_sources"] = serving["serve_sources"]
+    serving_json["serve_values"] = serving["serve_values"]
+    serving_json["overlay_installed"] = serving["overlay_installed"]
+    serving_json["stock_warning"] = serving["stock_warning"]
+    serving_json["ambient_unsourced"] = serving["ambient_unsourced"]
 
     if not args.dry_run:
         problems = list(prompt_problems)
@@ -1494,10 +1783,12 @@ def main() -> int:
     started = time.monotonic()
 
     try:
+        sweep_failed = False
+        signal_recorded = False
         if not args.skip_sweep:
             sweep_timeout_s = max(60.0, float(plan["budget_min"]) * 60.0)
             cell_timeout_s = float(plan.get("cell_timeout_min", 45)) * 60.0
-            code, timeout_reason = run_sweep(
+            code, timeout_reason, signum = run_sweep(
                 sweep_command(plan, out, serving, serve_json, bench_json),
                 out / "sweep.log",
                 serving["env"],
@@ -1508,10 +1799,17 @@ def main() -> int:
             )
             if args.dry_run:
                 print(f"SWEEP-RUN: SKIP(dry-run) log={out / 'sweep.log'}")
+            elif signum is not None:
+                sweep_failed = True
+                signal_recorded = True
+                failures.append(f"SWEEP FAIL signal {signum}")
+                print(f"SWEEP-RUN: FAIL SIGNAL {signum} log={out / 'sweep.log'}")
             elif timeout_reason:
+                sweep_failed = True
                 failures.append(f"SWEEP TIMEOUT {timeout_reason}")
                 print(f"SWEEP-RUN: FAIL TIMEOUT {timeout_reason}")
             elif code != 0:
+                sweep_failed = True
                 failures.append(f"SWEEP FAIL rc={code}")
                 print(f"SWEEP-RUN: FAIL rc={code} log={out / 'sweep.log'}")
             else:
@@ -1535,7 +1833,9 @@ def main() -> int:
             for line in summary_rows(cell_map, results):
                 print(line)
 
-        if not args.skip_extra:
+        if not args.skip_extra and sweep_failed:
+            print(f"EXTRA: SKIP all {len(plan['extra'])} steps (sweep failed)")
+        elif not args.skip_extra:
             for step in plan["extra"]:
                 spent = (time.monotonic() - started) / 60
                 if spent > plan["budget_min"]:
@@ -1546,16 +1846,24 @@ def main() -> int:
                     failures.append(f"BUDGET STOP at {step['name']}")
                     break
                 if _SIGNAL is not None:
-                    failures.append(f"SIGNAL {_SIGNAL}")
                     break
                 if step.get("needs_server"):
+                    label = "optional" if step.get("optional") else "required"
                     print(
-                        f"EXTRA: step={step['name']} NOT-RUN "
+                        f"EXTRA: step={step['name']} NOT-RUN {label} "
                         "needs :8000 after the sweep server exited and no "
                         "server_cmd is configured"
                     )
+                    if not step.get("optional"):
+                        failures.append(f"EXTRA NOT-RUN {step['name']}")
                     continue
-                code, timed_out = run_extra(step, out, serving["env"], args.dry_run)
+                code, timed_out = run_extra(
+                    step,
+                    out,
+                    serving["env"],
+                    args.dry_run,
+                    float(plan.get("extra_timeout_min", 60)),
+                )
                 if args.dry_run:
                     print(
                         f"EXTRA: step={step['name']} SKIP(dry-run) "
@@ -1579,6 +1887,9 @@ def main() -> int:
                     print(f"EXTRA: step={step['name']} FAIL {problem}")
                     continue
                 print(f"EXTRA: step={step['name']} PASS log=extra-{step['name']}.log")
+
+        if _SIGNAL is not None and not signal_recorded:
+            failures.append(f"SIGNAL {_SIGNAL}")
     except BaseException as exc:  # a crash must still clean up and exit nonzero
         failures.append(f"EXCEPTION {type(exc).__name__}: {exc}")
         print(f"PLAN: FAIL {type(exc).__name__}: {exc}")
