@@ -125,8 +125,10 @@ Each primary `SUITE` line and `summary.json` cell includes:
   post-answer grading. Failed attempts and requirement-INVALID rows cannot
   dilute this sample. `completed` and `failed` counts are printed alongside it;
   with no completions latency is unavailable, not zero. Failed-request durations
-  remain in `failed_attempt_time_p50_s` / `failed_attempt_time_mean_s`; a timeout
-  records `max(observed_wall, timeout)` and increments `censored`.
+  remain in `failed_attempt_time_p50_s` / `failed_attempt_time_mean_s`. A client
+  timeout records `max(observed_wall, timeout)`; an HTTP 408 retains observed
+  duration rather than padding a fast response to the client's timeout budget.
+  Both increment `censored` / set `timed_out`; `client_timed_out` distinguishes them.
 - Output-speed p50/mean: provider completion tokens **including reasoning**
   divided by full HTTP request duration **including TTFT**. Tool sessions sum
   request durations, excluding local tool time. Every endpoint failure,
@@ -155,6 +157,41 @@ then the last number in the reply. A hedged `ANSWER: 902 (or 903)` scores as
 903. Exact-match likewise uses the last `ANSWER:` line; return the reference
 value alone. Missing or empty requested datasets are `NOT-RUN` **and fail the
 run**, rather than yielding success or fabricated zero scores.
+
+### `SUITE` line format
+
+Each attempted cell prints one physical line. Its prefix and trailing cell
+identity are stable; `...` below stands for the intervening metric fields, not
+literal output:
+
+```text
+SUITE: workload=NAME status=STATUS accuracy_all=A accuracy_valid=V ... concurrency=N
+```
+
+Fields remain in this order: workload/status, accuracy, task times and timing
+label, completed/failed counts, token cost and its denominator/assumptions,
+endpoint errors, throughput/output speeds, completeness counters, diagnostics,
+valid/attempted counts, tasks/repeats, then `concurrency=N`. Consumers must match
+`concurrency=` anywhere in the line rather than assume it follows `workload=`.
+Labels can contain spaces and parentheses; this is not shell-assignment syntax.
+Use `summary.json` for structured values.
+
+A passed cell uses `MEASURED(completed-task wall-clock)`. A failed cell with
+completions retains their latency values but labels them
+`FAILED-CELL(completed-task wall-clock)`, **never `MEASURED`**. With no completions,
+latency is `n/a` and `cost_per_task=NO-COMPLETED-TASKS`, not an apparently free task.
+Its JSON cost is null, `cost_status` is `NO-COMPLETED-TASKS`, and `priced` is false;
+reported usage remains available as a labelled known-usage subtotal.
+
+Missing/empty datasets instead print:
+
+```text
+SUITE: workload=NAME concurrency=N NOT-RUN status=FAILED dataset=PATH
+```
+
+An explicitly opted-out missing workload substitutes `status=NOT-LANDED`.
+`SUITE-WARN`, `SUITE-COST`, and `SUITE-COMPUTE` are separate auxiliary lines;
+`SUITE-DONE`, `SUITE-FAILED`, and `SUITE-INTERRUPTED` are process-level outcomes.
 
 ### Run status and dataset resolution
 
@@ -190,9 +227,15 @@ sum((prompt_tokens - cached_tokens - cache_write_tokens) * input_price
 ```
 
 Reasoning is already included in completion tokens; it is **not added twice**.
-All attempted tasks remain in the denominator, and reported usage from failed
-requests/earlier turns is retained for billing. Missing cached-token detail
-counts all reported prompt input as uncached, with an explicit assumption flag.
+All attempted tasks, including client HTTP 4xx failures, remain in the cost
+and `accuracy_all` denominators. Reported usage from failed requests/earlier turns
+is retained for billing. This cost convention is labelled
+`cost_denominator=attempted (AA unspecified)`: AA's published Cost per Task
+definition does not specify how failed or invalid requests enter its denominator.
+Do not infer a cost exclusion from AA's endpoint-error exclusions for invalid or
+too-long requests; client 4xx other than 408/429 remain client failures, not
+endpoint failures. Missing cached-token detail counts all reported prompt input
+as uncached, with an explicit assumption flag.
 A completed response lacking total usage yields `INCOMPLETE_USAGE` and a labelled
 known-usage subtotal. Endpoint failures returning no usage are priced at **$0**,
 labelled `failed_requests_priced_at=0`, and remain in the per-attempt denominator;

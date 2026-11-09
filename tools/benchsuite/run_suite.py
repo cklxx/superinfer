@@ -1110,7 +1110,9 @@ def aggregate(
             and not cache_write_price_missing
         )
         cost_status = (
-            "UNPRICED"
+            "NO-COMPLETED-TASKS"
+            if not completed
+            else "UNPRICED"
             if not any_price
             else "INCOMPLETE_USAGE"
             if usage_missing
@@ -1186,7 +1188,8 @@ def aggregate(
                 "cost_per_task_usd": _rounded(cost_per_task, 12),
                 "cost_label": "TOKEN_USAGE",
                 "cost_status": cost_status,
-                "priced": token_priced,
+                "cost_denominator": "attempted (AA unspecified)",
+                "priced": cost_status == "PRICED",
                 "known_cost_per_task_usd": (
                     _rounded(known_cost / attempted, 12) if any_price else None
                 ),
@@ -1272,10 +1275,13 @@ def verdict_lines(summary: dict) -> list[str]:
             if row.get("cost_per_task_usd") is None
             else f"${row['cost_per_task_usd']:.12f}"
         )
+        cost_denominator = row.get("cost_denominator", "attempted (AA unspecified)")
         measured = (
-            "MEASURED(completed-task wall-clock)"
-            if row.get("completed", row["valid"])
-            else "NO-COMPLETED-TASKS"
+            "NO-COMPLETED-TASKS"
+            if not row.get("completed", row["valid"])
+            else "FAILED-CELL(completed-task wall-clock)"
+            if row.get("status") == "FAILED"
+            else "MEASURED(completed-task wall-clock)"
         )
         lines.append(
             f"SUITE: workload={row['workload']} status={row.get('status', 'MEASURED')} "
@@ -1286,6 +1292,7 @@ def verdict_lines(summary: dict) -> list[str]:
             f"completed={row.get('completed', row['valid'])} "
             f"failed={row.get('failed', row['attempts'] - row['valid'])} "
             f"cost_per_task={c} {row.get('cost_label')} "
+            f"cost_denominator={cost_denominator} "
             f"failed_requests_priced_at={row.get('failed_requests_priced_at', 0)} "
             f"error_rate={rate_text} http_429={row.get('http_429', 0)} "
             f"throughput_tok_s={throughput_text} "
@@ -1391,12 +1398,18 @@ class EndpointError(RuntimeError):
         *,
         completion=None,
         timed_out=False,
+        client_timed_out=None,
         http_status=None,
         endpoint_failure=True,
     ):
         super().__init__(message)
         self.completion = completion
         self.timed_out = timed_out
+        self.client_timed_out = (
+            timed_out and http_status != 408
+            if client_timed_out is None
+            else client_timed_out
+        )
         self.http_status = http_status
         self.endpoint_failure = endpoint_failure
 
@@ -1503,9 +1516,10 @@ def _mark_short_answer(row: dict, settings: dict) -> None:
 
 def _failure_fields(exc: BaseException, timeout_s: float) -> dict:
     timed_out = _is_timeout(exc)
+    client_timed_out = getattr(exc, "client_timed_out", timed_out)
     completion = getattr(exc, "completion", None)
     observed = completion.wall_s if completion else 0.0
-    duration = max(observed, timeout_s) if timed_out else observed
+    duration = max(observed, timeout_s) if client_timed_out else observed
     fields = _usage_row(completion) if completion else {"usage_complete": False}
     endpoint_failure = getattr(exc, "endpoint_failure", True)
     fields.update(
@@ -1514,6 +1528,7 @@ def _failure_fields(exc: BaseException, timeout_s: float) -> dict:
         invalid_reason="endpoint" if endpoint_failure else "client",
         endpoint_failure=endpoint_failure,
         timed_out=timed_out,
+        client_timed_out=client_timed_out,
         http_status=getattr(exc, "http_status", None),
         wall_s=duration,
         request_wall_s=duration,
@@ -1691,6 +1706,7 @@ def chat_completion(
             f"{type(exc).__name__}: {exc}",
             completion=snapshot(),
             timed_out=_is_timeout(exc) or status == 408,
+            client_timed_out=_is_timeout(exc),
             http_status=status,
             endpoint_failure=endpoint_failure,
         ) from exc
@@ -1898,6 +1914,7 @@ def run_tool_task(
                 invalid_reason=failure["invalid_reason"],
                 endpoint_failure=failure["endpoint_failure"],
                 timed_out=failure["timed_out"],
+                client_timed_out=failure["client_timed_out"],
                 http_status=failure["http_status"],
                 error=failure["error"],
             )
