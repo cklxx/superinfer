@@ -313,6 +313,7 @@ def _stream_once(
     timeout_s: int,
     cancel_event: threading.Event | None = None,
     response_holder: dict | None = None,
+    temperature: float = 0.0,
 ) -> dict:
     """Send one request and return measured fields; never guess usage."""
     body = json.dumps(
@@ -323,7 +324,7 @@ def _stream_once(
             "ignore_eos": True,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "temperature": 0,
+            "temperature": temperature,
             "n": 1,
         }
     ).encode()
@@ -429,6 +430,7 @@ def stream_turn(
     timeout_s: int,
     stop_event: threading.Event | None = None,
     hard_deadline: float | None = None,
+    temperature: float = 0.0,
 ) -> dict:
     """Send one turn behind a real request deadline and a whole-run stop flag."""
     started = time.monotonic()
@@ -446,6 +448,7 @@ def stream_turn(
                 timeout_s,
                 cancel_event,
                 response_holder,
+                temperature,
             )
         except Exception as exc:  # pragma: no cover - defensive
             box["result"] = _failed_result(
@@ -695,8 +698,10 @@ def replay_session(
     prices: dict,
     stop_event: threading.Event | None = None,
     hard_deadline: float | None = None,
+    temperature: float = 0.0,
 ) -> dict:
     """Replay one session's turns strictly in order; never pipeline turns."""
+    session_started = time.monotonic()
     source = histories[session["traj_id"]]
     turns = session["turns"]
     conversation = list(source[: turns[0]["message_index"]]) if turns else []
@@ -720,6 +725,7 @@ def replay_session(
             timeout_s,
             stop_event,
             hard_deadline,
+            temperature,
         )
         row = _turn_row(session, session_index, turn, position, measured, mode)
         rows.append(row)
@@ -796,6 +802,7 @@ def replay_session(
         else None
     )
     cost, cost_status, cost_assumptions = _session_cost(rows, prices, len(turns))
+    session_ended = time.monotonic()
     print(
         f"REPLAY-SESSION: session={session['session_id']} "
         f"turns={attempted}/{len(turns)} valid={valid} failed={len(failed_rows)} "
@@ -810,6 +817,8 @@ def replay_session(
         "session_index": session_index,
         "traj_id": session["traj_id"],
         "mode": mode,
+        "started_at": session_started,
+        "ended_at": session_ended,
         "turns": rows,
         "turns_total": len(turns),
         "turns_attempted": attempted,
@@ -876,6 +885,7 @@ def summarize(
     verification: str,
     parallelism: int,
     mode: str,
+    temperature: float,
     prices: dict,
     price_profile: str,
     aborted_run: bool,
@@ -967,11 +977,26 @@ def summarize(
     else:
         run_status = "MEASURED"
 
+    run_starts = [
+        session["started_at"]
+        for session in sessions
+        if session.get("started_at") is not None
+    ]
+    run_ends = [
+        session["ended_at"]
+        for session in sessions
+        if session.get("ended_at") is not None
+    ]
+    run_wall_clock = (
+        max(run_ends) - min(run_starts) if run_starts and run_ends else None
+    )
     summary = {
         "run_id": run_id,
         "mode": mode,
+        "wall_clock_s": run_wall_clock,
         "verification": verification,
         "concurrency": parallelism,
+        "temperature": temperature,
         "reasoning_effort": TRACE_REASONING_EFFORT,
         "max_error_rate": max_error_rate,
         "sessions": len(sessions),
@@ -1005,6 +1030,9 @@ def summarize(
         "output_speed_tok_s_p90": percentile(session_speeds, 90),
         "output_speed_tok_s_pooled": (
             valid_scored / total_wall if total_wall > 0 else None
+        ),
+        "node_throughput_tok_s": (
+            total_scored / run_wall_clock if run_wall_clock else None
         ),
         "time_per_session_s_p50": percentile(session_walls, 50),
         "time_per_session_s_p90": percentile(session_walls, 90),
@@ -1071,9 +1099,10 @@ def summarize(
     return summary
 
 
-def _deviations_line(concurrency: int) -> str:
+def _deviations_line(concurrency: int, temperature: float) -> str:
     return (
-        "AA-SHAPED: replay deviations=temperature=0,ignore_eos=true,"
+        f"AA-SHAPED: replay deviations=temperature={temperature},"
+        "ignore_eos=true,"
         "max_tokens=replay_max_tokens,"
         f"concurrency={concurrency}(unpublished),"
         f"reasoning_effort={TRACE_REASONING_EFFORT}(trace; suite aa=max),"
@@ -1081,8 +1110,10 @@ def _deviations_line(concurrency: int) -> str:
     )
 
 
-def dry_run_lines(sessions: list[dict], concurrency: int, mode: str) -> list[str]:
-    lines = [_deviations_line(concurrency) + " NOT-RUN(dry-run)"]
+def dry_run_lines(
+    sessions: list[dict], concurrency: int, mode: str, temperature: float
+) -> list[str]:
+    lines = [_deviations_line(concurrency, temperature) + " NOT-RUN(dry-run)"]
     total_input = total_new = total_output = 0
     for session in sessions:
         input_tokens = sum(turn["input_tokens"] for turn in session["turns"])
@@ -1112,7 +1143,7 @@ def dry_run_lines(sessions: list[dict], concurrency: int, mode: str) -> list[str
 def verdict_lines(summary: dict) -> list[str]:
     run = summary["run_id"]
     run_status = summary["metrics_status"]
-    lines = [_deviations_line(summary["concurrency"])]
+    lines = [_deviations_line(summary["concurrency"], summary.get("temperature", 0.6))]
     if run_status == "ABORTED":
         lines.append(
             f"AA-SHAPED: replay ABORTED reason={summary['stop_reason']} "
@@ -1222,6 +1253,8 @@ def _placeholder_session(
         "session_index": session_index,
         "traj_id": session["traj_id"],
         "mode": mode,
+        "started_at": None,
+        "ended_at": None,
         "turns": [],
         "turns_total": len(session["turns"]),
         "turns_attempted": 0,
@@ -1316,6 +1349,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--sessions", type=int, default=None)
     parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=0.6,
+        help="sampling temperature; default matches the AA reasoning-model profile",
+    )
     parser.add_argument("--deadline-min", type=float, default=None)
     parser.add_argument("--max-error-rate", type=float, default=0.0)
     parser.add_argument("--run-id", default=None)
@@ -1394,7 +1433,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         if args.dry_run:
-            for line in dry_run_lines(sessions, args.concurrency, args.mode):
+            for line in dry_run_lines(
+                sessions, args.concurrency, args.mode, args.temperature
+            ):
                 print(line)
             return 1 if stop_event.is_set() else 0
 
@@ -1425,6 +1466,7 @@ def main(argv: list[str] | None = None) -> int:
                         prices,
                         stop_event,
                         deadline,
+                        args.temperature,
                     ): index
                     for index, session in enumerate(sessions)
                 }
@@ -1476,6 +1518,7 @@ def main(argv: list[str] | None = None) -> int:
             verification,
             args.concurrency,
             args.mode,
+            args.temperature,
             prices,
             args.price_profile,
             aborted_run,

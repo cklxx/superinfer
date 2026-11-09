@@ -380,11 +380,22 @@ def test_open_loop_sends_recorded_prefixes_and_turns_never_overlap(kit, fake_ser
     )
     for request in state.requests:
         payload = request["payload"]
-        assert payload["temperature"] == 0
+        assert payload["temperature"] == pytest.approx(0.6)
         assert payload["ignore_eos"] is True
         assert payload["stream"] is True
         assert payload["stream_options"] == {"include_usage": True}
         assert payload["max_tokens"] == 4
+
+
+def test_temperature_is_configurable_and_labelled(kit, fake_server):
+    url, state = fake_server
+    result = run_client(kit, url, False, "--concurrency", "1", "--temperature", "0.2")
+    assert result.returncode == 0, result.stderr
+    assert any(
+        request["payload"]["temperature"] == pytest.approx(0.2)
+        for request in state.requests
+    )
+    assert "temperature=0.2" in result.stdout
 
 
 def test_closed_loop_sends_the_servers_actual_assistant_replies(kit, fake_server):
