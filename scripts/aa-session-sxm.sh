@@ -580,10 +580,10 @@ with open(sys.argv[1]) as handle:
 ok = [
     row
     for row in rows
-    if int(row.get("num_gpus", 0)) == 4
-    and "H200" in str(row.get("gpu_name", "")).upper()
-    and "SXM" in str(row.get("gpu_name", "")).upper()
-    and "NVL" not in str(row.get("gpu_name", "")).upper()
+    # Vast names the SXM part plain "H200" (the NVL part is "H200 NVL"), so an
+    # exact match selects the SXM host and excludes NVL.
+    if str(row.get("gpu_name", "")).strip().upper() == "H200"
+    and int(row.get("num_gpus", 0)) == 4
     and major(row.get("driver_version")) >= 580
     and compute_cap(row.get("compute_cap")) >= 9.0
     and str(row.get("geolocation", "")).strip().upper() != "CN"
@@ -1607,7 +1607,7 @@ print_plan() {
   printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
   cost_line "$dph"
   cat <<EOF
-+ vastai search offers 'gpu_name=H200_SXM rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
++ vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
 + python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, machine_id not in bad-hosts
 + vastai show user --raw   # credit must cover dph x hard cap; cap must be <= --max-usd
 + vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw   # instance_api_key redacted before it is written
@@ -1832,7 +1832,7 @@ then
 fi
 
 printf '+ vastai search offers ...\n'
-vastai search offers 'gpu_name=H200_SXM rentable=true driver_version>=580.0.0' \
+vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' \
   -o dph_total --raw >"$TMP/offers.json"
 if [ -f "$BAD_HOSTS" ]; then
   echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"

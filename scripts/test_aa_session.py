@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,10 +26,10 @@ case "$1 $2" in
   "search offers")
     if [ -n "${AA_FAKE_OFFERS:-}" ]; then cat "$AA_FAKE_OFFERS"; exit 0; fi
     cat <<JSON
-[{"id": 111, "num_gpus": 4, "gpu_name": "NVIDIA H200 SXM",
+[{"id": 111, "num_gpus": 4, "gpu_name": "H200",
   "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",
   "rentable": true, "disk_space": 2000, "dph_total": 29.39, "machine_id": 7},
- {"id": 222, "num_gpus": 4, "gpu_name": "NVIDIA H200 NVL",
+ {"id": 222, "num_gpus": 4, "gpu_name": "H200 NVL",
   "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",
   "rentable": true, "disk_space": 2000, "dph_total": 19.0, "machine_id": 8}]
 JSON
@@ -1177,15 +1178,122 @@ def test_the_offer_query_uses_an_underscore_for_the_gpu_name(harness):
     result = run_launcher(harness, "--yes", env=launcher_env(harness))
     assert result.returncode == 0, result.stdout + result.stderr
     search = next(line for line in calls(harness, "vastai") if "search offers" in line)
-    assert "gpu_name=H200_SXM" in search
-    assert "gpu_name=H200 SXM" not in search
+    assert "gpu_name=H200 num_gpus=4" in search
+    assert "H200_SXM" not in search
+
+
+def _filter_script(tmp_path):
+    result = subprocess.run(
+        ["bash", str(LAUNCHER), "--dry-run"], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    body = result.stdout.split("FILTER-SCRIPT-BEGIN\n", 1)[1].split(
+        "\nFILTER-SCRIPT-END", 1
+    )[0]
+    script = tmp_path / "filter.py"
+    script.write_text(body)
+    return script
+
+
+def test_the_offer_filter_accepts_the_real_h200_shape(tmp_path):
+    # Captured live shape: the SXM part is gpu_name "H200", the NVL part is
+    # "H200 NVL", and driver_version is a dotted string.
+    offers = [
+        {
+            "id": 1,
+            "num_gpus": 4,
+            "gpu_name": "H200",
+            "driver_version": "550.54.14",
+            "compute_cap": 900,
+            "geolocation": "US",
+            "rentable": True,
+            "disk_space": 2000,
+            "dph_total": 21.0,
+            "machine_id": 11,
+        },
+        {
+            "id": 2,
+            "num_gpus": 4,
+            "gpu_name": "H200 NVL",
+            "driver_version": "580.65.06",
+            "compute_cap": 900,
+            "geolocation": "US",
+            "rentable": True,
+            "disk_space": 2000,
+            "dph_total": 18.0,
+            "machine_id": 12,
+        },
+        {
+            "id": 3,
+            "num_gpus": 4,
+            "gpu_name": "H200",
+            "driver_version": "580.65.06",
+            "compute_cap": 900,
+            "geolocation": "US",
+            "rentable": True,
+            "disk_space": 1500,
+            "dph_total": 29.07,
+            "machine_id": 13,
+        },
+        {
+            "id": 4,
+            "num_gpus": 8,
+            "gpu_name": "H200",
+            "driver_version": "580.65.06",
+            "compute_cap": 900,
+            "geolocation": "US",
+            "rentable": True,
+            "disk_space": 4000,
+            "dph_total": 40.0,
+            "machine_id": 14,
+        },
+    ]
+    path = tmp_path / "offers.json"
+    path.write_text(json.dumps(offers))
+    script = _filter_script(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(script), str(path), "700"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    # id 1 fails driver 550, id 2 is NVL, id 4 has 8 GPUs; id 3 is the only match.
+    assert result.stdout.split("|")[0] == "3"
+
+
+def test_the_offer_filter_compares_the_dotted_driver_string(tmp_path):
+    offers = [
+        {
+            "id": 1,
+            "num_gpus": 4,
+            "gpu_name": "H200",
+            "driver_version": "550.54.14",
+            "compute_cap": 900,
+            "geolocation": "US",
+            "rentable": True,
+            "disk_space": 2000,
+            "dph_total": 21.0,
+            "machine_id": 11,
+        }
+    ]
+    path = tmp_path / "offers.json"
+    path.write_text(json.dumps(offers))
+    script = _filter_script(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(script), str(path), "700"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 1
 
 
 def _offers(harness, **overrides):
     row = {
         "id": 111,
         "num_gpus": 4,
-        "gpu_name": "NVIDIA H200 SXM",
+        "gpu_name": "H200",
         "driver_version": "580.65.06",
         "compute_cap": 90,
         "geolocation": "US",
