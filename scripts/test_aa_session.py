@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import signal
 import subprocess
@@ -45,10 +46,15 @@ JSON
     {
       printf '{"id": 123456, "label": "%s", ' "$label"
       printf '"actual_status": "running", "intended_status": "running", '
+      printf '"dph_total": %s, ' "${AA_FAKE_ACTUAL_DPH:-29.39}"
       printf '"public_ipaddr": "127.0.0.1", '
       printf '"ports": {"22/tcp": [{"HostPort": "2222"}]}, "machine_id": 7}\n'
     } > "$R/instance"
     [ -z "${AA_FAKE_CREATE_SLEEP:-}" ] || sleep "$AA_FAKE_CREATE_SLEEP"
+    if [ -n "${AA_FAKE_CREATE_OUT:-}" ]; then
+      printf '%s\n' "$AA_FAKE_CREATE_OUT"
+      exit "${AA_FAKE_CREATE_RC:-0}"
+    fi
     if [ "${AA_FAKE_CREATE_ERROR:-0}" = 1 ]; then exit 1; fi
     echo '{"success": true, "new_contract": 123456, "instance_api_key": "SUPERSECRET"}'
     ;;
@@ -68,7 +74,12 @@ JSON
     ;;
   "logs "*) echo "vastai logs instance=$2: Authentication refused" ;;
   "show instances")
-    if [ -f "$R/instance" ]; then
+    n=$(cat "$R/si_count" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$R/si_count"
+    if [ -f "$R/instance" ] && [ "$n" -le "${AA_FAKE_HIDE_N:-0}" ]; then
+      echo '[]'
+    elif [ -f "$R/instance" ]; then
       sed 's/^/[/; s/$/]/' "$R/instance"
     else
       echo '[]'
@@ -123,6 +134,7 @@ esac
 
 SCP = r"""#!/usr/bin/env bash
 R=${AA_FAKE_REMOTE:?}
+echo "scp-argv $*" >> "$R/scp-argv.log"
 # Only the payload upload hangs (the deadman must go first).
 case "$*" in
   *pack.tgz* | *tools.tgz*)
@@ -1104,3 +1116,143 @@ def test_the_vendored_encoder_is_the_manifest_encoder():
     )
     assert vendor == canonical
     assert hashlib.sha256(vendor).hexdigest() == manifest["inputs"]["encoder"]["sha256"]
+
+
+# ---------------------------------------------------------------- final review fixes
+
+
+def test_a_failed_create_with_a_known_id_is_always_destroyed(harness):
+    # success:false can still have created a billing instance, and the label
+    # listing can lag. The response id must be destroyed even when the listing
+    # does not show it, and cleanup must not treat the empty listing as proof.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_OUT='{"success": false, "new_contract": 123456}',
+        AA_FAKE_HIDE_N="1",
+        AA_LABEL_WAIT="0",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "DESTROY-ORPHAN: 123456" in result.stdout
+    assert destroy_ids(harness) == ["123456"]
+    assert "CLEANUP: DESTROYED instance=123456" in result.stdout
+    assert "CLEANUP: LEAKED" not in result.stdout + result.stderr
+
+
+def test_a_lost_create_response_retries_the_label_lookup(harness):
+    # No id in the response; the first listing lags. A retry with backoff must
+    # find and destroy the instance instead of leaking it.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_OUT="Error: timeout",
+        AA_FAKE_CREATE_RC="1",
+        AA_FAKE_HIDE_N="1",
+        AA_LABEL_WAIT="0",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert destroy_ids(harness) == ["123456"]
+    assert "CLEANUP: DESTROYED instance=123456" in result.stdout
+
+
+def test_the_deadman_is_started_with_the_instance_id(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    deadman = next(
+        line for line in calls(harness, "ssh") if "nohup bash /data/deadman.sh" in line
+    )
+    assert "'123456'" in deadman, deadman
+
+
+def test_scp_uses_server_alive_intervals(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    argv = calls(harness, "scp-argv")
+    assert argv and all("ServerAliveInterval=30" in line for line in argv)
+
+
+def test_the_offer_query_uses_an_underscore_for_the_gpu_name(harness):
+    # vastai's query parser splits on spaces; `gpu_name=H200 SXM` raises
+    # "Unknown operator" and searches nothing.
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    search = next(line for line in calls(harness, "vastai") if "search offers" in line)
+    assert "gpu_name=H200_SXM" in search
+    assert "gpu_name=H200 SXM" not in search
+
+
+def _offers(harness, **overrides):
+    row = {
+        "id": 111,
+        "num_gpus": 4,
+        "gpu_name": "NVIDIA H200 SXM",
+        "driver_version": "580.65.06",
+        "compute_cap": 90,
+        "geolocation": "US",
+        "rentable": True,
+        "disk_space": 2000,
+        "dph_total": 29.39,
+        "machine_id": 7,
+    }
+    row.update(overrides)
+    row = {key: value for key, value in row.items() if value is not None}
+    path = harness.tmp / "offers.json"
+    path.write_text(json.dumps([row]))
+    return str(path)
+
+
+def test_a_zero_dph_offer_is_refused_before_create(harness):
+    env = launcher_env(harness, AA_FAKE_OFFERS=_offers(harness, dph_total=0))
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert not [line for line in calls(harness, "vastai") if "create instance" in line]
+
+
+def test_an_offer_without_dph_is_refused_before_create(harness):
+    env = launcher_env(harness, AA_FAKE_OFFERS=_offers(harness, dph_total=None))
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert not [line for line in calls(harness, "vastai") if "create instance" in line]
+
+
+def test_the_actual_dph_is_rechecked_after_rent_and_over_cap_fails(harness):
+    # The search quote said 29.39/h (under the 10 USD cap for 20m); the rented
+    # instance reports 39.39/h, which is over it. The launcher must destroy.
+    env = launcher_env(harness, AA_FAKE_ACTUAL_DPH="39.39")
+    result = run_launcher(harness, "--yes", "--max-usd", "10", env=env)
+    assert result.returncode != 0
+    assert "actual-dph-over-cap" in result.stdout
+    assert destroy_ids(harness) == ["123456"]
+    assert "CLEANUP: DESTROYED instance=123456" in result.stdout
+
+
+def test_the_watchdog_runs_under_nohup(harness):
+    text = LAUNCHER.read_text()
+    assert "nohup bash -c" in text
+    assert "WATCHDOG: destroy instance" in text
+
+
+def test_the_remote_timeout_ends_before_the_deadman(harness):
+    started = time.time()
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    launch = next(line for line in calls(harness, "ssh") if "nohup timeout" in line)
+    timeout_min = int(launch.split("nohup timeout ")[1].split("m")[0])
+    deadline = int(launch.split("AA_DEADLINE_EPOCH=")[1].split()[0].strip("'"))
+    # The deadman fires at `deadline`; the remote must end at least 8 minutes
+    # earlier, and there must be evidence time inside that margin.
+    assert timeout_min * 60 + 8 * 60 <= deadline - started + 5
+
+
+def test_the_replay_reserve_covers_both_arms():
+    result = subprocess.run(
+        ["bash", str(LAUNCHER), "--print-remote"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "REPLAY_RESERVE_MIN=${AA_REPLAY_RESERVE_MIN:-$((REPLAY_DEADLINE_MIN * 2))}"
+        in (result.stdout.replace("\\$", "$"))
+    )
