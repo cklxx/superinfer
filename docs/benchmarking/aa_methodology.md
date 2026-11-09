@@ -79,6 +79,53 @@ The performance runner reports a derived time as `DERIVED(AA-v3)` only when
 the AA shape and whose output length is exact; everything else prints `NOT-AA` with the
 reason. There is no answer-minimum gate.
 
+## Primary metrics: Time and Cost per Index task
+
+`tools/benchsuite/aa_scorecard.py` computes the two AA primary metrics per
+concurrency for a run directory. The run directory contains `sweep/` (per-cell
+JSON with per-request `output_tokens`, `duration_s` including TTFT, `ok`,
+`error_kind` and `endpoint_failure`, plus the cell wall clock), `replay/<c>/`
+(`sessions.jsonl` and `summary.json`), `suite/tasks.jsonl` and `manifest.json`
+(node $/h, model revision, reference profile, plan and suite hashes). Inputs are
+only these machine-readable files; no human-readable line is parsed.
+
+The AA-side inputs are committed in
+`tools/benchsuite/data/aa-reference/deepseek-v4.1-flash-1017.json`: Index v5.0.1
+per-eval weights and unique task counts, output tokens per task, input/cached
+tokens where published, first-party prices, the live cache-hit rate, the
+reference speed `S = 144.564 tok/s`, the published 961.244 s and $0.602105 per
+task, and the 5.769% endpoint error rate. Every value carries a `VERIFIED` or
+`COMPUTED` tag, a source URL and the 2026-11-09 fetch date; a missing value is
+`null` with a reason, never a default.
+
+```bash
+.venv/bin/python tools/benchsuite/aa_scorecard.py score \
+    --run-dir <run> --out <out-dir>
+.venv/bin/python tools/benchsuite/aa_scorecard.py compare \
+    --candidate <candidate-run> --baseline <baseline-run> --out <out-dir>
+```
+
+`score` writes `scorecard.json` and `scorecard.md`; `compare` writes
+`compare.json` and `compare.md`. The table below is the audit trail for that
+code: the AA rule as verified, what we implement, and how the result deviates.
+Every number in the scorecard carries one of the labels below, so a reader can
+tell an AA formula from an AA measurement from our own efficiency metric.
+
+| Axis | AA rule (VERIFIED, URL) | Our implementation | Deviation and label |
+| --- | --- | --- | --- |
+| Time per task formula | Derived, not timed: `sum_i w_i * (answer + reasoning tokens per task)_i / S` ([methodology](https://artificialanalysis.ai/methodology), formula from the page's JS bundle). No separate TTFT or request-count term. | `time_per_index_task_s(c) = sum_i w_i * OutTok_i^AA * r / S_ours(c)`. `OutTok_i^AA` and `w_i` come from the reference JSON; `r` is the paired token ratio; `S_ours(c)` is our four-workload speed. | **AA formula, AA token profile, our speed; not AA-measured.** `r = 1` with no baseline; a single run, not AA's five-day window. |
+| Cost per task formula | `sum_i w_i * (In_i*p_in + Cached_i*p_cache + Out_i*p_out) / Tasks_i`, at the provider's first-party rate or the median across providers ([methodology](https://artificialanalysis.ai/methodology)). Cache-write pricing is listed on the model page but is `null` for DeepSeek 1017. | Two numbers. `api_price`: the token formula with AA tokens times `r` and the 1017 prices when the reference publishes per-eval input/cached tokens; otherwise the published per-eval cost times `r`. `self_hosted`: `sum_i w_i * OutTok_i^AA * r * node_usd_per_s / X_ours(c)`, where `X_ours(c)` is the harmonic-consistent mean of the four workloads' aggregate output throughput. | **`api_price` is AA formula, AA prices; not an AA measurement.** **`self_hosted` is ours, not AA.** Cache writes are not charged (price UNKNOWN); `api_price` does not use our serving speed. |
+| Token source | Provider-reported usage, including reasoning tokens, per unique task, repeats excluded; canonical-tokenizer fallback only when usage is unavailable ([intelligence benchmarking](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [model page](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017)). | AA per-eval tokens from the reference JSON. Our suite tokens from OpenAI usage (`completion_tokens` includes reasoning); `r` is the paired candidate/baseline ratio over matching suite tasks. | **`r` transfers our token profile onto AA's per-eval tokens; it is not an AA eval run.** Per-eval input/cached tokens are unpublished, so the cost fallback is labelled. |
+| Speed definition | Output tokens over the request's full duration, including TTFT; for multi-turn, output tokens over the time answering the session's requests, excluding tool time; a failed session counts only answered requests, or 0 ([performance benchmarking](https://artificialanalysis.ai/methodology/performance-benchmarking)). | Sweep: per-request `output_tokens / duration_s`; workload value is the median over requests. Replay: `answered_output_tokens / answering_time_s` for the session, tool time excluded. `S_ours(c)` is the equal-weight mean of the four workload medians. | **Our measured speed; not AA's.** One run per cell; our concurrency; replay is `AA-SHAPED` (temperature 0, fixed output length, reasoning effort `high`). |
+| Workloads | 1k, 10k and 100k input single requests plus a multi-turn agentic workload, all under concurrent load; every workload counts equally ([performance benchmarking](https://artificialanalysis.ai/methodology/performance-benchmarking)). | 1k/10k/100k sweep cells and the closed-loop agentic replay, at `c` in {1, 10}; each of the four contributes one quarter of `S_ours(c)`. | **AA workload shapes; our prompts and replay.** The agentic trace is not a faithful AA agentic session (see the replay design note). |
+| Failures | Endpoint-side failures (server error, 429, timeout) count as output speed 0; client-side failures are excluded from speed and from the endpoint error rate. A multi-turn session is one request and fails if any request fails ([performance benchmarking](https://artificialanalysis.ai/methodology/performance-benchmarking)). | Sweep failures are 0 in the median. Replay: `endpoint_failure` covers 5xx/408/429, timeout, reset and broken stream; client-invalid is separate. Endpoint error rate = failed endpoint requests / all requests over the four workloads, a session counting once. | **AA definition, with client-invalid failures reported separately rather than hidden.** Failed sessions contribute only their answered requests to the speed. |
+| Concurrency | Concurrent sustained load at a level that is **not published** ([performance benchmarking](https://artificialanalysis.ai/methodology/performance-benchmarking)). | The scorecard reports `c = 1` and `c = 10` side by side and never collapses them. | **No single number is called AA's concurrency.** AA's level is UNKNOWN; both cells are ours. |
+| Window | Each run has a median; an endpoint's workload value is the mean of its run medians over the past five days, with runs every six hours ([performance benchmarking](https://artificialanalysis.ai/methodology/performance-benchmarking)). | One run per cell. | **Single-run sample, not a five-day mean.** The scorecard prints this caveat. |
+| Prices | The provider's first-party API rate or the median across providers; DeepSeek 1017 is $0.30 input, $0.006 cached input and $1.20 output per Mtok, cache-write price `null` ([methodology](https://artificialanalysis.ai/methodology), [model page](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017)). | The reference JSON stores the same first-party prices with source and fetch date. `api_price` uses them; `self_hosted` uses the rented node's `node_usd_per_hour` from the manifest. | **`api_price` is AA's price; `self_hosted` is our rental price, not AA.** Cache writes are not priced. |
+| Cache | Input tokens are re-split using a live cache-hit rate; DeepSeek's is 0.97942. How cache-write tokens are priced is UNKNOWN ([intelligence benchmarking](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [model page](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017)). | `api_price` applies the reference cache-hit rate when per-eval input/cached tokens are published. The replay's measured `cached_tokens / prompt_tokens` is shown alongside as a diagnostic. `self_hosted` prices output tokens only. | **AA's rate is not replaced by ours in `api_price`; our measured rate is diagnostic.** Cache-write cost is not charged. |
+| Weights and task counts | Index v5.0.1 weights: AA-Briefcase 15%, AutomationBench 5%, GDP.pdf 5%, FrontierCode 15%, Terminal-Bench 4.0 10%, Terminal-Bench-Science 15%, CritPt v2 Hard 10%, Omniscience 15%, HLE-Diamond 10%; unique task counts 91, 657, 100, 132, 66, 70, 40, 3000, 1000 ([intelligence benchmarking](https://artificialanalysis.ai/methodology/intelligence-benchmarking)). | The reference JSON stores the weights and counts; a test checks that the weights sum to 1 and the counts total 5,156. | **AA's weights, applied to our token ratio.** No deviation in the weights themselves. |
+| Comparison gates | AA publishes no A/B comparison rule. | `BETTER` only when all gates pass: paired one-sided 95% accuracy lower bound >= -2 points, candidate endpoint error rate <= baseline + 0.005 and <= 0.01, no `TOKEN-PROFILE-CHANGED` flag (`abs(r - 1) > 0.05` with a CI excluding 1), and identical reference profile, model revision, sampling profile and `c`. Otherwise `NOT-COMPARABLE` or `WORSE(gate:...)`. | **Our rule, not AA's.** It exists so a faster-but-worse configuration cannot receive a `BETTER` verdict. |
+
 ## Deviations from AA
 
 | Axis | Ours | AA |
