@@ -389,6 +389,18 @@ def test_the_pinned_additional_config_reaches_the_serve_command(real_sweep, plan
     )
 
 
+def test_prompt_token_details_reach_the_serve_command(real_sweep, plan):
+    """AA cost needs usage.prompt_tokens_details.cached_tokens; the server emits
+    it only with this flag, and the real ParameterSweepItem must pass it."""
+    assert plan["serve"]["enable_prompt_tokens_details"] is True
+    cmd = real_sweep["item"](plan["serve"]).apply_to_cmd(
+        ["/venv/bin/vllm", "serve", "--port", "8000"]
+    )
+    assert "--enable-prompt-tokens-details" in cmd
+    source = plan["serving"]["_source"]["enable_prompt_tokens_details"]
+    assert "cli_args.py:156" in source and "cached_tokens" in source
+
+
 def test_run_paths_finds_every_run_and_skips_failure_and_summary(real_sweep, tmp_path):
     plan = rp.load_plan(_copy_plan(tmp_path))
     base = cell_base(real_sweep, tmp_path / "out", plan, "aa-1k-c1")
