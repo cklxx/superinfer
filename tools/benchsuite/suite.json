@@ -14,6 +14,7 @@
       "dataset": "tools/benchsuite/data/code-edit.jsonl",
       "fields": {"prompt": "prompt", "files": "files", "reference": "reference", "requires": "requires", "check": "check"},
       "scorer": "test-pass",
+      "repeats": 1,
       "max_tokens": 32768,
       "tasks": 80
     },
@@ -25,6 +26,7 @@
       "dataset": "tools/benchsuite/data/math.jsonl",
       "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
       "scorer": "numeric-match",
+      "repeats": 1,
       "max_tokens": 32768,
       "tasks": 100
     },
@@ -36,6 +38,7 @@
       "dataset": "tools/benchsuite/data/science.jsonl",
       "fields": {"prompt": "prompt", "reference": "reference", "rel_tol": "rel_tol", "check": "check"},
       "scorer": "numeric-match",
+      "repeats": 1,
       "max_tokens": 32768,
       "tasks": 100
     },
@@ -47,6 +50,7 @@
       "dataset": "tools/benchsuite/data/tool-use.jsonl",
       "fields": {"prompt": "prompt", "tools": "tools", "environment": "environment", "reference": "expected_state", "max_turns": "max_turns"},
       "scorer": "state-match",
+      "repeats": 1,
       "max_tokens": 32768,
       "max_turns": 16,
       "tasks": 50

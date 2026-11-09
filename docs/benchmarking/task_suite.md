@@ -23,10 +23,15 @@ required to score the committed datasets. Coding answers execute on the client:
 run untrusted output in an isolated container; the Python I/O guards are not an
 OS sandbox. The coding checks require pytest and NumPy **on that client**.
 
-The default suite attempts three repeats of each task. Workload generation caps
-are 32,768 tokens; code tasks explicitly override this to 2,048. No GPU is
-required on the client. Configure actual input/output prices in a copied suite
-file to report cost; zero prices mean `UNPRICED`, not zero cost.
+The suite-level default remains `repeats: 3` for workloads without an override.
+The four active accuracy workloads (`code-edit`, `math`, `science`, and
+`tool-use`) explicitly use **`repeats: 1` at temperature 0**: repeated greedy
+answers measure nondeterminism rather than adding independent accuracy evidence.
+The separate fixed-shape AA timing cells use **three repeats** to measure timing
+variation; they are not the accuracy suite. Workload generation caps are 32,768
+tokens; code tasks explicitly override this to 2,048. No GPU is required on the
+client. Configure actual input/output prices in a copied suite file to report
+cost; zero prices mean `UNPRICED`, not zero cost.
 
 | Workload | Tasks | AA v5 category proxy | Check |
 | --- | ---: | --- | --- |
