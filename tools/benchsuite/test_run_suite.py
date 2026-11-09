@@ -1594,36 +1594,36 @@ def test_main_reports_a_missing_requirement_and_invalidates_the_task(
 
 
 # ---------------------------------------------------------------- suite definition
-def test_the_shipped_suite_has_five_workloads_with_valid_field_mappings():
+def test_the_shipped_suite_has_eight_workloads_with_valid_field_mappings():
     suite = json.loads((RUNNER.parent / "suite.json").read_text())
     assert suite["repeats"] == 3
-    assert [workload.get("repeats") for workload in suite["workloads"]] == [
-        1,
-        1,
-        1,
-        1,
-        None,
-    ]
+    assert all(workload["repeats"] == 1 for workload in suite["workloads"])
     assert [workload["name"] for workload in suite["workloads"]] == [
         "code-edit",
         "math",
         "science",
         "tool-use",
-        "repo-qa",
+        "repo-qa-1k",
+        "repo-qa-10k",
+        "repo-qa-100k",
+        "repo-qa-closed",
     ]
     assert [workload["tasks"] for workload in suite["workloads"]] == [
         69,
         100,
         100,
         50,
-        100,
+        30,
+        30,
+        30,
+        90,
     ]
     assert [workload["category"] for workload in suite["workloads"]] == [
         "coding",
         "science",
         "science",
         "agentic",
-        "knowledge",
+        *(["knowledge"] * 4),
     ]
     for workload in suite["workloads"]:
         assert workload["scorer"] in set(rs.SCORERS) | {"test-pass"}
@@ -1632,9 +1632,9 @@ def test_the_shipped_suite_has_five_workloads_with_valid_field_mappings():
         )
         assert workload["max_tokens"] == 32768
         tasks = rs.load_workload(workload, _repo_root())
-        if workload["name"] == "repo-qa":
-            assert tasks == []
-            continue
+        if workload["name"].startswith("repo-qa-"):
+            assert workload["dataset"].endswith(".jsonl.gz")
+            assert workload["scorer"] == "exact-match"
         assert len(tasks) == workload["tasks"]
         for task in tasks:
             assert set(workload["fields"].values()) <= task.keys()

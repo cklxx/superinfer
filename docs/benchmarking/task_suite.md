@@ -24,9 +24,9 @@ run untrusted output in an isolated container; the Python I/O guards are not an
 OS sandbox. The coding checks require pytest and NumPy **on that client**.
 
 The suite-level default remains `repeats: 3` for workloads without an override.
-The four active accuracy workloads (`code-edit`, `math`, `science`, and
-`tool-use`) explicitly use **`repeats: 1` at temperature 0**: repeated greedy
-answers measure nondeterminism rather than adding independent accuracy evidence.
+All eight accuracy workloads explicitly use **`repeats: 1` at temperature 0**:
+repeated greedy answers measure nondeterminism rather than adding independent
+accuracy evidence.
 The separate fixed-shape AA timing cells use **three repeats** to measure timing
 variation; they are not the accuracy suite. Workload generation caps are 32,768
 tokens; code tasks explicitly override this to 2,048. No GPU is required on the
@@ -42,7 +42,19 @@ only add a separately labelled `$/Mtok` line.
 | `math` | 100 | science | Exact numeric competition answers |
 | `science` | 100 | science | SciBench numerical answers, `rel_tol=0.05` |
 | `tool-use` | 50 | agentic | Multi-step tool workflow reaches expected state |
-| `repo-qa` | not supplied | knowledge | Remains `NOT-RUN` until data is added |
+| `repo-qa-1k` | 30 | knowledge | Repository context, about 1K tokens |
+| `repo-qa-10k` | 30 | knowledge | Repository context, about 10K tokens |
+| `repo-qa-100k` | 30 | knowledge | Repository context, about 100K tokens |
+| `repo-qa-closed` | 90 | knowledge | Same questions without supplied context |
+
+Repo-QA files are committed as deterministic `.jsonl.gz`; the runner loads them
+directly. They use exact-match with accepted reference alternatives. Return a
+single value on the last `ANSWER:` line. Compare with-context accuracy against
+the paired closed-book questions per bucket and question kind: public vLLM facts
+may have been memorized, so raw retrieval accuracy alone is not a context-use
+claim. The 1K bucket includes only one default-value question; use the larger
+buckets for per-kind comparisons. See the
+[repo-QA specification](../../tools/benchsuite/DATASETS.md#current-repo-qa-set).
 
 Category labels group proxies only; there is no equal-category weighting or
 aggregate intelligence score. The `code-edit` name denotes function generation,
