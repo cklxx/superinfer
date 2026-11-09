@@ -22,6 +22,76 @@ separate, non-accuracy workload: see their
 [replay guide](data/agentic-traces-replay.md). The fixed-length AA speed prompts
 below are a third non-accuracy workload, built for `vllm bench serve`.
 
+## AA Index v5.0.1 coverage
+
+Snapshot 2026-11-09. Weights, task counts and output tokens per task are from
+the AA methodology (see
+[`docs/benchmarking/aa_methodology.md`](../../docs/benchmarking/aa_methodology.md));
+the share and analogue columns are our ESTIMATE, not AA statements. The shares
+are `w_i * output tokens per task_i / 138,962`; because AA derives Time per Task
+as `sum_i w_i * tokens_i / speed`, the share is also each eval's share of AA's
+time per task. This suite is not the Index and is not convertible to an Index
+score.
+
+| AA eval | Weight | Share of weighted output tokens | Our analogue | Access |
+| --- | ---: | ---: | --- | --- |
+| AA-Briefcase v1.1 | 15% | 21.8% | None: 500-turn sandbox knowledge work, office files, judged Elo | Private |
+| AutomationBench-AA | 5% | 2.3% | Structural: `tool-use` function calling and final-state checks, but ≤18 turns and no guardrails | Private held-out split |
+| GDP.pdf | 5% | 0.6% | Weak: repo-QA long text is not a PDF pipeline | Public source currently unavailable |
+| FrontierCode 2.0 | 15% | 12.5% | Weak: `code-edit` is one function, not a repo agent loop | Private |
+| Terminal-Bench 4.0 | 10% | 15.7% | None: terminal sandbox, ≤500 steps | Public, Apache-2.0 |
+| Terminal-Bench-Science 0.1 | 15% | 34.7% | None: terminal sandbox, 1,000 steps | Public, Apache-2.0 |
+| CritPt v2 (hard subset) | 10% | 8.6% | Weak: `math`/`science` are single-turn with no Python tool | Private hard subset |
+| AA-Omniscience v1.1 | 15% | 0.16% | Structural for the 10% accuracy term: `repo-qa-closed`; no abstention/hallucination term | Private; 300-question public subset |
+| HLE-Diamond | 10% | 3.7% | Structural: `math`/`science` single-turn reasoning, much easier | Public, MIT, gated |
+
+Represented weight (ESTIMATE; "analogue" means the same structure class at any
+difficulty):
+
+| Class | Index weight | Share of weighted output tokens |
+| --- | ---: | ---: |
+| Structural analogue (easier) | 25% | 6.1% |
+| Weak analogue (different structure) | 30% | 21.7% |
+| No analogue | 45% | 72.2% |
+
+The uncovered 45% is long-horizon agentic loops with real tool execution
+(Briefcase, Terminal-Bench 4.0, Terminal-Bench-Science), plus the
+hallucination/abstention term of Omniscience. Capabilities with no test here:
+terminal and Docker sandboxes, context summarization, PDF/office inputs, images,
+LLM-judge and rubric scoring, multi-repeat pass@1, and prompt-cache correctness
+over long multi-turn contexts.
+
+AA states that **60%** of the Index is private: "60% of the Index is now based
+on evaluations with private test sets or held-out answers." No public dataset
+closes Briefcase (15%), AutomationBench (5%), FrontierCode (15%), CritPt v2 hard
+(10%) or the Omniscience private split. AA also warns that several adjacent
+scores are **"not directly comparable"**: Omniscience v1.1 vs v1, HLE vs
+HLE-Diamond, and GDP.pdf vs Surge. Do not compare one of our proxy workloads to
+an AA per-eval score.
+
+The token ratio `r` is "single-turn-dominated, applied to a 72%-agentic token
+profile; transfer unverified". Report the per-arm cap-hit rate next to it; a
+capped task is excluded from the paired ratio, and cap hits above 10% in either
+arm make the comparison `NOT-COMPARABLE(token-ratio)`.
+
+### Candidate additions after the paid session
+
+These are follow-ups, not part of the current budget.
+
+- **AA-Omniscience-Public v1.1**: Apache-2.0, revision `1f9cbcec`, 300
+  questions, not gated. Needs a four-way grader and full answer persistence
+  (the runner currently keeps only 200 characters of failing answers).
+- **HLE-Diamond text-only**: MIT, revision `04eeb7ef`, gated. 728 of 1,000 rows
+  are text-only (272 are images). Fetch at run time into `data/private/`,
+  pin by SHA256, and do not commit. Multiple-choice rows can use the existing
+  scorer; exact-match rows need an equality-checker judge.
+- **Terminal-Bench 4.0**: Apache-2.0, pin 4.0.0 to match AA's 66 tasks. Needs
+  Harbor plus a sandbox provider; use it for `r` and format/failure coverage,
+  not paired accuracy power.
+- **GDP.pdf: blocked.** AA cites `surgeai/GDP.pdf`; the official repository was
+  not found on 2026-11-09, and the official license is UNKNOWN. Third-party
+  re-uploads are not used.
+
 ## Line format
 
 Datasets are JSONL: one task per line, UTF-8, no blank lines required.
@@ -58,14 +128,14 @@ last number in the response when no such line is present). By default it
 compares that number with the reference after rounding both to the number of
 decimal places written in the reference. Therefore:
 
-* A numeric reference must match `^-?\d+(\.\d+)?$` after normalization and must
+- A numeric reference must match `^-?\d+(\.\d+)?$` after normalization and must
   survive `float()`.
-* References are strings in the JSONL, so trailing zeros are meaningful: a
+- References are strings in the JSONL, so trailing zeros are meaningful: a
   reference of `0.01000` checks to five decimal places, `0.01` to two.
-* Prompts ask for `ANSWER: <number>` on a final line. Units after the number
+- Prompts ask for `ANSWER: <number>` on a final line. Units after the number
   are tolerated by the scorer but are not requested. Scientific notation is
   allowed (the runner accepts forms such as `1.27 × 10^6`).
-* The builder asserts `score_numeric(reference, reference) is True` for every
+- The builder asserts `score_numeric(reference, reference) is True` for every
   emitted task, so a reference the runner cannot score never ships.
 
 If a task carries `rel_tol`, the runner compares with
@@ -145,19 +215,19 @@ quirks rather than rewriting them. See the coding guide linked above.
 Only data that the source license permits us to redistribute is committed
 into this repository.
 
-* **Committed** (`data/*.jsonl`): MIT, Apache-2.0, BSD, CC0, CC-BY. The license
+- **Committed** (`data/*.jsonl`): MIT, Apache-2.0, BSD, CC0, CC-BY. The license
   is recorded on every line and the source is listed in `data/manifest.json`.
-* **Not committed**: gated, `unknown`-license, research-only, or otherwise
+- **Not committed**: gated, `unknown`-license, research-only, or otherwise
   non-redistributable sources are fetched **at run time** by a fetch script
   into `tools/benchsuite/data/private/`, which is gitignored. Only the fetch
   script, its expected sha256, and a provenance note are committed.
   GPQA is the canonical example: it is gated on Hugging Face and its terms do
   not allow redistribution of the question text.
-* Never copy prompts or answers out of a private service's evaluation set.
+- Never copy prompts or answers out of a private service's evaluation set.
   Never use a source whose terms prohibit benchmark use.
-* If a source license is unclear, treat it as non-redistributable. Ask the
+- If a source license is unclear, treat it as non-redistributable. Ask the
   upstream authors rather than guessing.
-* Every dataset records source revisions and applicable file hashes in its
+- Every dataset records source revisions and applicable file hashes in its
   manifest. Numeric datasets use `data/manifest.json`; coding, tool-use, and
   traces use their own `<dataset>.manifest.json` companion files.
 
@@ -167,16 +237,16 @@ Absolute scores are secondary for a paired guard, but contaminated tasks are
 still poor regression probes because they can be memorized and then stop
 responding to serving changes.
 
-* Prefer problems published after common pretraining cutoffs. Prefer
+- Prefer problems published after common pretraining cutoffs. Prefer
   competition and textbook problems over widely mirrored eval sets.
-* Do **not** ship GSM8K or MATH-500 in the regression sets: both are ubiquitous
+- Do **not** ship GSM8K or MATH-500 in the regression sets: both are ubiquitous
   in pretraining corpora. They may be run as a separate sanity check, clearly
   labelled contaminated.
-* Do not put source URLs in prompts; answers must not appear in the prompt,
+- Do not put source URLs in prompts; answers must not appear in the prompt,
   the files, or `reference`-adjacent metadata.
-* Record the source publication year in the manifest. There is no formal
+- Record the source publication year in the manifest. There is no formal
   contamination proof for open data; treat every open set as potentially seen.
-* Adding a source requires a short note in the PR: what it is, when it was
+- Adding a source requires a short note in the PR: what it is, when it was
   published, and what overlap with common training corpora is known.
 
 ## Sizing: why ~100 tasks per set
@@ -186,18 +256,18 @@ tasks, and the outcome per task is binary (pass/fail). The right test is
 McNemar's test on the discordant pairs, not a comparison of two independent
 proportions.
 
-* At `n = 100`, the 95% confidence interval on a single task's pass rate is at
+- At `n = 100`, the 95% confidence interval on a single task's pass rate is at
   most `±1.96 * sqrt(0.25/100) = ±9.8` percentage points. That is too wide for
   a leaderboard claim, which is not what this is for.
-* The paired test only uses tasks where the two configurations disagree. With
+- The paired test only uses tasks where the two configurations disagree. With
   100 tasks, an all-one-way split of **6 vs 0** discordant tasks gives an exact
   two-sided McNemar p-value of `0.031` (5 vs 0 gives `0.0625`). So a systematic
   six-task swing across the set is detectable at `p < 0.05`; a five-task swing
   is not.
-* If flips are uneven but not unanimous — e.g. 9 vs 1 — the exact two-sided
+- If flips are uneven but not unanimous — e.g. 9 vs 1 — the exact two-sided
   p-value is `0.021`. Splits near 8 vs 2 (`p ≈ 0.11`) need more tasks or more
   repeats.
-* `suite.json` has eight workloads at `repeats = 1`. A multi-repeat run can
+- `suite.json` has eight workloads at `repeats = 1`. A multi-repeat run can
   define the per-task outcome as the majority (or all-repeat) result before
   applying McNemar, so sampling noise from a single generation does not create
   false discordance.
@@ -209,17 +279,17 @@ costs several requests.
 
 ## Sha pinning and determinism
 
-* Every task carries `source_revision`, the immutable upstream revision.
-* The builder hardcodes the sha256 of every source file it downloads. A cache
+- Every task carries `source_revision`, the immutable upstream revision.
+- The builder hardcodes the sha256 of every source file it downloads. A cache
   hit is verified; a hash mismatch aborts the build.
-* Numeric sampling is deterministic: candidates are ranked by
+- Numeric sampling is deterministic: candidates are ranked by
   `sha256(source_revision + problem text)` and selected by quota. Coding uses
   the first 80 numerically sorted MBPP+ task IDs, synthetic tool-use is generated
   deterministically, and speed traces use a frozen selection. Rebuilding from
   the same sources must produce byte-identical JSONL.
-* Companion manifests pin output SHA256 and counts; numeric data uses
+- Companion manifests pin output SHA256 and counts; numeric data uses
   `data/manifest.json`. Reviewers can diff the manifests to see data drift.
-* `tools/benchsuite/test_build_numeric.py` re-validates the shipped files and
+- `tools/benchsuite/test_build_numeric.py` re-validates the shipped files and
   every reference against the real `score_numeric`.
 
 ## Current numeric sets
@@ -326,10 +396,10 @@ committed excerpt is redistributable. No network is needed.
 Each context task is one haystack plus one question whose answer is a short
 value extracted from the needle source by `ast`:
 
-* the default value of a named parameter in a named function,
-* the value of a module-level constant,
-* the name of the base class of a named class,
-* the number of positional parameters of a named function (excluding
+- the default value of a named parameter in a named function,
+- the value of a module-level constant,
+- the name of the base class of a named class,
+- the number of positional parameters of a named function (excluding
   `self`/`cls`).
 
 The question names the entity but **not** the file. Each task includes a
@@ -347,14 +417,14 @@ whole response. There is no judge model.
 
 Validation (run by the builder and re-run in `--check-only` and the pytest):
 
-* AST extraction from the needle section reproduces the reference;
-* the entity is defined exactly once in the context (fillers that define the
+- AST extraction from the needle section reproduces the reference;
+- the entity is defined exactly once in the context (fillers that define the
   entity are excluded and the question never needs a file path);
-* the distractor section does not define the entity;
-* the distractor value is not in the reference list;
-* the needle section is at the start, middle, or end of the file sections;
-* the recorded token count equals a fresh tokenization of the prompt;
-* the closed-book rows contain no context and the same reference as their
+- the distractor section does not define the entity;
+- the distractor value is not in the reference list;
+- the needle section is at the start, middle, or end of the file sections;
+- the recorded token count equals a fresh tokenization of the prompt;
+- the closed-book rows contain no context and the same reference as their
   with-context twin.
 
 Contexts come in three buckets, 30 tasks each, with ten tasks at each depth

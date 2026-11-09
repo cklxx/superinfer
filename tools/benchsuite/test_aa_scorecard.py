@@ -557,6 +557,185 @@ def test_failed_request_without_duration_stays_zero():
     assert stats["missing_failure_durations"] == 2
 
 
+def _rewrite_suite(run_dir: Path, mutate) -> None:
+    path = run_dir / "suite" / "tasks.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    for row in rows:
+        mutate(row)
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+
+
+def test_cap_hit_pairs_are_excluded_from_r_and_block_verdict(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_cap")
+    candidate = make_run(tmp_path, "cand_cap", speed_scale=0.5)
+
+    def cap_candidate(row):
+        if row["workload"] == "math" and row["task"] == 0:
+            row["completion_tokens"] = 100
+            row["cap_hit"] = True
+
+    def cap_baseline(row):
+        if row["workload"] == "science" and row["task"] == 1:
+            row["completion_tokens"] = 100
+            row["finish_reason"] = "length"
+
+    _rewrite_suite(candidate, cap_candidate)
+    _rewrite_suite(baseline, cap_baseline)
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
+    block = result["per_concurrency"]["1"]
+    token = block["gates"]["token_profile"]
+    assert token["r"] == pytest.approx(1.0)
+    assert token["cap_hit_rate_candidate"] == pytest.approx(1 / 8)
+    assert token["cap_hit_rate_baseline"] == pytest.approx(1 / 8)
+    assert token["cap_hit_excluded_pairs"] == 2
+    assert token["status"] == "NOT-COMPARABLE"
+    assert "cap-hit" in token["reason"]
+    assert block["verdict"] == "NOT-COMPARABLE(token-ratio)"
+    assert "single-turn-dominated" in token["label"]
+    assert "NOT-AA-INDEX" in token["label"]
+
+
+def test_aa_calibration_reports_flip_rate_and_margin(tmp_path):
+    run_a = make_run(tmp_path, "aa_first")
+    run_b = make_run(tmp_path, "aa_second", correct_scale=0.5)
+    calibration = scorecard.aa_calibration(run_a, run_b, samples=200, seed=0)
+    block = calibration["per_concurrency"]["1"]
+    assert block["status"] == "MEASURED"
+    assert block["pairs"] == 8
+    assert block["flips"] == 4
+    assert block["flip_rate"] == pytest.approx(0.5)
+    assert block["p95_abs_delta"] is not None
+    assert block["signed_delta_p2_5"] <= block["signed_delta_p50"]
+    assert block["signed_delta_p50"] <= block["signed_delta_p97_5"]
+    assert block["mean_signed_delta"] == pytest.approx(0.0, abs=0.1)
+    assert block["margin_pts"] == pytest.approx(max(0.02, block["p95_abs_delta"]))
+    assert "NOT-AA-INDEX" in calibration["label"]
+
+
+def test_compare_accuracy_margin_is_calibrated_or_explicitly_not(tmp_path, reference):
+    baseline = make_run(tmp_path, "base_margin")
+    candidate = make_run(tmp_path, "cand_margin", speed_scale=0.5)
+    uncalibrated = scorecard.compare_runs(
+        candidate, baseline, reference, samples=50, seed=0
+    )
+    gate = uncalibrated["per_concurrency"]["1"]["gates"]["accuracy"]
+    assert gate["margin"] == pytest.approx(0.02)
+    assert gate["margin_label"] == "margin uncalibrated (no A/A)"
+    calibrated = scorecard.compare_runs(
+        candidate,
+        baseline,
+        reference,
+        samples=50,
+        seed=0,
+        aa_calibration_data={
+            "per_concurrency": {
+                "1": {"p95_abs_delta": 0.05},
+                "10": {"p95_abs_delta": 0.05},
+            }
+        },
+    )
+    gate = calibrated["per_concurrency"]["1"]["gates"]["accuracy"]
+    assert gate["margin"] == pytest.approx(0.05)
+    assert "A/A-calibrated margin 5.00 pts" in gate["margin_label"]
+    by_flip_rate = scorecard.compare_runs(
+        candidate,
+        baseline,
+        reference,
+        samples=200,
+        seed=0,
+        aa_flip_rate=0.5,
+        aa_pairs=8,
+    )
+    gate = by_flip_rate["per_concurrency"]["1"]["gates"]["accuracy"]
+    expected = max(
+        0.02,
+        scorecard.aa_null_distribution(0.5, 8, 200, 0)["p95_abs_delta"],
+    )
+    assert gate["margin"] == pytest.approx(expected)
+    assert "flip rate 0.5000" in gate["margin_label"]
+
+
+def test_every_suite_derived_number_is_not_aa_index(tmp_path, reference):
+    run_dir = make_run(tmp_path, "labels")
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    block = result["per_concurrency"]["1"]
+    accuracy = block["constraints"]["accuracy"]
+    assert "NOT-AA-INDEX" in accuracy["label"]
+    for workload in accuracy["workloads"].values():
+        assert "NOT-AA-INDEX" in workload["label"]
+    per_workload = [item["accuracy"] for item in accuracy["workloads"].values()]
+    assert accuracy["value"] == pytest.approx(sum(per_workload) / len(per_workload))
+    time_metric = block["primary"]["time_per_index_task_s"]
+    assert "NOT-AA-INDEX" in time_metric["token_ratio_label"]
+    assert "NOT-AA-INDEX" in block["diagnostics"]["suite_wall_per_task_s_label"]
+    assert block["diagnostics"]["suite_cap_hit_rate"] == 0.0
+
+
+def test_cli_aa_mode(tmp_path, capsys):
+    run_a = make_run(tmp_path, "cli_aa_first")
+    run_b = make_run(tmp_path, "cli_aa_second", correct_scale=0.5)
+    out = tmp_path / "aa-calibration"
+    assert (
+        scorecard.main(
+            [
+                "aa",
+                "--run-a",
+                str(run_a),
+                "--run-b",
+                str(run_b),
+                "--out",
+                str(out),
+                "--bootstrap-samples",
+                "50",
+            ]
+        )
+        == 0
+    )
+    data = json.loads((out / "aa-calibration.json").read_text())
+    assert data["per_concurrency"]["1"]["flip_rate"] == pytest.approx(0.5)
+    assert "A/A calibration" in capsys.readouterr().out
+
+
+def test_cli_compare_reads_aa_calibration(tmp_path):
+    baseline = make_run(tmp_path, "cli_margin_base")
+    candidate = make_run(tmp_path, "cli_margin_cand", speed_scale=0.5)
+    calibration_path = tmp_path / "calibration.json"
+    calibration_path.write_text(
+        json.dumps(
+            {
+                "per_concurrency": {
+                    "1": {"p95_abs_delta": 0.05},
+                    "10": {"p95_abs_delta": 0.05},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "cli_margin_out"
+    assert (
+        scorecard.main(
+            [
+                "compare",
+                "--candidate",
+                str(candidate),
+                "--baseline",
+                str(baseline),
+                "--out",
+                str(out),
+                "--aa-calibration",
+                str(calibration_path),
+                "--bootstrap-samples",
+                "20",
+            ]
+        )
+        == 0
+    )
+    data = json.loads((out / "compare.json").read_text())
+    gate = data["per_concurrency"]["1"]["gates"]["accuracy"]
+    assert gate["margin"] == pytest.approx(0.05)
+    assert "A/A-calibrated" in gate["margin_label"]
+
+
 def test_sweep_error_kind_vocabulary():
     assert scorecard.classify_error_kind("timeout") == "endpoint"
     assert scorecard.classify_error_kind("network") == "endpoint"
