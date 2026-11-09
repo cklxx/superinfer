@@ -1,11 +1,15 @@
 # Replay design: agentic speed traces
 
-**Status:** design note. No client or GPU code relies on this yet, and no serving number
-has been measured. The only numbers in the companion report are CPU-counted corpus facts.
+**Status:** the client is `tools/benchsuite/replay_traces.py`; it has CPU tests against
+a local fake SSE endpoint. No serving number has been measured. The only numbers in the
+companion report are CPU-counted corpus facts, and the full-replay estimate below is
+labelled MODEL.
 
 The trace file is `tools/benchsuite/data/agentic-traces.jsonl`; its counts, hashes and
 caveats are in `tools/benchsuite/data/agentic-traces.md` and
-`tools/benchsuite/data/agentic-traces.manifest.json`.
+`tools/benchsuite/data/agentic-traces.manifest.json`. The client's `--dry-run` prints
+the request plan and token totals without sending anything; `--no-verify` skips the
+per-turn render check but still checks the archive and trace SHA256 pins.
 
 ## What one session is
 
@@ -132,3 +136,44 @@ turns, with turn-1 and later turns kept separate.
   headline.
 - **Safety.** The corpus contains recorded shell commands. Never execute them; only send
   the recorded text to a model endpoint.
+
+## MODEL: full-replay wall time on the served 4×H200 stack
+
+**This is a MODEL, not a measurement.** It combines the trace's token totals with rates
+measured in other runs on the same 4×H200 SXM serving stack. No replay has been run
+against a GPU yet.
+
+| Input | Value | Source |
+| --- | ---: | --- |
+| New input tokens, perfect prefix reuse | 8,159,073 | `agentic-traces.md` (88.2% reuse) |
+| Input tokens, no reuse | 69,036,456 | `agentic-traces.md` (all turns) |
+| Output tokens | 283,500 | `agentic-traces.md` (recorded output) |
+| Turns / sessions | 862 / 93 | `agentic-traces.md` |
+| Prefill rate | 17,820 computed tokens/s | MEASURED, `superinfer/reports/h200-back-half-serving-2026-10-29.md`: 36.12 s / 643,666 computed tokens, baseline server metrics |
+| Decode rate | 606.4 output tokens/s | MEASURED, `superinfer/reports/b-base-ks1-2026-11-07.md`: rk5 decode 1.649 ms/token, TTFT excluded |
+| Prefill scale at c=8 | 1.61× | MEASURED ratio, `docs/reports/sweep-1k-10k-100k.md`: 100K-c1 TTFT p50 2,076.85 ms vs 100K-c8 10,340.69 ms → (8/10.34069)/(1/2.07685) |
+| Decode scale at c=8 | 1.28× | same table: 100K-c8 98.61 vs 100K-c1 76.82 aggregate output tok/s |
+| Host overhead | 0.05 s/turn | ASSUMPTION, the same overhead used by the real-load selection |
+
+Formula, with `f(1) = 1`:
+
+```text
+wall(c) = P / (R_prefill * f_prefill(c)) + O / (R_decode * f_decode(c)) + N * H / c
+GPU-hours = wall * 4
+```
+
+| Case | Wall at c=1 | GPU-h at c=1 | Wall at c=8 | GPU-h at c=8 |
+| --- | ---: | ---: | ---: | ---: |
+| Perfect prefix reuse (P = 8.16M) | 16.1 min | 1.08 | 10.9 min | 0.73 |
+| No prefix reuse (P = 69.0M) | 73.1 min | 4.87 | 46.4 min | 3.09 |
+
+At c=1 with perfect reuse the components are prefill 7.6 min, decode 7.8 min and host
+overhead 0.7 min; at c=8 they are 4.7, 6.1 and 0.1 min. Use the reuse row as the
+expected case and the no-reuse row as the conservative SXM session-budget bound.
+
+Caveats: the two rates come from different runs and prompt mixes (back-half serving for
+prefill, the rk5 real160 arm for decode); the c=8 factors are borrowed from the 100K
+sweep cells and the output ratio includes TTFT and prefill, so c=8 is a throughput
+bound, not a schedule. The 93 sessions range from 1 to 31 turns and 33 to 13,249 output
+tokens, so the makespan at c=8 may be set by the longest session. Server
+startup/compilation and the CPU-only verification pass are excluded.
