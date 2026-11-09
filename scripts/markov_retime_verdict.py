@@ -3,7 +3,9 @@
 
 The H200 run is a go/no-go for the SXM session: the record-2 (shard-cublas) saving,
 minus the 5 x 3.9 us exchange MODEL, decides whether the shard goes in front of the
-SXM measurements at a 90 us gate.
+SXM measurements at a 90 us gate. The number to take is the one after `minus exchange
+MODEL`; it is already net. Run 25's shard-cublas line read gross +118.14 us and net
++98.64 us, so it clears the 90 us gate (subtracting the exchange again would be wrong).
 
     python scripts/markov_retime_verdict.py /data/evidence/time.log --gate-us 90
     MARKOV-RETIME: saving=98.64 ci=[98.44,98.83] gate=90 -> INCLUDE

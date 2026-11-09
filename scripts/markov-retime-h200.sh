@@ -9,10 +9,13 @@
 #
 #   MARKOV-RETIME: saving=<us> ci=[<lo>,<hi>] gate=90 -> INCLUDE|EXCLUDE
 #
-# The saving is record 2 (shard-cublas) minus the 5 x 3.9 us exchange MODEL. The
-# instance is destroyed at exit, and a local watchdog destroys it at --max-min (default
-# 75) even if this script hangs. Evidence (logs, nvidia-smi, pins, kernel sources, git
-# sha) is tarred remotely, pulled, and checked against its sha256.
+# The saving is record 2 (shard-cublas) minus the 5 x 3.9 us exchange MODEL; the
+# post-exchange number is already net (run 25: gross +118.14, net +98.64 us). The
+# instance is destroyed at exit; a local watchdog destroys it at --max-min (default 75)
+# if this script hangs; and the box itself runs `vastai destroy` after the evidence is
+# pulled (or after a 5-minute grace) so host death does not keep billing. Evidence
+# (logs, nvidia-smi, pins, kernel sources, git sha) is tarred remotely, pulled, and
+# checked against its sha256.
 #
 # CPU only until --yes: without it, and always with --dry-run, this script prints the
 # exact vastai commands and the cost estimate and exits without calling vastai.
@@ -20,7 +23,11 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-DEFAULT_IMAGE="vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
+# The proven path: a base image where runtime_venv.sh builds the pinned stack. The
+# vllm image is opt-in (--pinned-image); memory records it failing to start a
+# container while still billing storage.
+DEFAULT_IMAGE="nvidia/cuda:12.8.1-base-ubuntu24.04"
+PINNED_IMAGE="vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34"
 
 DRY_RUN=0
 CONFIRM=0
@@ -46,7 +53,8 @@ usage: scripts/markov-retime-h200.sh [options]
                      replaces it when --yes runs)
   --run-id ID        run directory name (default markov-retime-<UTC timestamp>)
   --out-dir DIR      where evidence is pulled (default ~/superinfer-logs)
-  --image REF        container image (default: superinfer/pins.yaml image)
+  --image REF        container image (default nvidia/cuda:12.8.1-base-ubuntu24.04)
+  --pinned-image     use the superinfer/pins.yaml vllm image instead (opt-in)
   --disk GB          instance disk (default 40)
   --ssh-key PATH     public key to attach (default ~/.ssh/id_ed25519.pub)
   --notify           start the progress notifier even without a webhook (stdout)
@@ -68,6 +76,7 @@ while (($#)); do
     --run-id) RUN_ID=${2:?}; shift ;;
     --out-dir) OUT_ROOT=${2:?}; shift ;;
     --image) IMAGE=${2:?}; shift ;;
+    --pinned-image) IMAGE=$PINNED_IMAGE ;;
     --disk) DISK_GB=${2:?}; shift ;;
     --ssh-key) SSH_KEY=${2:?}; shift ;;
     --notify) NOTIFY=1 ;;
@@ -100,21 +109,44 @@ WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
 
+still_listed() {
+  vastai show instances --raw 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+print("yes" if any(str(row.get("id")) == sys.argv[1] for row in rows) else "no")
+' "$INSTANCE_ID"
+}
+
 cleanup() {
-  local rc
+  local rc listed
   rc=$?
   trap - EXIT INT TERM
+  set +e
   if [ -n "$NOTIFY_PID" ]; then
     kill "$NOTIFY_PID" 2>/dev/null || true
     wait "$NOTIFY_PID" 2>/dev/null || true
   fi
-  if [ -n "$WATCHDOG_PID" ]; then
-    kill "$WATCHDOG_PID" 2>/dev/null || true
-  fi
   if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ]; then
-    printf '+ vastai destroy instance %s -y\n' "$INSTANCE_ID"
-    vastai destroy instance "$INSTANCE_ID" -y ||
-      echo "DESTROY: FAIL instance=$INSTANCE_ID" >&2
+    printf '+ vastai destroy instance %s -y (cleanup)\n' "$INSTANCE_ID"
+    if vastai destroy instance "$INSTANCE_ID" -y; then
+      DESTROYED=1
+    else
+      listed=$(still_listed || true)
+      if [ "$listed" = "no" ]; then
+        DESTROYED=1
+      else
+        echo "DESTROY: FAIL instance=$INSTANCE_ID still_listed=$listed" >&2
+      fi
+    fi
+  fi
+  # Leave the watchdog armed if the instance may still exist: it retries at MAX_MIN.
+  if [ -n "$WATCHDOG_PID" ] && { [ "$DESTROYED" = 1 ] || [ "$CREATED" = 0 ]; }; then
+    kill "$WATCHDOG_PID" 2>/dev/null || true
   fi
   rm -rf "$TMP"
   exit "$rc"
@@ -191,6 +223,38 @@ export DEBIAN_FRONTEND=noninteractive
 mkdir -p "$TMPDIR" /data/evidence
 cd /data/repo
 
+# The backstop must work even when the run dies before runtime_venv.sh; get uv early.
+if [ -f /data/.vast_api_key ] && [ ! -x /data/venv.dl/uv/uv ]; then
+  curl -LsSf https://astral.sh/uv/install.sh |
+    env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || true
+fi
+
+# On-box backstop: after PULLED (or a 5-minute grace when the local host died),
+# destroy this instance ourselves so billing stops even without the orchestrator.
+destroy_onbox() {
+  if [ -z "${VAST_INSTANCE_ID:-}" ]; then
+    echo "DESTROY-ONBOX: SKIP no VAST_INSTANCE_ID"
+    return
+  fi
+  if [ ! -f /data/.vast_api_key ]; then
+    echo "DESTROY-ONBOX: SKIP no key"
+    return
+  fi
+  VAST_API_KEY=$(cat /data/.vast_api_key)
+  export VAST_API_KEY
+  UV=/data/venv.dl/uv/uv
+  if [ ! -x "$UV" ]; then
+    echo "DESTROY-ONBOX: FAIL no uv"
+    return
+  fi
+  if "$UV" tool run vastai destroy instance "$VAST_INSTANCE_ID" -y; then
+    echo "DESTROY-ONBOX: PASS instance=$VAST_INSTANCE_ID"
+    shred -u /data/.vast_api_key 2>/dev/null || rm -f /data/.vast_api_key
+  else
+    echo "DESTROY-ONBOX: FAIL instance=$VAST_INSTANCE_ID"
+  fi
+}
+
 collect() {
   local rc
   rc=$?
@@ -212,6 +276,11 @@ collect() {
   tar czf /data/evidence.tgz -C /data/evidence . 2>/dev/null
   sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
   printf '%s\n' "$rc" >/data/STATUS
+  for _ in $(seq 1 60); do
+    [ -f /data/PULLED ] && break
+    sleep 5
+  done
+  destroy_onbox
   exit "$rc"
 }
 trap 'exit 143' TERM INT
@@ -227,6 +296,10 @@ apt-get install -y -qq gcc libc6-dev python3.12-dev curl ca-certificates
 superinfer/align/runtime_venv.sh /data/venv
 VENV_PY=/data/venv/bin/python
 export VENV_PY
+if [ -x /data/venv.dl/uv/uv ] && [ -f /data/.vast_api_key ]; then
+  /data/venv.dl/uv/uv tool install --quiet vastai ||
+    echo "DESTROY-ONBOX: vastai install failed (local watchdog remains)"
+fi
 superinfer/align/node_check.sh --overlay | tee /data/evidence/node_check.log
 
 echo "CHECK: bitwise, temperatures 0/0.7/1.0/mixed, ties, tail"
@@ -262,15 +335,18 @@ print_plan() {
 + vastai ssh-url "\$INSTANCE_ID"   # -> ssh://root@HOST:PORT
 + python3 $ROOT/tools/notify/run_notify.py --run-dir $OUT --price-per-hour \$OFFER_DPH --budget-min $MAX_MIN --ready-file $OUT/notify.ready &
 + ssh -p \$PORT root@\$HOST 'tail -n 200 /data/run.log' > $OUT/remote.log   # each poll
++ printf '%s' <key> | ssh -p \$PORT root@\$HOST 'umask 077; cat > /data/.vast_api_key'   # never printed
 + bash $ROOT/superinfer/align/pack_overlay.sh HEAD $TMP/pack.tgz
 + scp -P \$PORT $TMP/pack.tgz root@\$HOST:/data/pack.tgz
 + ssh -p \$PORT root@\$HOST 'mkdir -p /data/repo && tar -xzf /data/pack.tgz -C /data/repo'
 + scp -P \$PORT $REMOTE_SCRIPT root@\$HOST:/data/run-remote.sh
-+ ssh -p \$PORT root@\$HOST "nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
++ ssh -p \$PORT root@\$HOST "VAST_INSTANCE_ID=\$INSTANCE_ID nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
 + ssh -p \$PORT root@\$HOST 'cat /data/STATUS'
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz
 + scp -P \$PORT -r root@\$HOST:/data/evidence $OUT/evidence
++ ssh -p \$PORT root@\$HOST 'touch /data/PULLED'   # lets the box destroy itself
 + python3 $ROOT/scripts/markov_retime_verdict.py $OUT/time.log --gate-us $GATE_US
++ (on box) uv tool run vastai destroy instance \$INSTANCE_ID -y   # after PULLED or a 5m grace
 + vastai destroy instance "\$INSTANCE_ID" -y
 EOF
   printf 'FILTER-SCRIPT-BEGIN\n'
@@ -337,11 +413,22 @@ printf '+ vastai create instance %s --image %s --disk %s --ssh --direct\n' \
 CREATE_JSON=$(vastai create instance "$OFFER_ID" --image "$IMAGE" --disk "$DISK_GB" \
   --ssh --direct --label "$RUN_ID" --raw)
 printf '%s\n' "$CREATE_JSON" >"$OUT/create.json"
-INSTANCE_ID=$(python3 -c \
-  'import json,sys; d=json.load(sys.stdin); print(d.get("new_contract") or d.get("instance_id") or "")' \
-  <<<"$CREATE_JSON")
-[ -n "$INSTANCE_ID" ] || die "create failed: $CREATE_JSON"
-CREATED=1
+read -r CREATE_OK CREATE_ID <<<"$(python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+ok = "true" if data.get("success", True) else "false"
+print(ok, data.get("new_contract") or data.get("instance_id") or "")
+' <<<"$CREATE_JSON")"
+# success:false can still bill storage; keep the id so cleanup destroys it.
+if [ -n "$CREATE_ID" ]; then
+  INSTANCE_ID=$CREATE_ID
+  CREATED=1
+fi
+if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ]; then
+  die "create failed (success=$CREATE_OK); cleanup destroys any instance"
+fi
 echo "INSTANCE: id=$INSTANCE_ID"
 note "instance=$INSTANCE_ID created"
 
@@ -390,6 +477,28 @@ for ((i = 0; i < 60; i++)); do
 done
 [ "$ready" = 1 ] || die "ssh did not come up"
 
+# The CLI resolves VAST_API_KEY; upload it as a 0600 file for the on-box backstop.
+# It is never echoed, put on a command line, or written into the evidence.
+VAST_KEY=""
+if [ -n "${VAST_API_KEY:-}" ]; then
+  VAST_KEY=$VAST_API_KEY
+else
+  for key_file in "${XDG_CONFIG_HOME:-$HOME/.config}/vastai/vast_api_key" \
+    "$HOME/.config/vastai/vast_api_key" "$HOME/.vast_api_key"; do
+    if [ -f "$key_file" ]; then
+      VAST_KEY=$(cat "$key_file")
+      break
+    fi
+  done
+fi
+if [ -n "$VAST_KEY" ]; then
+  printf '+ upload on-box VAST_API_KEY (0600, not printed)\n'
+  printf '%s' "$VAST_KEY" | ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+    'umask 077; cat > /data/.vast_api_key'
+else
+  printf 'WARN: no VAST_API_KEY or key file; on-box self-destruct disabled\n' >&2
+fi
+
 bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
 printf '+ scp pack and remote script\n'
 scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" root@"$HOST":/data/pack.tgz
@@ -399,7 +508,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "VAST_INSTANCE_ID='$INSTANCE_ID' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + (MAX_MIN - 2) * 60))
@@ -441,6 +550,9 @@ PY
 else
   echo "EVIDENCE: missing (remote produced none)"
 fi
+# Tell the box the pull is done; it destroys itself, with a 5-minute grace if this
+# host died before saying so.
+ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'touch /data/PULLED' 2>/dev/null || true
 
 if [ -f "$OUT/evidence/run.log" ]; then
   cp "$OUT/evidence/run.log" "$OUT/remote.log"
@@ -455,7 +567,4 @@ python3 "$ROOT/scripts/markov_retime_verdict.py" "$OUT/time.log" \
 note "verdict $(cat "$OUT/verdict.txt" 2>/dev/null || echo n/a)"
 [ "$STATUS" = "0" ] || die "remote rc=${STATUS:-timeout}; evidence in $OUT"
 [ "$VERDICT_RC" = 0 ] || die "no shard-cublas SAVING line; evidence in $OUT"
-printf '+ vastai destroy instance %s -y\n' "$INSTANCE_ID"
-vastai destroy instance "$INSTANCE_ID" -y
-DESTROYED=1
 echo "MARKOV-RETIME-DONE: out=$OUT"
