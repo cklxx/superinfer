@@ -50,6 +50,39 @@ if os.environ.get("AA_STEP_SLEEP"):
 sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "{fail}" else 0)
 """
 
+SUITE = """\
+import os, sys, time
+
+argv = sys.argv
+
+
+def value(flag):
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+problems = []
+if value("--profile") != "aa":
+    problems.append(f"--profile={value('--profile')}")
+if value("--concurrency") != "1,10":
+    problems.append(f"--concurrency={value('--concurrency')}")
+if value("--price-profile") != "deepseek-v4.1-flash-1017":
+    problems.append(f"--price-profile={value('--price-profile')}")
+for flag in ("--suite", "--root", "--url", "--model"):
+    if flag not in argv:
+        problems.append(f"missing {flag}")
+if problems:
+    print("SUITE-ARGS: FAIL " + ",".join(problems))
+    sys.exit(2)
+print("SUITE-ARGS: PASS")
+out = argv[argv.index("--out") + 1]
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, "summary.json"), "w").write('{{"ok": true}}\\n')
+print("SUITE: rehearsal")
+if os.environ.get("AA_STEP_SLEEP"):
+    time.sleep(float(os.environ["AA_STEP_SLEEP"]))
+sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "suite" else 0)
+"""
+
 SWEEP = """\
 import os, sys, time
 
@@ -140,9 +173,7 @@ def work(tmp_path, rehearsal_image):
     (repo / "superinfer/pins.yaml").write_text(
         "model:\n  id: test-model\n  revision: deadbeef\n"
     )
-    (repo / "tools/benchsuite/run_suite.py").write_text(
-        STEP.format(tag="SUITE", fail="suite")
-    )
+    (repo / "tools/benchsuite/run_suite.py").write_text(SUITE)
     (repo / "tools/benchsuite/replay_traces.py").write_text(
         STEP.format(tag="AA-V3: replay", fail="replay")
     )

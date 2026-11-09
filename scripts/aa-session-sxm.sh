@@ -33,7 +33,7 @@ DEFAULT_IMAGE="nvidia/cuda:12.8.1-base-ubuntu24.04"
 DRY_RUN=0
 CONFIRM=0
 PRINT_REMOTE=0
-MAX_MIN=360
+MAX_MIN=420
 ASSUME_DPH=29.39
 DISK_GB=700
 IMAGE=$DEFAULT_IMAGE
@@ -43,7 +43,6 @@ NOTIFY=0
 PACK=
 RUN_ID=""
 TOKENIZER=${AA_TOKENIZER:-$HOME/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json}
-SUITE_CONCURRENCY=1
 SUITE_AA_SPEED=""
 REPLAY_CONCURRENCY=8
 REPLAY_DEADLINE_MIN=45
@@ -55,7 +54,7 @@ usage: scripts/aa-session-sxm.sh [options]
   --dry-run             print every command and the cost; never call vastai
   --print-remote        print only the generated remote script; never call vastai
   --yes                 actually rent (offers search, create, run, destroy)
-  --max-min N           hard destroy after N minutes (default 360)
+  --max-min N           hard destroy after N minutes (default 420)
   --assume-dph N        $/h for the up-front estimate (default 29.39; the search
                         price replaces it when --yes runs)
   --disk GB             instance disk (default 700; weights are 475 GiB)
@@ -65,7 +64,6 @@ usage: scripts/aa-session-sxm.sh [options]
   --ssh-key PATH        public key to attach (default ~/.ssh/id_ed25519.pub)
   --tokenizer PATH      replay tokenizer to upload (default
                         ~/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json)
-  --suite-concurrency N task-suite concurrency (default 1)
   --suite-aa-speed N    pass --aa-output-speed N to run_suite.py (default unset:
                         the derived time prints NOT-AA)
   --replay-concurrency N  replay session concurrency (default 8)
@@ -94,7 +92,6 @@ while (($#)); do
     --out-dir) OUT_ROOT=${2:?}; shift ;;
     --ssh-key) SSH_KEY=${2:?}; shift ;;
     --tokenizer) TOKENIZER=${2:?}; shift ;;
-    --suite-concurrency) SUITE_CONCURRENCY=${2:?}; shift ;;
     --suite-aa-speed) SUITE_AA_SPEED=${2:?}; shift ;;
     --replay-concurrency) REPLAY_CONCURRENCY=${2:?}; shift ;;
     --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
@@ -303,7 +300,6 @@ OUTROOT=\${AA_OUT:-/data/tmp}
 EVIDENCE=\${AA_EVIDENCE:-/data/evidence}
 PORT=\${AA_PORT:-8000}
 HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
-SUITE_CONCURRENCY=\${AA_SUITE_CONCURRENCY:-1}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCY=\${AA_REPLAY_CONCURRENCY:-8}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
@@ -534,13 +530,14 @@ start_or_die serve start_serving
 
 AA_SUITE_SPEED_ARGS=""
 [ -z "\$SUITE_AA_SPEED" ] || AA_SUITE_SPEED_ARGS="--aa-output-speed \$SUITE_AA_SPEED"
-# TODO(aa/metrics, superinfer-45): when run_suite.py lands --profile aa,
-# --concurrency 1,10 and --price-profile deepseek-v4.1-flash-1017, replace the
-# flags below with those; the suite minutes are then priced per concurrency 1
-# and 10. Until then this runs the current single-concurrency interface.
+# The aa profile requires superinfer-45's aa/metrics. Until it merges into this
+# branch, run_suite.py exits nonzero on the unknown flag and the session fails
+# closed (evidence is still pulled).
 run_step suite "\$VENV_PY" tools/benchsuite/run_suite.py \\
-  --suite tools/benchsuite/suite.json --url "http://127.0.0.1:\$PORT" \\
-  --model "\$MODEL_ID" --out "\$OUTROOT/suite" --concurrency "\$SUITE_CONCURRENCY" \\
+  --suite tools/benchsuite/suite.json --root "\$REPO/tools/benchsuite" \\
+  --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" --out "\$OUTROOT/suite" \\
+  --profile aa --concurrency 1,10 \\
+  --price-profile deepseek-v4.1-flash-1017 \\
   \$AA_SUITE_SPEED_ARGS
 grep -q '^SUITE: ' "\$EVIDENCE/suite.log" ||
   { echo "STEP: suite FAIL reason=no-SUITE-line"; exit 1; }
@@ -799,7 +796,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_CONCURRENCY='$SUITE_CONCURRENCY' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCY='$REPLAY_CONCURRENCY' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
