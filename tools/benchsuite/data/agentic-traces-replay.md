@@ -7,6 +7,11 @@ semantics, and a request/whole-run deadline. No serving number has been measured
 only numbers in the companion report are CPU-counted corpus facts, and the full-replay
 estimate below is labelled MODEL.
 
+The verdict lines are prefixed `AA-SHAPED`, not `AA`: the replay uses temperature 0,
+`ignore_eos`, fixed trace output lengths, an unpublished concurrency and the trace's
+`reasoning_effort=high`, while AA uses its own sampling, concurrency and (for this
+model) max reasoning effort. Each run prints one deviation header line.
+
 The trace file is `tools/benchsuite/data/agentic-traces.jsonl`; its counts, hashes and
 caveats are in `tools/benchsuite/data/agentic-traces.md` and
 `tools/benchsuite/data/agentic-traces.manifest.json`. The client's `--dry-run` prints
@@ -91,16 +96,51 @@ A turn is `FAILED` if any of these hold:
 
 Per AA v3, a failed turn contributes **zero output tokens**, and a multi-turn session
 counts as one request: if any turn fails, the session's output speed is **zero** and it
-stays in the aggregate denominator as a zero. `endpoint_error_rate` is failed sessions /
-sessions, matching AA's session-as-request rule; `error_rate` is the diagnostic failed
-turns / attempted turns. `failed_turns`, `failed_sessions` and `skipped_turns` are
-reported separately. Per-turn usage from a failed turn is still recorded and charged
-when the provider returned it.
+stays in the aggregate denominator as a zero. Failures are split:
 
-`--timeout` is a real per-request deadline, not only a socket timeout. `--deadline-min`
-is a whole-run deadline. On deadline or SIGINT the client stops sending, lets in-flight
-turns abort, writes `turns.jsonl`, `sessions.jsonl` and `summary.json`, and exits
-nonzero. Those outputs carry `metrics_status=ABORTED` and the stop reason.
+- `endpoint_error_rate` covers endpoint-side failures: HTTP 5xx, 429, timeout, network
+  errors and broken/malformed streams. It is endpoint-failed sessions / all sessions.
+- `client_invalid_rate` covers the rest: shape miss, prompt mismatch, missing usage or
+  TTFT, cache inconsistency and HTTP 4xx. It is client-invalid sessions / all sessions.
+- `error_rate` remains the diagnostic failed turns / attempted turns.
+
+`--max-error-rate` (default 0.0) is the allowed `endpoint_error_rate`. If it is
+exceeded, or if there are zero valid sessions, the run prints `status=FAILED` and exits
+3. Otherwise any failed session makes the run `PARTIAL` (exit 0); an all-valid run is
+`MEASURED`. Outputs never print `MEASURED` next to `PARTIAL` or `FAILED`. Per-turn usage
+from a failed turn is recorded and charged when the provider returned it; a failed turn
+with no usage is priced at $0 and labelled.
+
+Closed-loop history keeps the server's `reasoning_content` as well as its text and tool
+calls. The pinned histories contain no `tool` role, so there is no recorded tool result
+with a stale `tool_call_id`; if a future closed-loop trace does contain one, the client
+stops that session with `tool_history_mismatch` instead of sending a mismatched id.
+
+`--timeout` is a real per-request deadline, not only a socket timeout. On timeout the
+client closes the response so the server handler and the daemon request thread stop;
+the turn is recorded as an endpoint timeout. `--deadline-min` is a whole-run deadline.
+On deadline or SIGINT the client stops sending, lets in-flight turns abort, writes
+`turns.jsonl`, `sessions.jsonl` and `summary.json`, and exits nonzero (1). Those outputs
+carry `metrics_status=ABORTED` and the stop reason.
+
+## AA-SHAPED output
+
+Each verdict run starts with one line of the form:
+
+```text
+AA-SHAPED: replay deviations=temperature=0,ignore_eos=true,max_tokens=replay_max_tokens,concurrency=<c>(unpublished),reasoning_effort=high(trace; suite aa=max),output_len=fixed; not AA methodology
+```
+
+`AA-SHAPED` means the definitions are AA-like, not an AA measurement. The deviations
+are temperature 0 instead of AA's per-workload sampling, `ignore_eos` with a fixed
+per-turn output length from the trace, an unpublished concurrency, and the trace's
+pinned `reasoning_effort=high` instead of the suite's AA profile of `max`.
+
+Reasoning effort: the trace's `input_sha256` values were rendered with
+`thinking_mode="thinking"` and `reasoning_effort="high"`. The replay verifies those
+rendered prompts, so it must serve high effort. A max-effort replay needs a trace
+rebuilt with that effort (or an explicit override that disables the frozen prompt
+check); do not compare a high-effort replay to a max-effort AA number.
 
 ## Metrics that fall out
 
@@ -108,12 +148,12 @@ Per turn:
 
 | Metric | Definition | Use |
 | --- | --- | --- |
-| `ttft_ms` | `1000 * (t_first - t_send)` | AA-comparable TTFT for the request |
-| `end_to_end_ms` | `1000 * (t_last - t_send)` | the user-visible turn wait |
+| `ttft_ms` | `1000 * (t_first - t_send)` | first-token latency. AA calls the same quantity TTFT, but our sampling, reasoning effort and concurrency differ, so do not call it AA-comparable without those caveats. |
+| `end_to_end_ms` | `1000 * (t_last - t_send)` | the user-visible wait to the last token |
 | `output_tokens` | `usage.completion_tokens` (= `replay_max_tokens`) | work amount |
-| `decode_speed_tok_s` | `(output_tokens - 1) / (t_last - t_first)` | AA output speed: decode only, excludes TTFT |
+| `decode_speed_tok_s` | `(output_tokens - 1) / (t_last - t_first)` | **ours:** decode-only, excludes TTFT. AA output speed includes TTFT and uses the full request duration. |
 | `first_chunk_tokens` | token count in the first streamed chunk | if it is not 1, use `(output_tokens - first_chunk_tokens) / (t_last - t_first)`; do not assume one token per chunk |
-| `inclusive_speed_tok_s` | `output_tokens / (t_last - t_send)` | user-perceived speed; includes the TTFT wait |
+| `inclusive_speed_tok_s` | `output_tokens / (t_last - t_send)` | user-perceived speed to the last token; the session speed below uses stream end |
 | `cached_tokens` | `usage.prompt_tokens_details.cached_tokens` | provider-reported cache hit; `None` when absent |
 | `uncached_tokens` | `prompt_tokens - cached_tokens` | prefill actually computed, from usage |
 | `new_input_tokens` | `input_tokens - prefix_shared_tokens` | trace-side upper bound on reuse |
@@ -129,35 +169,44 @@ Per session:
 
 | Metric | Definition |
 | --- | --- |
-| `wall_s` | sum of valid turns' `t_last - t_send` plus failed turns' request time |
+| `wall_s` | sum of `request_s` (`t_send` to stream end) over every attempted turn, valid or failed |
 | `output_tokens` | sum of `usage.completion_tokens` over attempted turns |
 | `scored_output_tokens` | sum over valid turns; failed turns contribute zero |
 | `output_speed_tok_s` | `scored_output_tokens / wall_s` for a valid session; **0** if any turn failed (AA counts the session as one request) |
 | `prompt_tokens`, `cached_input_tokens`, `uncached_input_tokens` | from usage; uncached is `None` if any turn omits usage or cached tokens |
 | `cache_hit_fraction` | `cached_input_tokens / prompt_tokens`, or `None` |
-| `cost_usd` | `(uncached*price_in + cached*price_cached_in + output*price_out) / 1e6` |
+| `cost_usd` | reported usage priced with the profile; see below |
+| `cost_status`, `cost_assumptions` | `MEASURED`, `UPPER_BOUND` or `PARTIAL`, with the exact assumption labels |
 | `turns_attempted`, `turns_total`, `skipped_turns` | closed-loop stops after a failed turn; open loop attempts every turn |
 
-Time per session is measured, not `tokens / headline speed`: `wall_s` includes every
-TTFT, every inter-token gap, and the sequential wait between turns, but excludes
+Time per session is measured, not `tokens / headline speed`: `wall_s` uses the full
+request duration from send to stream end for every attempted turn, so it includes every
+TTFT, inter-token gap, the final usage chunk and failed turns' request time, but excludes
 client-side think-time. Aggregating sessions uses the median and p90 over sessions;
 aggregating turns uses the median over turns, with turn-1 and later turns kept separate.
 
 Cost uses the suite price profile `deepseek-v4.1-flash-1017` by default: $0.30 input,
 $0.006 cached input, $1.20 output per Mtok. Cache-write price is `UNKNOWN` and is not
-charged. `UNPRICED` is printed when every price is zero; `UNKNOWN(...)` is used when
-usage is incomplete. Cost per task is cost per session, because one session is the
-replayed task.
+charged. Every session is in the cost denominator: reported usage is summed even when a
+session fails, a failed turn with no usage is priced at **$0** (`missing_usage_priced_at_0`),
+and a turn that reports prompt/output usage but no cached tokens is priced at the input
+rate as an **upper bound** (`missing_cached_tokens_priced_at_input`). `cost_usd` is never
+`None` when a profile is set; `UNPRICED` is printed when every price is zero. The run
+reports the mean over **all sessions** as well as p50/p90, and labels any partial or
+upper-bound cost. Cost per task is cost per session, because one session is the replayed
+task.
 
 ## What this does and does not match
 
 - **AA comparison.** AA's time per task is `tokens per task / output speed`, with output
   speed averaged over single requests and multi-turn agentic workloads. Our corpus facts
-  are per-session output lengths; the replay design produces the speed terms. But these
-  sessions have a median of roughly 2.2k recorded output tokens, versus AA v5's reported
-  median of 59k per agentic task. A time-per-session from this corpus is therefore not
-  an AA time-per-task and must not be published as one. Report the speed terms and the
-  measured session time separately, labelled with the trace SHA.
+  are per-session output lengths; the replay design produces the speed terms. These
+  sessions have a median of roughly 2.2k recorded output tokens; the 59k figure often
+  quoted is the AA **Intelligence Index v5 median output tokens per task across the
+  whole index**, not an agentic-task number (see `PLAN.md`). A time-per-session from
+  this corpus is therefore not an AA time-per-task and must not be published as one.
+  Report the speed terms and the measured session time separately, labelled with the
+  trace SHA.
 - **Content.** `ignore_eos` fixes the number of tokens, not their content. Closed-loop
   replay sends the model's own replies into the next turn, but it still does not
   reproduce the recorded conversation or task success. The speed replay uses the full
