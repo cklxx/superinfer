@@ -680,12 +680,14 @@ def test_overlay_serving_applies_an_explicit_env_and_names_the_config(plan, tmp_
 def test_stock_serving_is_explicit_and_drops_superinfer_switches(plan, tmp_path):
     serving = rp.resolve_serving(plan, "stock", tmp_path, dry_run=False)
     assert serving["mode"] == "stock"
-    assert serving["config"].startswith("dspark-tp4-stock@")
+    assert serving["config"].startswith("dspark-tp4-stock-unverified@")
+    assert "could not verify" in serving["stock_warning"]
     assert not any(key.startswith("SUPERINFER_") for key in serving["env"])
     assert "PYTHONPATH" not in serving["env"]
     assert "SUPERINFER_MOE_GEMM" in serving["env_stock_skipped"]
     lines = "\n".join(rp.serving_lines(serving))
     assert "mode=stock" in lines and "stock wheel baseline" in lines
+    assert "SERVING: WARNING could not verify" in lines
     assert "SERVING: sampling temperature=0.6 top_p=1.0" in lines
 
 
@@ -751,6 +753,12 @@ def test_a_stock_run_on_an_overlaid_venv_is_labelled_not_sold_as_stock(plan, tmp
     )
     assert stock["config"].startswith("dspark-tp4-stock@")
     assert stock["overlay_installed"] is False and stock["stock_warning"] is None
+    unverified = rp.resolve_serving(
+        plan, "stock", tmp_path, dry_run=False, overlay_check=lambda: None
+    )
+    assert unverified["config"].startswith("dspark-tp4-stock-unverified@")
+    assert unverified["overlay_installed"] is None
+    assert "could not verify" in unverified["stock_warning"]
 
 
 def test_serving_names_the_measured_config_in_every_line(plan):
@@ -1092,6 +1100,24 @@ def test_a_failed_sweep_skips_the_extras(real_sweep, tmp_path):
     assert not marker.exists()
 
 
+def test_a_recycled_pgid_is_not_signalled(monkeypatch):
+    sent = []
+    monkeypatch.setattr(rp, "_signal_group", lambda pgid, sig: sent.append((pgid, sig)))
+    monkeypatch.setattr(rp, "_group_alive", lambda pgid: False)
+    recorded = "Mon Jan  1 00:00:00 2001"
+    rp._SERVER_GROUPS.clear()
+    rp._SERVER_GROUPS[424242] = recorded
+    monkeypatch.setattr(rp, "_group_start", lambda pgid: "Tue Jan  2 00:00:00 2001")
+    rp._kill_group(None)
+    assert sent == []
+    rp._SERVER_GROUPS[424242] = recorded
+    monkeypatch.setattr(rp, "_group_start", lambda pgid: recorded)
+    rp._kill_group(None)
+    assert (424242, signal.SIGTERM) in sent
+    assert (424242, signal.SIGKILL) in sent
+    rp._SERVER_GROUPS.clear()
+
+
 def test_a_hanging_sweep_is_killed_and_exits_nonzero(tmp_path):
     venv = tmp_path / "venv"
     bin_dir = _write_fake_venv(venv)
@@ -1202,7 +1228,7 @@ def test_a_signal_during_the_last_extra_still_fails_the_run(real_sweep, tmp_path
     assert marker.exists(), "the extra never started"
     proc.send_signal(signal.SIGTERM)
     stdout, stderr = proc.communicate(timeout=60)
-    assert proc.returncode != 0, stdout + stderr
+    assert proc.returncode == 128 + signal.SIGTERM, stdout + stderr
     assert "SIGNAL 15" in stdout
 
 
@@ -1253,10 +1279,48 @@ def test_sigterm_kills_the_sweep_and_runs_the_instance_stop(tmp_path):
     time.sleep(2.0)
     proc.send_signal(signal.SIGTERM)
     stdout, stderr = proc.communicate(timeout=60)
-    assert proc.returncode != 0, stdout + stderr
+    assert proc.returncode == 128 + signal.SIGTERM, stdout + stderr
     assert "SWEEP-RUN: FAIL SIGNAL" in stdout
     assert record.exists()
     lines = record.read_text().splitlines()
     assert lines[0] == "stop instance 12345"
     assert lines[1] == "instance-key"
     assert "SELF-DESTRUCT: PASS" in stdout
+
+
+def test_sigint_exits_130(tmp_path):
+    venv = tmp_path / "venv"
+    bin_dir = _write_fake_venv(venv)
+    (bin_dir / "vllm").write_text("#!/bin/sh\necho '[BEGIN BENCHMARK]'\nsleep 600\n")
+    (bin_dir / "vllm").chmod(0o755)
+    plan_path = _copy_plan(tmp_path, venv=venv, budget_min=10, cell_timeout_min=10)
+    out = tmp_path / "out"
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("VLLM_", "SUPERINFER_"))
+    }
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(DRIVER),
+            "--plan",
+            str(plan_path),
+            "--out",
+            str(out),
+            "--skip-extra",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    deadline = time.monotonic() + 30
+    while not (out / "sweep.log").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (out / "sweep.log").exists(), "the sweep never started"
+    time.sleep(0.5)
+    proc.send_signal(signal.SIGINT)
+    stdout, stderr = proc.communicate(timeout=60)
+    assert proc.returncode == 128 + signal.SIGINT, stdout + stderr
+    assert "SWEEP-RUN: FAIL SIGNAL" in stdout

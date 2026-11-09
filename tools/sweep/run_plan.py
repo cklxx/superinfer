@@ -101,7 +101,7 @@ print("OVERLAY-INSTALLED", "true" if overlaid else "false")
 """
 _SIGNAL = None
 _ACTIVE_CHILD: subprocess.Popen | None = None
-_SERVER_GROUPS: set[int] = set()
+_SERVER_GROUPS: dict[int, str | None] = {}
 
 
 def _fail(message: str) -> None:
@@ -522,10 +522,11 @@ def resolve_serving(
             stock_warning = (
                 "the venv contains overlaid vLLM files; this is not a stock wheel"
             )
-        else:
+        elif overlay_installed is False:
             config = f"{name}-stock@{wheel}"
-            if overlay_installed is None:
-                stock_warning = "could not verify whether the venv is stock"
+        else:
+            config = f"{name}-stock-unverified@{wheel}"
+            stock_warning = "could not verify whether the venv is stock"
         overlay_sha = None
     return {
         "mode": selected,
@@ -1300,6 +1301,33 @@ def _group_alive(pgid: int) -> bool:
     return True
 
 
+def _group_start(pgid: int) -> str | None:
+    """Wall-clock start of the group leader, used as the identity of a pgid."""
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pgid)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def _remembered_group_alive(pgid: int) -> bool:
+    """True only when the remembered group still has the start time we recorded.
+
+    Once our server exits the OS may recycle its pgid for an unrelated process;
+    comparing the leader's start time keeps the driver from signalling that one.
+    A group whose start time could not be recorded is never signalled.
+    """
+    started = _SERVER_GROUPS.get(pgid)
+    if started is None:
+        return False
+    return _group_start(pgid) == started
+
+
 def _descendant_groups(root_pid: int) -> set[int]:
     """Process groups of root_pid's live descendants.
 
@@ -1354,11 +1382,14 @@ def _terminate_groups(groups, grace: float = 5.0) -> None:
 
 
 def _kill_group(proc: subprocess.Popen | None) -> int:
-    """Gracefully stop `proc` and every server group seen while it ran."""
-    groups = set(_SERVER_GROUPS)
-    if proc is not None:
+    """Gracefully stop `proc` and every verified server group seen while it ran."""
+    groups = {pgid for pgid in _SERVER_GROUPS if _remembered_group_alive(pgid)}
+    if proc is not None and proc.poll() is None:
         groups.add(proc.pid)
-        groups |= _descendant_groups(proc.pid)
+        _SERVER_GROUPS.setdefault(proc.pid, _group_start(proc.pid))
+        for pgid in _descendant_groups(proc.pid):
+            groups.add(pgid)
+            _SERVER_GROUPS.setdefault(pgid, _group_start(pgid))
     _terminate_groups(groups)
     _SERVER_GROUPS.clear()
     if proc is None:
@@ -1372,10 +1403,8 @@ def _install_signal_handlers() -> None:
     def handler(signum, frame):
         global _SIGNAL
         _SIGNAL = signum
-        for pgid in set(_SERVER_GROUPS) | (
-            {_ACTIVE_CHILD.pid} if _ACTIVE_CHILD is not None else set()
-        ):
-            _signal_group(pgid, signal.SIGTERM)
+        if _ACTIVE_CHILD is not None:
+            _signal_group(_ACTIVE_CHILD.pid, signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, handler)
     signal.signal(signal.SIGINT, handler)
@@ -1412,6 +1441,7 @@ def run_sweep(
         )
         _ACTIVE_CHILD = proc
         groups = {proc.pid}
+        _SERVER_GROUPS.setdefault(proc.pid, _group_start(proc.pid))
         started = time.monotonic()
         cell_started = None
         current_cell = None
@@ -1420,8 +1450,9 @@ def run_sweep(
         try:
             while proc.poll() is None:
                 now = time.monotonic()
-                groups |= _descendant_groups(proc.pid)
-                _SERVER_GROUPS.update(groups)
+                for pgid in _descendant_groups(proc.pid):
+                    groups.add(pgid)
+                    _SERVER_GROUPS.setdefault(pgid, _group_start(pgid))
                 with contextlib.suppress(OSError):
                     with log_path.open("rb") as reader:
                         reader.seek(position)
@@ -1466,11 +1497,14 @@ def run_sweep(
                 return _kill_group(proc), None, _SIGNAL
             return proc.returncode, None, None
         finally:
-            leftover = (
-                {pgid for pgid in groups if _group_alive(pgid)}
-                if proc.poll() is not None
-                else groups
-            )
+            if proc.poll() is not None:
+                leftover = {
+                    pgid
+                    for pgid in groups
+                    if _group_alive(pgid) and _remembered_group_alive(pgid)
+                }
+            else:
+                leftover = groups
             if leftover:
                 _terminate_groups(leftover, grace=2.0)
             _ACTIVE_CHILD = None
@@ -1905,6 +1939,11 @@ def main() -> int:
             failures.append("SELF-DESTRUCT FAIL")
 
     print(f"PLAN-DONE: elapsed_min={(time.monotonic() - started) / 60:.1f}")
+    if _SIGNAL is not None:
+        if not failures:
+            failures.append(f"SIGNAL {_SIGNAL}")
+        print("PLAN-FAIL: " + " | ".join(failures))
+        return 128 + int(_SIGNAL)
     if failures:
         print("PLAN-FAIL: " + " | ".join(failures))
         return 1
