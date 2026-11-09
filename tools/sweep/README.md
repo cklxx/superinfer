@@ -1,7 +1,7 @@
 # The AA workload sweep: what each cell is, and how each number maps
 
 `tools/sweep/run_plan.py` makes the **workload** the cell and **concurrency** a separate
-axis. Every cell is one of Artificial Analysis's four performance workloads at one
+axis. Every cell is one of Artificial Analysis's text performance workloads at one
 concurrency level, and every result JSON is reduced to the AA metrics per request.
 
 The definitions below are from
@@ -13,14 +13,21 @@ the mapping next to the numbers.
 
 | AA workload | AA definition | Our cells | Status |
 | --- | --- | --- | --- |
-| 1K input | ~1,000 input tokens and at least 1,000 answer tokens | `aa-1k-c<c>` | runnable, shape match |
-| 10K input | ~10,000 input tokens and at least 1,500 answer tokens | `aa-10k-c<c>` | runnable, shape match |
-| 100K input | ~100,000 input tokens and at least 2,000 answer tokens | `aa-100k-c<c>` | runnable, shape match |
-| Vision | one 1-megapixel image plus ~1,000 input tokens, 1,000 output tokens | — | **NOT-AA**, see below |
+| 1K input | ~1,000 input tokens | `aa-1k-c<c>`, fixed 1,000 output tokens (ours) | runnable, shape match |
+| 10K input | ~10,000 input tokens | `aa-10k-c<c>`, fixed 1,500 output tokens (ours) | runnable, shape match |
+| 100K input | ~100,000 input tokens | `aa-100k-c<c>`, fixed 2,000 output tokens (ours) | runnable, shape match |
+| Vision | one 1-megapixel image plus input text | — | **NOT-AA**, see below |
 
 The plan's `aa.workloads` fixes the four ids (`1k`, `10k`, `100k`, `vision`) and their
-lengths; `aa.concurrency` is the separate axis. Cells are the Cartesian product of the
-runnable workloads and the concurrency list, named `aa-<workload>-c<concurrency>`.
+lengths; `aa.concurrency` is the separate axis and includes an explicit `c=10` level.
+Cells are the Cartesian product of the runnable workloads and the concurrency list,
+named `aa-<workload>-c<concurrency>`.
+
+The fixed output lengths (1,000 / 1,500 / 2,000) are **ours**. The old "at least
+1,000/1,500/2,000 answer tokens" thresholds are not in AA's current methodology. The
+sweep enforces its fixed length per successful request through
+`--custom-output-len`, and labels the count `answer_tokens=unverified` because the
+client cannot split reasoning from answer tokens.
 
 ### Why the vision workload is NOT-AA
 
@@ -32,8 +39,25 @@ so the driver prints:
 NOT-AA: workload=vision reason=the pinned serve sets language_model_only=true, ...
 ```
 
-No vision number is produced or inferred. If the stack is ever served with vision enabled
-and the bench gains an image dataset, the workload can be added as a runnable cell.
+No vision number is produced or inferred. A skipped workload is a documented exclusion,
+not a failed cell.
+
+## Prompts
+
+Prompts come from the custom JSONL files built by the benchmark dataset work:
+`tools/benchsuite/data/aa-prompts-{1k,10k,100k}.jsonl` (or the same name with `.jsonl.gz`,
+which the driver decompresses under `--out/prompts/`). The plan's `prompt_dir` points at
+their directory.
+
+- `vllm bench serve --dataset-name custom --dataset-path <file>` is used; the random
+  dataset is no longer involved.
+- `--custom-output-len` is the workload's fixed output length.
+- `--skip-chat-template` is set for `openai-chat`, so the prompt reaches the endpoint as
+  written by the dataset builder.
+- `no_oversample` is on. The driver refuses a file with fewer unique prompts than
+  `num_prompts`; it never repeats a prompt to fill the count.
+- pandas is required by the custom loader. The driver imports it in the serving venv
+  before any GPU work and fails fast if it is missing.
 
 ## Load scenarios
 
@@ -43,70 +67,130 @@ and the bench gains an image dataset, the workload can be added as a runnable ce
 | Parallel prompts | 10 concurrent requests on the 1K workload | `aa-1k-c10` | `true` |
 | Throughput axis (ours) | not an AA scenario | every other cell (`c=4,8,16`, 10K/100K at `c=10`) | `false` |
 
-`AA-CELL` lines state `scenario=` and `aa_scenario_published=`. A cell with
+`AA-CELL` lines state `scenario=`, `aa_scenario_published=` and `config=`. A cell with
 `aa_scenario_published=false` is still an AA workload measured with AA metrics, but the
-concurrency is our extension and AA publishes no comparable load scenario for it. Even a
-`true` cell is AA-shaped rather than an AA headline, because the prompts are not AA's
-(the deviations below apply to every cell).
+concurrency is our extension. Even a `true` cell is AA-shaped rather than an AA
+headline, because the prompts are not AA's.
 
 ## Metric mapping
 
 The `AA-CELL` line is built per request from the `--save-detailed` arrays (`ttfts`,
-`itls`, `output_lens`, `input_lens`), then reduced with P50 over the requests in the cell.
-The summary fields (`median_ttft_ms`, `median_tpot_ms`, ...) are not used for the AA
-metrics; they feed the separate `THROUGHPUT:` line only.
+`itls`, `output_lens`, `input_lens`, `errors`), then reduced over the requests in the
+cell. Summary fields (`median_ttft_ms`, `median_tpot_ms`, ...) feed only the separate
+`THROUGHPUT:` line.
 
 | AA metric | AA definition | Our source | Mapping |
 | --- | --- | --- | --- |
-| TTFT | request sent to first token (the first reasoning token for reasoning models) | `ttfts[i] x 1000`, P50 | same definition and units; window differs |
-| Output speed | `(total tokens - first chunk tokens) / (final chunk time - first chunk time)` | `(output_lens[i] - 1) / sum(itls[i])`, P50 | exact for one-token chunks; the first chunk is assumed to be one token, and `chunk_gap` counts requests where chunk and token counts disagree |
-| Total response time (100 output tokens) | `TTFT + 100 / output_speed` | same formula on each request, P50 | derived from the measured per-request values |
-| End-to-end response time | time for the full response | `ttft + sum(itls[i])`, P50 | same definition and units |
-| Time to first answer token | time to the first answer token after any thinking | — | **NOT-AA**: the bench client records no reasoning/answer boundary |
-| Answer tokens | the workload minimums are on *answer* tokens | provider `completion_tokens` (total) | **NOT-AA**: no reasoning/answer split; `output_tokens_p50` checks the total and every line carries `answer_tokens=unverified` |
+| TTFT | request sent to first token (the first reasoning token for reasoning models) | `ttfts[i] x 1000`, P50 over successful requests | same definition and units; window differs |
+| Output speed | output tokens including reasoning / full request duration including TTFT | `output_lens[i] / (ttfts[i] + sum(itls[i]))`, P50 and mean over **all** requests | same definition; failed, 429 and timed-out requests are 0 tok/s and stay in N |
+| Total response time (100 output tokens) | `TTFT + 100 / output_speed` | same formula per successful request, P50 | derived from the measured values |
+| End-to-end response time | time for the full response | `ttft + sum(itls[i])`, P50 over successful requests | same definition and units |
+| Time to first answer token | time to the first answer token after any thinking | — | **NOT-AA**: the client records no reasoning/answer boundary |
+| Answer tokens | not an AA methodology minimum | fixed `custom_output_len`; successful requests must hit it exactly | **ours**; `answer_tokens=unverified` because there is no reasoning/answer split |
 | ITL | inter-token latency | `median_itl_ms`, diagnostic | not an AA headline metric |
+
+The cell also prints `failed=`, `http_429=` and `timeout=` counts derived from the
+`errors[]` strings. A request that fails on the endpoint's side counts as 0 tok/s, so a
+column of fast successes cannot hide endpoint failures. Client-side failures are not
+separately distinguished; the counts make the assumption visible.
 
 ### Deviations a reader must apply
 
-- **Prompt content.** AA runs a unique generated long-form prompt. This sweep uses vLLM's
-  `random` dataset at the same token length, so the *shape* matches and the content does
-  not. The number is AA-shaped, not an AA headline.
+- **Prompt content.** AA runs its own generated long-form prompts. This sweep uses the
+  shared `aa-prompts` custom files at the same token lengths, so the *shape* matches and
+  the content does not.
 - **Window.** AA publishes P50 over the trailing 72 hours (14 days for 100K). This sweep
-  reports P50 over requests in one boot; the shipped plan runs one measured pass per
-  cell (`runs=1`) to stay inside the time budget. If `runs` is raised, the driver reads
-  the sweep's per-run files, pools the requests and medians the per-run summaries, and
-  the `AA-CELL` line states `runs=N`. More passes narrow the window but do not change
-  the definitions.
+  reports over requests in one boot; the shipped plan runs one measured pass per cell
+  (`runs=1`). If `runs` is raised, the driver reads the sweep's per-run files, pools the
+  requests and medians the per-run summaries, and the line states `runs=N`.
 - **Tokens.** Output tokens are the serving stack's provider-reported count from `usage`,
-  which matches AA's current practice, not a client-side re-tokenization.
-- **Reasoning.** The completion count includes any reasoning tokens. If the model emits
-  reasoning, the output-speed and TTFT numbers still follow AA's definitions (reasoning
-  deltas are timed as output), but the answer-token minimum is unverified.
+  which matches AA's current practice.
+- **Reasoning.** The completion count includes reasoning tokens. TTFT and output speed
+  follow AA's definitions, but the answer-token count remains unverified.
 
-## NOT-AA rules
+## Serving configuration
 
-The driver never substitutes a guess for a measurement. It prints `NOT-AA` with the
-reason in four cases:
+The config is explicit and recorded, never inherited by accident. `plan.json` carries a
+`serving` block:
 
-1. the workload cannot be issued at all (vision on the language-only pin);
-2. a planned cell has no result JSON (failed or not run; see `sweep.log`);
-3. the result has no per-request data (run failed, or `save_detailed` is off);
-4. the measured shape misses AA's definition: input P50 outside +/-10% of the workload's
-   input length, or output P50 below the AA answer minimum.
+- `mode` is `overlay` or `stock`. `--serving stock|overlay` overrides it. A stock-wheel
+  baseline is an explicit, labelled choice (`config=dspark-tp4-stock@<wheel>`), not a
+  fallback when the overlay fails.
+- `venv_py` is the runtime venv (`{VENV_PY}` takes the env var). The `vllm` executable is
+  `<venv>/bin/vllm`; the driver no longer runs whatever `vllm` is first on `PATH`.
+- `env` is an explicit map. For overlay it sets `PYTHONPATH` to a generated directory
+  containing only a `superinfer` symlink (so the package is importable without shadowing
+  the installed `vllm`), the `VLLM_*` settings, `PYTHONUNBUFFERED=1`, and every
+  `SUPERINFER_*` switch the serving path reads, at its intended value. Inherited
+  `SUPERINFER_*` variables are removed first. For stock, the `SUPERINFER_*` switches are
+  not applied and the line says so.
+- The model revision is read from `superinfer/pins.yaml` and passed as `--revision`.
+- `show_stdout` keeps the server log instead of sending it to `/dev/null`.
 
-A shape failure prints the measured counts, so the reason is checkable. It does not print
-an AA metric for that cell.
+Before the sweep, overlay mode runs `VENV_PY=... superinfer/align/node_check.sh
+--overlay` and fails unless it prints `ALIGN-NODE PASS`. The driver prints `SERVING:`
+lines, writes `out/serving.json`, and names the configuration on every `AA-CELL`,
+`THROUGHPUT` and `SWEEP-FAIL` line.
+
+## Limits and cleanup
+
+- `vllm bench serve` exposes no per-request timeout flag; the client's aiohttp timeout is
+  a fixed 6 hours (`vllm/benchmarks/lib/endpoint_request_func.py`). The driver therefore
+  enforces a hard per-cell deadline (`cell_timeout_min`, default 45) and a whole-sweep
+  deadline (`budget_min` × 60 s), both by killing the sweep's process group. A timed-out
+  run is `FAIL`, not a truncated MEASURED number.
+- Budget is checked between extras. A stop prints `BUDGET: STOP` and exits nonzero.
+- On a normal return, an exception, `SIGTERM` or `SIGINT`, the driver kills the sweep
+  process group, stops the notifier and (when `self_destruct` is on) stops its own Vast
+  instance with the instance-scoped `CONTAINER_ID`/`CONTAINER_API_KEY`. It never copies
+  the account API key onto the host. The stop path is checked before the sweep starts.
+- `OSError` from the stop path is a logged `SELF-DESTRUCT: FAIL`, not a crash.
+
+## Result discovery
+
+The sweep writes `results/<experiment>/SERVE--<serve>-BENCH--<cell>/run=K.json`. The
+driver builds that path with the sweep's own naming rule (replicated in the driver and
+tested against `vllm/benchmarks/sweep/serve.py`), matches only `run=[0-9]+.json`, and
+reports `run=K.failure.json` as a failed run. A stale
+`results/<experiment>` directory is refused unless `--reuse-results` is passed, so old
+files can never print as `MEASURED`.
+
+## Exit codes
+
+`main()` returns 0 only when every runnable cell is `AA-CELL` and every extra passes.
+It returns 1 on any of:
+
+- `SWEEP FAIL` or `SWEEP TIMEOUT`;
+- a runnable cell that is `SWEEP-FAIL` (requests below `num_prompts`, a successful
+  request missing the fixed output length, or a failure file);
+- a runnable cell that is `NOT-AA` (no result, no per-request data, input shape miss);
+- an extra that exits nonzero, times out, or does not produce its declared output
+  (`expect.files` / `expect.json` / `expect.regex`; a non-finite value such as `AL=nan`
+  fails);
+- `BUDGET: STOP`;
+- a refused stale output directory;
+- `SELF-DESTRUCT: FAIL`.
+
+`--dry-run` exits 0 without touching a GPU; missing prompt files are reported as
+`PROMPTS: MISSING` but do not fail the dry run.
+
+## Extras
+
+The extras run after the sweep. `real-al` boots its own servers and its `al.txt` values
+are checked for a finite number. `real160-p95` and `gsm8k-c1` need a live `:8000`; the
+sweep's server is stopped by then, so they print `NOT-RUN` unless a future plan supplies
+a `server_cmd`. They are not silently reported as passes.
 
 ## Running it
 
 ```bash
-python tools/sweep/run_plan.py --plan tools/sweep/plan.json --out /data/tmp/sweep
+VENV_PY=/path/to/runtime-venv/bin/python \
+  python tools/sweep/run_plan.py --plan tools/sweep/plan.json --out /data/tmp/sweep
 python tools/sweep/run_plan.py --plan tools/sweep/plan.json --out /tmp/s --dry-run
 ```
 
-The dry run writes `serve-params.json` and `bench-params.json` and prints the `AA-MAP:`
-and `NOT-AA:` lines without touching a GPU. `bench_common.save_detailed` must stay `true`;
-without it every cell prints `NOT-AA` for missing per-request data.
-
-The extras (`real160-p95`, `gsm8k-c1`, `real-al`) are unchanged and run after the sweep.
-They are not AA measurements.
+The dry run writes `serve-params.json`, `bench-params.json` and `serving.json`, and
+prints the `SERVING:`, `AA-MAP:` and `NOT-AA:` lines without touching a GPU.
+`bench_common.save_detailed` must stay `true`; without it every cell prints `NOT-AA` for
+missing per-request data. The tests use committed fixtures in `tools/sweep/testdata/`;
+the real `aa-prompts` files come from the benchmark dataset work.

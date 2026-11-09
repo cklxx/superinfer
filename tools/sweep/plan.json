@@ -3,6 +3,8 @@
   "self_destruct": true,
   "runs": 1,
   "experiment": "aa-4-workloads",
+  "prompt_dir": "tools/benchsuite/data",
+  "cell_timeout_min": 45,
   "aa": {
     "source": "https://artificialanalysis.ai/methodology/performance-benchmarking",
     "workloads": [
@@ -12,7 +14,7 @@
         "output_len": 1000,
         "min_output": 1000,
         "num_prompts": 32,
-        "definition": "~1,000 input tokens and at least 1,000 answer tokens"
+        "definition": "~1,000 input tokens; 1,000 fixed output tokens (ours, not AA)"
       },
       {
         "id": "10k",
@@ -20,7 +22,7 @@
         "output_len": 1500,
         "min_output": 1500,
         "num_prompts": 16,
-        "definition": "~10,000 input tokens and at least 1,500 answer tokens"
+        "definition": "~10,000 input tokens; 1,500 fixed output tokens (ours, not AA)"
       },
       {
         "id": "100k",
@@ -28,7 +30,7 @@
         "output_len": 2000,
         "min_output": 2000,
         "num_prompts": 16,
-        "definition": "~100,000 input tokens and at least 2,000 answer tokens"
+        "definition": "~100,000 input tokens; 2,000 fixed output tokens (ours, not AA)"
       },
       {
         "id": "vision",
@@ -43,6 +45,32 @@
     "single_concurrency": 1,
     "parallel_concurrency": 10,
     "parallel_workload": "1k"
+  },
+  "serving": {
+    "name": "dspark-tp4",
+    "mode": "overlay",
+    "venv_py": "{VENV_PY}",
+    "show_stdout": true,
+    "server_ready_timeout": 900,
+    "env": {
+      "VLLM_ENGINE_READY_TIMEOUT_S": "7200",
+      "VLLM_USE_RUST_FRONTEND": "1",
+      "PYTHONUNBUFFERED": "1",
+      "SUPERINFER_SHARE_MLA_PLAN": "1",
+      "SUPERINFER_DSPARK_TEMPERATURE_GRAPH": "1",
+      "SUPERINFER_CANDIDATE_DECODE_TOPK": "1",
+      "SUPERINFER_MOE_GEMM": "1",
+      "SUPERINFER_INDEX_LOGITS_NEXT_N6": "1",
+      "SUPERINFER_IDXSELECT_ROW_LOOPS": "1",
+      "SUPERINFER_DENSE_FP8_PINNED_TACTICS": "1",
+      "SUPERINFER_B_WQB_FOLD": "1",
+      "SUPERINFER_MHC_SM90": "1",
+      "SUPERINFER_MOE_LEAN_CONSUMER": "1",
+      "SUPERINFER_MOE_LEAN_BARRIERS": "1",
+      "SUPERINFER_COMBINE_REGRID": "1",
+      "SUPERINFER_ATTN_LAYER": "0",
+      "SUPERINFER_ATTN_MHC_STATS": "0"
+    }
   },
   "serve": {
     "_benchmark_name": "dspark-tp4-pinned",
@@ -68,7 +96,7 @@
   "bench_common": {
     "backend": "openai-chat",
     "endpoint": "/v1/chat/completions",
-    "dataset_name": "random",
+    "dataset_name": "custom",
     "ignore_eos": true,
     "metric_percentiles": "50,90,95,99",
     "save_result": true,
@@ -79,17 +107,27 @@
     {
       "name": "real160-p95",
       "why": "run 58 recorded only 50,90,99, so TTFT p95 has never existed",
-      "cmd": ["python", "superinfer/bench/real_load/real_load.py", "prepare", "{out}/real160", "http://127.0.0.1:8000"]
+      "needs_server": true,
+      "cmd": ["python", "superinfer/bench/real_load/real_load.py", "prepare", "{out}/real160", "http://127.0.0.1:8000"],
+      "expect": {"json": ["{out}/real160/real-manifest.json"]}
     },
     {
       "name": "gsm8k-c1",
       "why": "quality and latency must share one operating point",
-      "cmd": ["python", "superinfer/bench/q1_gsm8k.py", "run", "--eval", "tests/evals/gsm8k/gsm8k_eval.py", "--label", "c1", "--output", "{out}/gsm8k-c1.json", "--num-questions", "250", "--max-concurrency", "1"]
+      "needs_server": true,
+      "cmd": ["python", "superinfer/bench/q1_gsm8k.py", "run", "--eval", "tests/evals/gsm8k/gsm8k_eval.py", "--label", "c1", "--output", "{out}/gsm8k-c1.json", "--num-questions", "250", "--max-concurrency", "1"],
+      "expect": {"json": ["{out}/gsm8k-c1.json"]}
     },
     {
       "name": "real-al",
       "why": "3.512 is the synthetic sampler's forced acceptance, not a served AL",
-      "cmd": ["bash", "superinfer/spec_graph/h200_rejection_ab.sh", "{out}/real-al"]
+      "cmd": ["bash", "superinfer/spec_graph/h200_rejection_ab.sh", "{out}/real-al"],
+      "expect": {
+        "regex": [
+          {"path": "{out}/real-al/synthetic/al.txt", "pattern": "^AL [a-z]+: (\\S+) over ", "number_group": 1},
+          {"path": "{out}/real-al/standard/al.txt", "pattern": "^AL [a-z]+: (\\S+) over ", "number_group": 1}
+        ]
+      }
     }
   ]
 }
