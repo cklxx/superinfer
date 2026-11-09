@@ -1065,6 +1065,16 @@ def not_comparable(reason: str, label: str) -> dict:
     }
 
 
+def no_data(reason: str, label: str) -> dict:
+    """A value with no measured input; never labelled MEASURED."""
+    return {
+        "value": None,
+        "label": label,
+        "status": "NO-DATA",
+        "reason": reason,
+    }
+
+
 def score_run(
     run_dir: Path,
     reference: dict,
@@ -1143,11 +1153,15 @@ def score_run(
             )
         else:
             missing = sorted(set(WORKLOADS) - set(workload_speeds))
-            time_metric = not_comparable(
+            time_metric = no_data(
                 f"missing workload speeds: {','.join(missing)}", LABEL_TIME
             )
             s_ours = None
-        if r_value is not None:
+        if (
+            r_value is not None
+            and suite is not None
+            and current_r.get("status") == "MEASURED"
+        ):
             try:
                 api_cost, api_basis, api_label = reference_api_cost(reference, r_value)
                 api_metric = metric(
@@ -1163,9 +1177,11 @@ def score_run(
                     ),
                 )
             except MissingInput as exc:
-                api_metric = not_comparable(str(exc), LABEL_API_COST)
+                api_metric = no_data(str(exc), LABEL_API_COST)
+        elif suite is None:
+            api_metric = no_data("no suite token data for r", LABEL_API_COST)
         else:
-            api_metric = not_comparable("r is unavailable", LABEL_API_COST)
+            api_metric = no_data("r is unavailable", LABEL_API_COST)
         aggregates = {}
         if cells is not None:
             for workload in SWEEP_WORKLOADS:
@@ -1190,12 +1206,12 @@ def score_run(
                 node_usd_per_hour=node_value,
             )
         else:
-            self_metric = not_comparable(
+            self_metric = no_data(
                 "missing aggregate throughput or node_usd_per_hour",
                 LABEL_SELF_HOSTED,
             )
         if suite is None:
-            accuracy_metric = not_comparable(
+            accuracy_metric = no_data(
                 suite_error or "suite rows unavailable", LABEL_ACCURACY
             )
         else:
@@ -1240,9 +1256,7 @@ def score_run(
                 note="agentic session counts as one request",
             )
         else:
-            error_metric = not_comparable(
-                "missing sweep or replay error data", LABEL_ERROR
-            )
+            error_metric = no_data("missing sweep or replay error data", LABEL_ERROR)
         diagnostics = {
             "workloads": {
                 workload: {
@@ -1293,6 +1307,8 @@ def score_run(
         ]
         if all(status == "MEASURED" for status in statuses):
             status = "MEASURED"
+        elif time_metric["status"] == "NO-DATA":
+            status = "NO-DATA"
         elif time_metric["status"] != "MEASURED":
             status = "NOT-COMPARABLE"
         else:
@@ -1944,7 +1960,10 @@ def main(argv: list[str] | None = None) -> int:
     aa.add_argument("--manifest-b", type=Path, default=None)
     aa.add_argument("--bootstrap-samples", type=int, default=2000)
     aa.add_argument("--bootstrap-seed", type=int, default=0)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
     if args.command == "aa":
         result = aa_calibration(
             args.run_a,
@@ -1968,7 +1987,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 print(f"SCORECARD: c={concurrency} {block['status']}")
-        return 0
+        measured = all(
+            block["status"] == "MEASURED"
+            for block in result["per_concurrency"].values()
+        )
+        return 0 if measured else 3
     reference = load_reference(args.reference)
     if args.command == "score":
         result = score_run(
@@ -1989,7 +2012,15 @@ def main(argv: list[str] | None = None) -> int:
             render_scorecard_markdown(result), encoding="utf-8"
         )
         print(f"SCORECARD: out={out} status={result['per_concurrency']}")
-        return 0
+        primary_ok = all(
+            block["primary"]["time_per_index_task_s"]["status"] == "MEASURED"
+            and block["primary"]["cost_per_index_task_usd"]["api_price"]["status"]
+            == "MEASURED"
+            and block["primary"]["cost_per_index_task_usd"]["self_hosted"]["status"]
+            == "MEASURED"
+            for block in result["per_concurrency"].values()
+        )
+        return 0 if primary_ok else 3
     calibration = None
     if args.aa_calibration is not None:
         calibration = json.loads(args.aa_calibration.read_text(encoding="utf-8"))
@@ -2014,7 +2045,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"SCORECARD: compare out={out}")
     for concurrency, block in result["per_concurrency"].items():
         print(f"SCORECARD: c={concurrency} verdict={block['verdict']}")
-    return 0
+    better_all = all(
+        block["verdict"] == "BETTER" for block in result["per_concurrency"].values()
+    )
+    return 0 if better_all else 4
 
 
 if __name__ == "__main__":

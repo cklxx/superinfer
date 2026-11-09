@@ -296,14 +296,14 @@ def test_equal_weight_workload_averaging(tmp_path, reference):
     assert time_metric["s_ours_tok_s"] == pytest.approx(56.25)
 
 
-def test_missing_sweep_cell_is_explicitly_not_comparable(tmp_path, reference):
+def test_missing_sweep_cell_is_explicitly_no_data(tmp_path, reference):
     run_dir = make_run(tmp_path, "missing")
     (run_dir / "sweep" / "1k-c1.json").unlink()
     result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
     block = result["per_concurrency"]["1"]
-    assert block["primary"]["time_per_index_task_s"]["status"] == "NOT-COMPARABLE"
+    assert block["primary"]["time_per_index_task_s"]["status"] == "NO-DATA"
     assert "1k" in block["primary"]["time_per_index_task_s"]["reason"]
-    assert block["status"] == "NOT-COMPARABLE"
+    assert block["status"] == "NO-DATA"
 
 
 def test_suite_null_correct_counts_wrong_but_is_reported():
@@ -478,6 +478,126 @@ def test_cli_writes_score_and_compare(tmp_path, reference, capsys):
     assert "SCORECARD" in capsys.readouterr().out
 
 
+def test_cli_exit_codes_and_no_data_for_missing_inputs(tmp_path, capsys):
+    assert scorecard.main([]) == 2
+    assert scorecard.main(["score"]) == 2
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    out = tmp_path / "empty-scorecard"
+    assert scorecard.main(["score", "--run-dir", str(empty), "--out", str(out)]) == 3
+    data = json.loads((out / "scorecard.json").read_text())
+    for concurrency in ("1", "10"):
+        block = data["per_concurrency"][concurrency]
+        assert block["status"] == "NO-DATA"
+        metrics = [
+            block["primary"]["time_per_index_task_s"],
+            block["primary"]["cost_per_index_task_usd"]["api_price"],
+            block["primary"]["cost_per_index_task_usd"]["self_hosted"],
+            block["constraints"]["accuracy"],
+            block["constraints"]["error_rate"],
+        ]
+        for metric in metrics:
+            assert metric["status"] == "NO-DATA"
+            assert metric["value"] is None
+    assert "NO-DATA" in (out / "scorecard.md").read_text()
+    compare_out = tmp_path / "empty-compare"
+    assert (
+        scorecard.main(
+            [
+                "compare",
+                "--candidate",
+                str(empty),
+                "--baseline",
+                str(empty),
+                "--out",
+                str(compare_out),
+            ]
+        )
+        == 4
+    )
+    no_suite = make_run(tmp_path, "no_suite")
+    (no_suite / "suite" / "tasks.jsonl").unlink()
+    assert (
+        scorecard.main(
+            [
+                "score",
+                "--run-dir",
+                str(no_suite),
+                "--out",
+                str(tmp_path / "no-suite-out"),
+            ]
+        )
+        == 3
+    )
+    no_node = make_run(tmp_path, "no_node")
+    manifest_path = no_node / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("node_usd_per_hour")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert (
+        scorecard.main(
+            [
+                "score",
+                "--run-dir",
+                str(no_node),
+                "--out",
+                str(tmp_path / "no-node-out"),
+            ]
+        )
+        == 3
+    )
+    capsys.readouterr()
+
+
+def test_cli_exit_4_for_worse_compare(tmp_path):
+    baseline = make_run(tmp_path, "exit_base")
+    candidate = make_run(tmp_path, "exit_cand", speed_scale=0.5, correct_scale=0.5)
+    out = tmp_path / "worse-compare"
+    assert (
+        scorecard.main(
+            [
+                "compare",
+                "--candidate",
+                str(candidate),
+                "--baseline",
+                str(baseline),
+                "--out",
+                str(out),
+                "--bootstrap-samples",
+                "20",
+            ]
+        )
+        == 4
+    )
+    data = json.loads((out / "compare.json").read_text())
+    assert data["per_concurrency"]["1"]["verdict"].startswith("WORSE")
+
+
+def test_cli_aa_missing_inputs_exit_3(tmp_path):
+    empty = tmp_path / "aa-empty"
+    empty.mkdir()
+    out = tmp_path / "aa-empty-out"
+    assert (
+        scorecard.main(
+            [
+                "aa",
+                "--run-a",
+                str(empty),
+                "--run-b",
+                str(empty),
+                "--out",
+                str(out),
+                "--bootstrap-samples",
+                "20",
+            ]
+        )
+        == 3
+    )
+    data = json.loads((out / "aa-calibration.json").read_text())
+    for block in data["per_concurrency"].values():
+        assert block["status"] != "MEASURED"
+
+
 def test_reference_cost_fallback_uses_published_cost(reference):
     cost, basis, label = scorecard.reference_api_cost(reference, 1.0)
     assert basis == "published_cost_times_r"
@@ -528,14 +648,14 @@ def test_sweep_manifest_layout_and_node_price_fallback(tmp_path, reference):
     assert block["status"] == "MEASURED"
 
 
-def test_sweep_manifest_missing_listed_cell_not_comparable(tmp_path, reference):
+def test_sweep_manifest_missing_listed_cell_is_no_data(tmp_path, reference):
     run_dir = make_manifest_run(tmp_path, "manifest_missing_cell")
     (run_dir / "sweep" / "cells" / "1k-c1.json").unlink()
     result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
     assert any("missing sweep cell" in error for error in result["errors"])
     block = result["per_concurrency"]["1"]
-    assert block["primary"]["time_per_index_task_s"]["status"] == "NOT-COMPARABLE"
-    assert block["status"] == "NOT-COMPARABLE"
+    assert block["primary"]["time_per_index_task_s"]["status"] == "NO-DATA"
+    assert block["status"] == "NO-DATA"
 
 
 def test_failed_request_without_duration_stays_zero():
@@ -632,8 +752,7 @@ def test_missing_task_id_is_not_comparable(tmp_path, reference):
     result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
     assert any("task_id" in error for error in result["errors"])
     assert (
-        result["per_concurrency"]["1"]["constraints"]["accuracy"]["status"]
-        == "NOT-COMPARABLE"
+        result["per_concurrency"]["1"]["constraints"]["accuracy"]["status"] == "NO-DATA"
     )
 
 
