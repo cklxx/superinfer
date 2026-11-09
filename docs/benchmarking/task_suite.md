@@ -131,6 +131,11 @@ under `tools/benchsuite/build/` is tracked without force-adding.
 
 For the separate recorded-session speed workload, see the
 [trace provenance report](../../tools/benchsuite/data/agentic-traces.md) and
-[replay guide](../../tools/benchsuite/data/agentic-traces-replay.md). Those traces
-measure workload shape and replay speed, not task-success accuracy or
+[replay guide](../../tools/benchsuite/data/agentic-traces-replay.md). The replay
+defaults to closed-loop sessions (the model's own replies enter later turns, so
+prompt-cache reporting is meaningful) and still supports `--mode open-loop`. Those
+traces measure workload shape and replay speed, not task-success accuracy or
 AA-comparable agentic task duration.
+
+The fixed-length real-text prompt sets for `vllm bench serve` are documented in
+[DATASETS.md](../../tools/benchsuite/DATASETS.md#fixed-length-aa-speed-prompts).
