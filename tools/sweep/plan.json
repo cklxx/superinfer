@@ -3,6 +3,13 @@
   "self_destruct": true,
   "runs": 1,
   "experiment": "aa-4-workloads",
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 1.0,
+    "why": "AA performance methodology uses temperature 0.6 for reasoning models and top_p 1; the DSV4.1 Flash 1017 lab-recommended value is unverified. Speculative acceptance at 0.6 is lower than greedy, so a T=0 sweep would overstate DSpark speed."
+  },
+  "prompt_dir": "tools/benchsuite/data",
+  "cell_timeout_min": 45,
   "aa": {
     "source": "https://artificialanalysis.ai/methodology/performance-benchmarking",
     "workloads": [
@@ -12,7 +19,8 @@
         "output_len": 1000,
         "min_output": 1000,
         "num_prompts": 32,
-        "definition": "~1,000 input tokens and at least 1,000 answer tokens"
+        "definition": "~1,000 input tokens; 1,000 fixed output tokens (ours, not AA)",
+        "prompt_file": "aa-prompts-1k.jsonl.gz"
       },
       {
         "id": "10k",
@@ -20,7 +28,8 @@
         "output_len": 1500,
         "min_output": 1500,
         "num_prompts": 16,
-        "definition": "~10,000 input tokens and at least 1,500 answer tokens"
+        "definition": "~10,000 input tokens; 1,500 fixed output tokens (ours, not AA)",
+        "prompt_file": "aa-prompts-10k.jsonl.gz"
       },
       {
         "id": "100k",
@@ -28,7 +37,8 @@
         "output_len": 2000,
         "min_output": 2000,
         "num_prompts": 16,
-        "definition": "~100,000 input tokens and at least 2,000 answer tokens"
+        "definition": "~100,000 input tokens; 2,000 fixed output tokens (ours, not AA)",
+        "prompt_file": "aa-prompts-100k.jsonl.gz"
       },
       {
         "id": "vision",
@@ -39,10 +49,61 @@
         "not_aa": "the pinned serve sets language_model_only=true, vllm bench serve's datasets are text-only, and this plan carries no image path; a 1 MP vision request cannot be issued, so the workload is not run"
       }
     ],
-    "concurrency": [1, 4, 8, 10, 16],
+    "concurrency": [
+      1,
+      4,
+      8,
+      10,
+      16
+    ],
     "single_concurrency": 1,
     "parallel_concurrency": 10,
     "parallel_workload": "1k"
+  },
+  "serving": {
+    "name": "dspark-tp4",
+    "mode": "overlay",
+    "venv_py": "{VENV_PY}",
+    "show_stdout": true,
+    "server_ready_timeout": 900,
+    "env": {
+      "VLLM_ENGINE_READY_TIMEOUT_S": "7200",
+      "VLLM_USE_RUST_FRONTEND": "1",
+      "PYTHONUNBUFFERED": "1",
+      "SUPERINFER_SHARE_MLA_PLAN": "1",
+      "SUPERINFER_DSPARK_TEMPERATURE_GRAPH": "1",
+      "SUPERINFER_CANDIDATE_DECODE_TOPK": "1",
+      "SUPERINFER_MOE_GEMM": "1",
+      "SUPERINFER_INDEX_LOGITS_NEXT_N6": "1",
+      "SUPERINFER_IDXSELECT_ROW_LOOPS": "1",
+      "SUPERINFER_DENSE_FP8_PINNED_TACTICS": "1",
+      "SUPERINFER_B_WQB_FOLD": "1",
+      "SUPERINFER_MHC_SM90": "1",
+      "SUPERINFER_MOE_LEAN_CONSUMER": "1",
+      "SUPERINFER_MOE_LEAN_BARRIERS": "1",
+      "SUPERINFER_COMBINE_REGRID": "1",
+      "SUPERINFER_ATTN_LAYER": "0",
+      "SUPERINFER_ATTN_MHC_STATS": "0"
+    },
+    "_source": {
+      "VLLM_ENGINE_READY_TIMEOUT_S": "superinfer/pins.yaml:60 benchmark.env; superinfer/docs/serving-recipe.md:156; superinfer/reports/data/h200-baseline-2026-10-29/profile-ix.sh:33",
+      "VLLM_USE_RUST_FRONTEND": "superinfer/pins.yaml:60 benchmark.env; superinfer/docs/serving-recipe.md:156; superinfer/reports/data/h200-baseline-2026-10-29/profile-ix.sh:33; default False at vllm/envs.py:167, set by the benchmark recipe",
+      "PYTHONUNBUFFERED": "superinfer/pins.yaml:60 benchmark.env; superinfer/docs/serving-recipe.md:156; superinfer/reports/data/h200-baseline-2026-10-29/profile-ix.sh:33",
+      "SUPERINFER_SHARE_MLA_PLAN": "vllm/v1/attention/backends/mla/sparse_swa.py:62; superinfer/docs/b-base.md:75; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_DSPARK_TEMPERATURE_GRAPH": "vllm/v1/worker/gpu/post_forward_cudagraph.py:239; superinfer/docs/b-base.md:97; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_CANDIDATE_DECODE_TOPK": "vllm/model_executor/kernels/attention/dsa/candidate_blocks.py:23; superinfer/docs/b-base.md:73; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MOE_GEMM": "vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py:91 (needs_superinfer=True); superinfer/docs/b-base.md:77; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_INDEX_LOGITS_NEXT_N6": "superinfer/kernels/index_logits/next_n6.py:52 (needs_superinfer=True); superinfer/docs/optimization-log.md:157; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_IDXSELECT_ROW_LOOPS": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/fused_indexer.py:109; superinfer/docs/b-base.md:94; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_DENSE_FP8_PINNED_TACTICS": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/dense.py:250; superinfer/docs/b-base.md:92; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_B_WQB_FOLD": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/steps.py:43; superinfer/docs/b-base.md:91; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MHC_SM90": "vllm/models/deepseek_v41/nvidia/ops/mhc.py:49; superinfer/docs/b-base.md:72; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MOE_LEAN_CONSUMER": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/moe.py:61; superinfer/docs/b-base.md:96; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MOE_LEAN_BARRIERS": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/moe.py:67; superinfer/docs/b-base.md:96; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_COMBINE_REGRID": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/attn_chain.py:35; superinfer/docs/b-base.md:95; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_ATTN_LAYER": "vllm/models/deepseek_v41/nvidia/flashmla.py:45 (default_on=False); superinfer/docs/b-base.md:76",
+      "SUPERINFER_ATTN_MHC_STATS": "vllm/models/deepseek_v41/nvidia/flashmla.py:48 (default_on=False); superinfer/docs/b-base.md:76"
+    }
   },
   "serve": {
     "_benchmark_name": "dspark-tp4-pinned",
@@ -68,7 +129,7 @@
   "bench_common": {
     "backend": "openai-chat",
     "endpoint": "/v1/chat/completions",
-    "dataset_name": "random",
+    "dataset_name": "custom",
     "ignore_eos": true,
     "metric_percentiles": "50,90,95,99",
     "save_result": true,
@@ -79,17 +140,67 @@
     {
       "name": "real160-p95",
       "why": "run 58 recorded only 50,90,99, so TTFT p95 has never existed",
-      "cmd": ["python", "superinfer/bench/real_load/real_load.py", "prepare", "{out}/real160", "http://127.0.0.1:8000"]
+      "needs_server": true,
+      "cmd": [
+        "python",
+        "superinfer/bench/real_load/real_load.py",
+        "prepare",
+        "{out}/real160",
+        "http://127.0.0.1:8000"
+      ],
+      "expect": {
+        "json": [
+          "{out}/real160/real-manifest.json"
+        ]
+      }
     },
     {
       "name": "gsm8k-c1",
       "why": "quality and latency must share one operating point",
-      "cmd": ["python", "superinfer/bench/q1_gsm8k.py", "run", "--eval", "tests/evals/gsm8k/gsm8k_eval.py", "--label", "c1", "--output", "{out}/gsm8k-c1.json", "--num-questions", "250", "--max-concurrency", "1"]
+      "needs_server": true,
+      "cmd": [
+        "python",
+        "superinfer/bench/q1_gsm8k.py",
+        "run",
+        "--eval",
+        "tests/evals/gsm8k/gsm8k_eval.py",
+        "--label",
+        "c1",
+        "--output",
+        "{out}/gsm8k-c1.json",
+        "--num-questions",
+        "250",
+        "--max-concurrency",
+        "1"
+      ],
+      "expect": {
+        "json": [
+          "{out}/gsm8k-c1.json"
+        ]
+      }
     },
     {
       "name": "real-al",
       "why": "3.512 is the synthetic sampler's forced acceptance, not a served AL",
-      "cmd": ["bash", "superinfer/spec_graph/h200_rejection_ab.sh", "{out}/real-al"]
+      "cmd": [
+        "bash",
+        "superinfer/spec_graph/h200_rejection_ab.sh",
+        "{out}/real-al"
+      ],
+      "expect": {
+        "regex": [
+          {
+            "path": "{out}/real-al/synthetic/al.txt",
+            "pattern": "^AL [a-z]+: (\\S+) over ",
+            "number_group": 1
+          },
+          {
+            "path": "{out}/real-al/standard/al.txt",
+            "pattern": "^AL [a-z]+: (\\S+) over ",
+            "number_group": 1
+          }
+        ]
+      }
     }
   ]
 }
