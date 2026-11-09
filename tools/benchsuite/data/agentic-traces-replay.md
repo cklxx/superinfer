@@ -58,7 +58,11 @@ For each session, with `concurrency=1`:
    the next request. Sending the recorded prefix keeps every turn's ISL fixed and
    comparable between repeats and between stacks. This is the conservative choice; a
    closed-loop variant that appends generated text makes later prefixes depend on
-   sampling and is a separate workload, not this trace.
+   sampling and is a separate workload, not this trace. Because turn `k` carries the
+   *recorded* assistant output, the server's prefix cache can hit only up to the
+   previous prompt, never the generated tail. A real closed-loop agent would append its
+   own output and could hit slightly more, so the measured cache-hit fraction is a
+   **lower bound**. The gap is small here: recorded output is p50 83 tokens.
 4. No artificial think-time is inserted between turns. Inter-turn client sleep is a
    separate scenario axis, not part of the recorded session.
 
@@ -131,6 +135,8 @@ turns, with turn-1 and later turns kept separate.
   turn's prefix is resident and not evicted, and it excludes the previous turn's
   generated output (which a replay cannot know in advance). A session's median reuse is
   in the companion report; a run's realized cache hit is whatever the server reports.
+  In open-loop replay the measured cache-hit fraction is a lower bound for the same
+  reason: the recorded prefix never contains the server's generated tail.
 - **Population.** The corpus is length-stratified and has 15 single-turn sessions. It is
   not a traffic-frequency sample, so report per-band results rather than one pooled
   headline.
