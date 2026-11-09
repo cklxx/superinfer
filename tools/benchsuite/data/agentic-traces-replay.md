@@ -1,9 +1,11 @@
 # Replay design: agentic speed traces
 
 **Status:** the client is `tools/benchsuite/replay_traces.py`; it has CPU tests against
-a local fake SSE endpoint. No serving number has been measured. The only numbers in the
-companion report are CPU-counted corpus facts, and the full-replay estimate below is
-labelled MODEL.
+a local fake SSE endpoint. It supports closed-loop sessions (the default) and the older
+open-loop trace replay, per-session prompt-cache and cost accounting, AA v3 failure
+semantics, and a request/whole-run deadline. No serving number has been measured. The
+only numbers in the companion report are CPU-counted corpus facts, and the full-replay
+estimate below is labelled MODEL.
 
 The trace file is `tools/benchsuite/data/agentic-traces.jsonl`; its counts, hashes and
 caveats are in `tools/benchsuite/data/agentic-traces.md` and
@@ -38,46 +40,66 @@ tied to that order.
 
 ## The replay loop
 
-For each session, with `concurrency=1`:
+Two modes are supported. `closed-loop` is the default:
 
-1. Take `messages = histories[traj_id]` from the SHA256-pinned archive.
+1. Take `source = histories[traj_id]` from the SHA256-pinned archive. Turn 1 sends
+   `source[: turns[0].message_index]`.
 2. For each turn `k` in order:
-   - Send `messages[: turns[k].message_index]` to `/v1/chat/completions` with
-     `max_tokens=turns[k].replay_max_tokens` (the recorded output length),
-     `ignore_eos=true`, `stream=true`,
-     `stream_options.include_usage=true`, `n=1`, and the server's default sampling
-     (omit `temperature` and `top_p`; the real-load contract uses server defaults).
+   - **closed-loop:** send the current conversation, which is the trace's
+     system/user/tool messages plus the server's actual assistant replies for earlier
+     turns.
+   - **open-loop:** send `source[: turns[k].message_index]`, the recorded prefix.
+   - Use `max_tokens=turns[k].replay_max_tokens` (the recorded output length),
+     `ignore_eos=true`, `stream=true`, `stream_options.include_usage=true`, `n=1`, and
+     `temperature=0`.
    - Record `t_send(k)`, `t_first(k)` (first streamed content token), and `t_last(k)`
-     (last streamed token). Record `usage.prompt_tokens` and
-     `usage.completion_tokens` from the final usage chunk.
+     (last streamed token). Record `usage.prompt_tokens`,
+     `usage.completion_tokens` and `prompt_tokens_details.cached_tokens` from the final
+     usage chunk. A missing field stays `None`; it is never guessed.
    - **Wait for turn `k` to complete before sending turn `k+1`.** The next request is
      only valid once the previous response has ended; sending earlier would turn the
      session into concurrent load, which is a different workload and would corrupt the
      per-turn TTFT.
-3. Do not substitute the model's generated text for the recorded assistant message in
-   the next request. Sending the recorded prefix keeps every turn's ISL fixed and
-   comparable between repeats and between stacks. This is the conservative choice; a
-   closed-loop variant that appends generated text makes later prefixes depend on
-   sampling and is a separate workload, not this trace.
-4. No artificial think-time is inserted between turns. Inter-turn client sleep is a
+   - **closed-loop:** append the server's assistant message, then
+     `source[turns[k].message_index + 1 : turns[k+1].message_index]`. The trace's
+     recorded assistant message at `message_index` is replaced, not sent. A failed turn
+     ends the session because there is no trustworthy reply to append.
+   - **open-loop:** continue with the next recorded prefix after a failed turn.
+3. No artificial think-time is inserted between turns. Inter-turn client sleep is a
    separate scenario axis, not part of the recorded session.
 
 Run each session as a unit. Do not interleave turns from different sessions in the same
 concurrency slot. Repeat each session `N` times and keep repeats separate; report the
 median and the spread, never pool stacks or configurations.
 
+`--mode open-loop` reproduces the conservative workload: every input is frozen to the
+trace and the realized cache hit is a lower bound. `closed-loop` is the workload a real
+session sees and makes the prompt-cache measurement meaningful; later input tokens
+depend on the model's output, so only turn 1 is checked against the trace.
+
 ### Fail-closed checks per turn
 
-A turn is `INVALID` (and its session is not scored) if any of these fail:
+A turn is `FAILED` if any of these hold:
 
-- `usage.prompt_tokens != turns[k].input_tokens` — the server rendered a different
-  prefix (tokenizer/chat-template drift).
+- `usage.prompt_tokens != turns[k].input_tokens` on a checked turn (open loop: every
+  turn; closed loop: turn 1) — the server rendered a different prefix
+  (tokenizer/chat-template drift).
 - `usage.completion_tokens != turns[k].replay_max_tokens` — `ignore_eos` or the cap was
   not honored, so the work amount changed.
-- the stream ended without a usage chunk, or the response errored/timed out.
+- the stream ended without a usage chunk, produced no TTFT, errored or timed out.
+- `cached_tokens > prompt_tokens`.
 
-An invalid turn is never counted as a fast turn or a zero. This mirrors
-`tools/benchsuite/run_suite.py` and the real-load hook.
+Per AA v3, a failed turn contributes **zero output tokens**, and a multi-turn session
+counts as one request: if any turn fails, the session's output speed is **zero** and it
+stays in the aggregate denominator as a zero. `error_rate` counts failed turns over
+attempted turns; `failed_turns`, `failed_sessions` and `skipped_turns` are reported
+separately. Per-turn usage from a failed turn is still recorded and charged when the
+provider returned it.
+
+`--timeout` is a real per-request deadline, not only a socket timeout. `--deadline-min`
+is a whole-run deadline. On deadline or SIGINT the client stops sending, lets in-flight
+turns abort, writes `turns.jsonl`, `sessions.jsonl` and `summary.json`, and exits
+nonzero. Those outputs carry `metrics_status=ABORTED` and the stop reason.
 
 ## Metrics that fall out
 
@@ -91,26 +113,40 @@ Per turn:
 | `decode_speed_tok_s` | `(output_tokens - 1) / (t_last - t_first)` | AA output speed: decode only, excludes TTFT |
 | `first_chunk_tokens` | token count in the first streamed chunk | if it is not 1, use `(output_tokens - first_chunk_tokens) / (t_last - t_first)`; do not assume one token per chunk |
 | `inclusive_speed_tok_s` | `output_tokens / (t_last - t_send)` | user-perceived speed; includes the TTFT wait |
-| `new_input_tokens` | `input_tokens - prefix_shared_tokens` | prefill work if the previous prefix is still cached |
+| `cached_tokens` | `usage.prompt_tokens_details.cached_tokens` | provider-reported cache hit; `None` when absent |
+| `uncached_tokens` | `prompt_tokens - cached_tokens` | prefill actually computed, from usage |
+| `new_input_tokens` | `input_tokens - prefix_shared_tokens` | trace-side upper bound on reuse |
 
 Report TTFT for turn 1 separately from turns 2..K. Turn 1 pays the session's cold
-prefill; averaging it with cache-warm later turns hides both effects. If the server
-reports cached prompt tokens, record them and compare the actual cache hit with
-`prefix_shared_tokens`; do not assume the trace's reuse was realized.
+prefill; averaging it with cache-warm later turns hides both effects. The cache hit
+rate is the share of cacheable input tokens served from the prompt cache, as reported
+by the provider: `sum(cached_tokens) / sum(prompt_tokens)` over the session. It is
+`None` when any turn omits `cached_tokens`; never fill the gap with the trace's
+`prefix_shared_tokens`.
 
 Per session:
 
 | Metric | Definition |
 | --- | --- |
-| `session_wall_ms` | `1000 * (t_last(K) - t_send(1))`; the serial sum of turn waits (no client think-time) |
-| `session_output_tokens` | sum of `usage.completion_tokens` over turns |
-| `session_output_speed_tok_s` | `session_output_tokens / (t_last(K) - t_send(1))` |
-| `turns` | number of turns actually replayed |
+| `wall_s` | sum of valid turns' `t_last - t_send` plus failed turns' request time |
+| `output_tokens` | sum of `usage.completion_tokens` over attempted turns |
+| `scored_output_tokens` | sum over valid turns; failed turns contribute zero |
+| `output_speed_tok_s` | `scored_output_tokens / wall_s` for a valid session; **0** if any turn failed (AA counts the session as one request) |
+| `prompt_tokens`, `cached_input_tokens`, `uncached_input_tokens` | from usage; uncached is `None` if any turn omits usage or cached tokens |
+| `cache_hit_fraction` | `cached_input_tokens / prompt_tokens`, or `None` |
+| `cost_usd` | `(uncached*price_in + cached*price_cached_in + output*price_out) / 1e6` |
+| `turns_attempted`, `turns_total`, `skipped_turns` | closed-loop stops after a failed turn; open loop attempts every turn |
 
-Time per session is measured, not `tokens / headline speed`: `session_wall_ms` includes
-every TTFT, every inter-token gap, and the sequential wait between turns. Aggregating
-sessions uses the median and p90 over sessions; aggregating turns uses the median over
-turns, with turn-1 and later turns kept separate.
+Time per session is measured, not `tokens / headline speed`: `wall_s` includes every
+TTFT, every inter-token gap, and the sequential wait between turns, but excludes
+client-side think-time. Aggregating sessions uses the median and p90 over sessions;
+aggregating turns uses the median over turns, with turn-1 and later turns kept separate.
+
+Cost uses the suite price profile `deepseek-v4.1-flash-1017` by default: $0.30 input,
+$0.006 cached input, $1.20 output per Mtok. Cache-write price is `UNKNOWN` and is not
+charged. `UNPRICED` is printed when every price is zero; `UNKNOWN(...)` is used when
+usage is incomplete. Cost per task is cost per session, because one session is the
+replayed task.
 
 ## What this does and does not match
 
@@ -121,16 +157,17 @@ turns, with turn-1 and later turns kept separate.
   median of 59k per agentic task. A time-per-session from this corpus is therefore not
   an AA time-per-task and must not be published as one. Report the speed terms and the
   measured session time separately, labelled with the trace SHA.
-- **Content.** `ignore_eos` fixes the number of tokens, not their content. The trace
-  measures serving speed on real prefill prefixes; it does not reproduce the recorded
-  conversation or task success. The speed replay uses the full recorded output length;
-  the existing acceptance replay caps each turn at 1024 tokens
+- **Content.** `ignore_eos` fixes the number of tokens, not their content. Closed-loop
+  replay sends the model's own replies into the next turn, but it still does not
+  reproduce the recorded conversation or task success. The speed replay uses the full
+  recorded output length; the existing acceptance replay caps each turn at 1024 tokens
   (`acceptance_max_tokens`), which changes the work amount and must not be mixed with
   these traces without saying so.
-- **Cache.** `prefix_shared_tokens` is an upper bound on reuse: it assumes the previous
-  turn's prefix is resident and not evicted, and it excludes the previous turn's
-  generated output (which a replay cannot know in advance). A session's median reuse is
-  in the companion report; a run's realized cache hit is whatever the server reports.
+- **Cache.** In closed loop the realized cache hit is exactly what the provider reports
+  in usage; the client does not infer it from the trace. In open loop
+  `prefix_shared_tokens` is only an upper bound on reuse: it assumes the previous
+  prefix is resident and not evicted, and it excludes the previous turn's generated
+  output (which a replay cannot know in advance).
 - **Population.** The corpus is length-stratified and has 15 single-turn sessions. It is
   not a traffic-frequency sample, so report per-band results rather than one pooled
   headline.
