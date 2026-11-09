@@ -56,7 +56,6 @@ import atexit
 import contextlib
 import gzip
 import hashlib
-import importlib.metadata
 import json
 import math
 import os
@@ -248,15 +247,33 @@ def strip_code_fence(text: str, entry_point: str | None = None) -> str:
 
 
 @cache
-def requirement_problem(spec: str) -> str | None:
-    """Return why `spec` is not satisfied by this interpreter, or None when it is."""
+def requirement_problem(spec: str, grader_python: str = sys.executable) -> str | None:
+    """Return why `spec` is not satisfied by the grading interpreter."""
     try:
         requirement = Requirement(spec)
     except InvalidRequirement as exc:
         return f"invalid requirement: {exc}"
+    probe = """import importlib.metadata, json, sys
+try:
+    version = importlib.metadata.version(sys.argv[1])
+except importlib.metadata.PackageNotFoundError:
+    version = None
+print(json.dumps(version))
+"""
     try:
-        installed = importlib.metadata.version(requirement.name)
-    except importlib.metadata.PackageNotFoundError:
+        result = subprocess.run(
+            [grader_python, "-I", "-B", "-c", probe, requirement.name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        installed = json.loads(result.stdout)
+        if installed is not None and not isinstance(installed, str):
+            return "invalid grader metadata"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"grader probe failed: {exc}"
+    if installed is None:
         return "not installed"
     if requirement.specifier and installed not in requirement.specifier:
         return f"installed {installed}"
@@ -407,6 +424,7 @@ def score_test_pass(
     test_path: str,
     timeout_s: int = 120,
     token: str | None = None,
+    grader_python: str = sys.executable,
 ) -> tuple[bool, bool, str]:
     """Run the task's test file in a guarded, bounded subprocess.
 
@@ -443,7 +461,7 @@ def score_test_pass(
     }
     env.pop("PYTEST_ADDOPTS", None)
     proc = subprocess.Popen(
-        [sys.executable, "-I", "-B", "-c", PYTEST_BOOTSTRAP, str(root), test_path],
+        [grader_python, "-I", "-B", "-c", PYTEST_BOOTSTRAP, str(root), test_path],
         cwd=root,
         env=env,
         stdout=subprocess.PIPE,
@@ -499,7 +517,9 @@ def _reference_entry_point(task: dict) -> str | None:
 # DATASETS: test files must import `solution` inside each test function, never at
 # module level; otherwise a missing symbol is a pytest collection error (INVALID),
 # and a high check-invalid rate means the harness is being measured, not the model.
-def check_test_pass(task: dict, answer: str) -> tuple[bool, bool, str]:
+def check_test_pass(
+    task: dict, answer: str, grader_python: str = sys.executable
+) -> tuple[bool, bool, str]:
     """Build a temporary workspace from the task's files and run its reference test."""
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp)
@@ -522,7 +542,9 @@ def check_test_pass(task: dict, answer: str) -> tuple[bool, bool, str]:
         reference = task.get("reference")
         if not reference:
             return False, False, "task has no reference test"
-        return score_test_pass(workspace, reference, token=token)
+        return score_test_pass(
+            workspace, reference, token=token, grader_python=grader_python
+        )
 
 
 SCORERS = {
@@ -952,10 +974,16 @@ def aggregate(
 
     elapsed_by_load = workload_elapsed_s or {}
     rows = []
-    for (name, cell_concurrency), items in sorted(by_load.items()):
+    for (name, cell_concurrency), scheduled in sorted(by_load.items()):
+        not_dispatched = sum(r["status"] == "NOT-DISPATCHED" for r in scheduled)
+        deadline_truncated = sum(r["status"] == "TRUNCATED" for r in scheduled)
+        items = [
+            r for r in scheduled if r["status"] not in ("NOT-DISPATCHED", "TRUNCATED")
+        ]
         valid = [r for r in items if r["status"] == "VALID"]
         passed = [r for r in valid if r["passed"]]
         attempted = len(items)
+        divisor = attempted or 1
         endpoint_errors = 0
         speed_excluded = 0
         speed_missing = 0
@@ -1022,7 +1050,10 @@ def aggregate(
         if tokens and not output_usage_missing:
             if aa_output_speed is not None and aa_output_speed > 0:
                 derived = statistics.mean(tokens) / aa_output_speed
-                derived_label = f"DERIVED(AA-v3, speed={aa_output_speed:g}tok/s)"
+                derived_label = (
+                    "DERIVED(AA-v3 formula; ours, not AA-measured; "
+                    f"speed={aa_output_speed:g}tok/s)"
+                )
             else:
                 derived_label = "NOT-AA(no external output speed)"
 
@@ -1064,15 +1095,15 @@ def aggregate(
                 statistics.median(timed_in_repeat) if timed_in_repeat else None
             )
 
-        repeats_seen = {r.get("repeat") for r in items}
+        repeats_seen = {r.get("repeat") for r in scheduled}
         observed_repeats = repeats if None in repeats_seen else len(repeats_seen)
-        task_ids = {r["task"] for r in items if "task" in r}
+        task_ids = {r["task"] for r in scheduled if "task" in r}
         elapsed_s = elapsed_by_load.get(
             (name, cell_concurrency), elapsed_by_load.get(name)
         )
         compute_cost = (
-            elapsed_s / 3600.0 * price_node_per_hour / attempted
-            if price_node_per_hour > 0 and elapsed_s is not None
+            elapsed_s / 3600.0 * price_node_per_hour / divisor
+            if attempted and price_node_per_hour > 0 and elapsed_s is not None
             else None
         )
         known_cost = 0.0
@@ -1123,7 +1154,10 @@ def aggregate(
         cost_per_task = known_cost / attempted if cost_status == "PRICED" else None
         throughput = (
             sum(tokens) / elapsed_s
-            if not output_usage_missing and elapsed_s is not None and elapsed_s > 0
+            if attempted
+            and not output_usage_missing
+            and elapsed_s is not None
+            and elapsed_s > 0
             else None
         )
         rows.append(
@@ -1131,8 +1165,14 @@ def aggregate(
                 "workload": name,
                 "tasks": len(task_ids) if task_ids else attempted,
                 "attempts": attempted,
+                "scheduled": len(scheduled),
+                "not_dispatched": not_dispatched,
+                "deadline_truncated": deadline_truncated,
+                "requirement_invalid": sum(
+                    bool(r.get("requirement_invalid")) for r in items
+                ),
                 "valid": len(valid),
-                "accuracy_all": round(len(passed) / attempted, 4),
+                "accuracy_all": round(len(passed) / divisor, 4) if attempted else None,
                 "accuracy_valid": round(len(passed) / len(valid), 4) if valid else None,
                 "accuracy_spread": _rounded(_spread(by_repeat_acc), 4),
                 "time_per_task_s": (
@@ -1180,10 +1220,14 @@ def aggregate(
                     else None
                 ),
                 "endpoint_failures": endpoint_errors,
-                "endpoint_error_rate": round(endpoint_errors / attempted, 4),
-                "error_rate": round(endpoint_errors / attempted, 4),
+                "endpoint_error_rate": round(endpoint_errors / divisor, 4)
+                if attempted
+                else None,
+                "error_rate": round(endpoint_errors / divisor, 4)
+                if attempted
+                else None,
                 "http_429": http_429,
-                "http_429_rate": round(http_429 / attempted, 4),
+                "http_429_rate": round(http_429 / divisor, 4) if attempted else None,
                 "check_invalid": check_invalid,
                 "cost_per_task_usd": _rounded(cost_per_task, 12),
                 "cost_label": "TOKEN_USAGE",
@@ -1191,7 +1235,9 @@ def aggregate(
                 "cost_denominator": "attempted (AA unspecified)",
                 "priced": cost_status == "PRICED",
                 "known_cost_per_task_usd": (
-                    _rounded(known_cost / attempted, 12) if any_price else None
+                    _rounded(known_cost / divisor, 12)
+                    if any_price and attempted
+                    else None
                 ),
                 "known_cost_label": "LOWER_BOUND(token usage)",
                 "compute_cost_per_task_usd": _rounded(compute_cost, 12),
@@ -1279,6 +1325,8 @@ def verdict_lines(summary: dict) -> list[str]:
         measured = (
             "NO-COMPLETED-TASKS"
             if not row.get("completed", row["valid"])
+            else "PARTIAL-CELL(completed-task wall-clock)"
+            if row.get("status") == "TRUNCATED-BY-DEADLINE"
             else "FAILED-CELL(completed-task wall-clock)"
             if row.get("status") == "FAILED"
             else "MEASURED(completed-task wall-clock)"
@@ -1311,7 +1359,11 @@ def verdict_lines(summary: dict) -> list[str]:
             f"decode_tok_s={decode_text} time_spread={t_spread_text} "
             f"truncated={row.get('truncated', 0)} turns_per_task={turns_text} "
             f"valid={row['valid']}/{row['attempts']} tasks={row['tasks']} "
-            f"repeats={row['repeats']} concurrency={row.get('concurrency')}"
+            f"repeats={row['repeats']} "
+            f"not_dispatched={row.get('not_dispatched', 0)} "
+            f"deadline_truncated={row.get('deadline_truncated', 0)} "
+            f"requirement_invalid={row.get('requirement_invalid', 0)} "
+            f"concurrency={row.get('concurrency')}"
         )
         if row.get("token_priced") and row.get("cost_per_mtok_usd") is not None:
             lines.append(
@@ -1600,6 +1652,128 @@ def _deadline_lines(response, deadline: float):
             yield line
 
 
+class RunBudget(NamedTuple):
+    """Absolute dispatch and transport-stop times shared by every suite cell."""
+
+    cutoff: float
+    hard_stop: float
+
+    def expired(self) -> bool:
+        return time.monotonic() >= self.cutoff
+
+
+class DeadlineTruncated(RuntimeError):
+    def __init__(self, completion=None, dispatched=True):
+        super().__init__("run deadline reached")
+        self.completion = completion
+        self.dispatched = dispatched
+
+
+def _deadline_row(row: dict, status: str, completion=None) -> dict:
+    row.update(status=status, passed=None, invalid_reason="deadline")
+    if completion is not None:
+        row.update(
+            _usage_row(completion),
+            wall_s=completion.wall_s,
+            request_wall_s=completion.wall_s,
+        )
+    return row
+
+
+def _isolated_completion(arguments: dict, budget: RunBudget) -> Completion:
+    """Bound DNS/header waits too: a running thread cannot be cancelled safely."""
+    if budget.expired():
+        raise DeadlineTruncated(dispatched=False)
+    process = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(Path(__file__).absolute()), "--_http-worker"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    cancelled = False
+    try:
+        try:
+            output, error = process.communicate(
+                json.dumps(arguments),
+                timeout=max(0, budget.hard_stop - time.monotonic()),
+            )
+        except subprocess.TimeoutExpired:
+            cancelled = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            output, error = process.communicate()
+    finally:
+        if process.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+    partial = None
+    terminal = None
+    started = None
+    for line in output.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record["kind"] == "started":
+            started = record["value"]
+        elif record["kind"] == "snapshot":
+            partial = Completion(**record["value"])
+        else:
+            terminal = record
+    if cancelled:
+        elapsed = max(0, time.monotonic() - started) if started is not None else 0
+        partial = (partial or _completion("", None, elapsed, None, None, []))._replace(
+            wall_s=elapsed
+        )
+        raise DeadlineTruncated(partial, dispatched=started is not None)
+    if terminal is None:
+        raise EndpointError(
+            f"HTTP worker failed: {error[-200:]}", endpoint_failure=False
+        )
+    if terminal["kind"] == "undispatched":
+        raise DeadlineTruncated(dispatched=False)
+    if terminal["kind"] == "completion":
+        return Completion(**terminal["value"])
+    raise EndpointError(
+        terminal["message"],
+        completion=Completion(**terminal["value"]),
+        **terminal["error"],
+    )
+
+
+def _http_worker() -> int:
+    arguments = json.load(sys.stdin)
+
+    def emit(kind, value, **fields):
+        print(json.dumps({"kind": kind, "value": value, **fields}), flush=True)
+
+    try:
+        result = chat_completion(
+            **arguments,
+            _progress=lambda c: emit("snapshot", c._asdict()),
+            _on_dispatch=lambda started: emit("started", started),
+        )
+        emit("completion", result._asdict())
+    except DeadlineTruncated:
+        emit("undispatched", None)
+    except EndpointError as exc:
+        emit(
+            "error",
+            exc.completion._asdict(),
+            message=str(exc),
+            error={
+                "timed_out": exc.timed_out,
+                "client_timed_out": exc.client_timed_out,
+                "http_status": exc.http_status,
+                "endpoint_failure": exc.endpoint_failure,
+            },
+        )
+    return 0
+
+
 def chat_completion(
     url: str,
     model: str,
@@ -1608,8 +1782,26 @@ def chat_completion(
     timeout_s: float,
     tools: list[dict] | None = None,
     settings: dict | None = None,
+    budget: RunBudget | None = None,
+    _progress=None,
+    _on_dispatch=None,
+    _dispatch_cutoff: float | None = None,
 ) -> Completion:
     """Stream one completion, preserving failure timing and reported token usage."""
+    if budget is not None:
+        return _isolated_completion(
+            dict(
+                url=url,
+                model=model,
+                messages=messages,
+                max_tokens=max_tokens,
+                timeout_s=timeout_s,
+                tools=tools,
+                settings=settings,
+                _dispatch_cutoff=budget.cutoff,
+            ),
+            budget,
+        )
     settings = settings or {}
     payload = {
         "model": model,
@@ -1649,6 +1841,10 @@ def chat_completion(
             calls or [streamed_calls[i] for i in sorted(streamed_calls)],
         )
 
+    if _dispatch_cutoff is not None and time.monotonic() >= _dispatch_cutoff:
+        raise DeadlineTruncated(dispatched=False)
+    if _on_dispatch is not None:
+        _on_dispatch(started)
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
             for raw_line in _deadline_lines(response, started + timeout_s):
@@ -1667,6 +1863,8 @@ def chat_completion(
                     continue
                 if chunk.get("usage") is not None:
                     usage = chunk["usage"]
+                    if _progress is not None:
+                        _progress(snapshot()._replace(text="", tool_calls=[]))
                 if chunk.get("error") is not None:
                     raise EndpointError(f"stream error: {chunk['error']}")
                 for choice in chunk.get("choices") or []:
@@ -1675,6 +1873,8 @@ def chat_completion(
                     delta = choice.get("delta") or {}
                     if delta_has_output(delta) and ttft is None:
                         ttft = time.monotonic() - started
+                        if _progress is not None:
+                            _progress(snapshot()._replace(text="", tool_calls=[]))
                     if delta.get("content"):
                         parts.append(delta["content"])
                     for call in delta.get("tool_calls") or []:
@@ -1745,11 +1945,11 @@ def _new_row(workload: dict, index: int, repeat: int) -> dict:
     }
 
 
-def _requirement_problems(task: dict) -> list[str]:
+def _requirement_problems(task: dict, grader_python: str = sys.executable) -> list[str]:
     return [
         f"{spec}: {problem}"
         for spec in task.get("requires") or []
-        if (problem := requirement_problem(spec)) is not None
+        if (problem := requirement_problem(spec, grader_python)) is not None
     ]
 
 
@@ -1796,6 +1996,7 @@ def run_tool_task(
     max_turns: int,
     settings: dict | None = None,
     stop_event: threading.Event | None = None,
+    budget: RunBudget | None = None,
 ) -> dict:
     """Drive a tool loop against a simulated environment and score the final state."""
     settings = settings or {}
@@ -1893,13 +2094,37 @@ def run_tool_task(
         if stop_event is not None and stop_event.is_set():
             finish_row(status="INVALID", invalid_reason="interrupted", passed=False)
             return row
+        if budget is not None and budget.expired():
+            finish_row(
+                status="TRUNCATED" if turns else "NOT-DISPATCHED",
+                invalid_reason="deadline",
+                passed=None,
+            )
+            return row
         if turns >= max_turns:
             hit_max_turns = True
             break
         try:
             completion = chat_completion(
-                url, model, messages, max_tokens, timeout_s, tools, settings=settings
+                url,
+                model,
+                messages,
+                max_tokens,
+                timeout_s,
+                tools,
+                settings=settings,
+                **({"budget": budget} if budget is not None else {}),
             )
+        except DeadlineTruncated as exc:
+            if exc.completion is not None:
+                add_usage(exc.completion)
+                wall_total += exc.completion.wall_s
+            finish_row(
+                status="TRUNCATED" if turns or exc.dispatched else "NOT-DISPATCHED",
+                invalid_reason="deadline",
+                passed=None,
+            )
+            return row
         except Exception as exc:  # Preserve prior turns and failed-request usage.
             failure = _failure_fields(exc, timeout_s)
             wall_total += failure["request_wall_s"]
@@ -1988,6 +2213,8 @@ def run_workload(
     on_row=None,
     settings: dict | None = None,
     stop_event: threading.Event | None = None,
+    budget: RunBudget | None = None,
+    grader_python: str = sys.executable,
 ) -> list[dict]:
     """Attempt tasks concurrently, returning rows in (repeat, task) order.
 
@@ -2010,10 +2237,13 @@ def run_workload(
     def run_attempt(repeat: int, index: int, task: dict) -> dict:
         max_tokens = task.get("max_tokens", default_max_tokens)
         row = _new_row(workload, index, repeat)
-        problems = _requirement_problems(task)
+        if budget is not None and budget.expired():
+            return _deadline_row(row, "NOT-DISPATCHED")
+        problems = _requirement_problems(task, grader_python)
         if problems:
             row.update(
                 status="INVALID",
+                requirement_invalid=True,
                 invalid_reason="check",
                 detail="requires: " + "; ".join(problems),
             )
@@ -2032,11 +2262,22 @@ def run_workload(
                 max_turns,
                 settings=settings,
                 stop_event=stop_event,
+                budget=budget,
             )
 
         try:
             completion = chat_completion(
-                url, model, _messages(task), max_tokens, timeout_s, settings=settings
+                url,
+                model,
+                _messages(task),
+                max_tokens,
+                timeout_s,
+                settings=settings,
+                **({"budget": budget} if budget is not None else {}),
+            )
+        except DeadlineTruncated as exc:
+            return _deadline_row(
+                row, "TRUNCATED" if exc.dispatched else "NOT-DISPATCHED", exc.completion
             )
         except Exception as exc:
             row.update(_failure_fields(exc, timeout_s))
@@ -2052,7 +2293,9 @@ def run_workload(
 
         try:
             if scorer_name == "test-pass":
-                ran, passed, detail = check_test_pass(task, completion.text)
+                ran, passed, detail = check_test_pass(
+                    task, completion.text, grader_python
+                )
                 if not ran:
                     row.update(status="INVALID", invalid_reason="check", detail=detail)
                     return row
@@ -2081,11 +2324,32 @@ def run_workload(
         for repeat in range(repeats)
         for index, task in enumerate(tasks)
     )
+
+    def record(repeat, index, row):
+        row["concurrency"] = concurrency
+        row["evaluation"] = {
+            **settings,
+            "max_tokens": tasks[index].get("max_tokens", default_max_tokens),
+        }
+        results[(repeat, index)] = row
+        if on_row is not None:
+            on_row(row)
+
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         futures = {}
 
         def replenish():
             while len(futures) < concurrency and not stop_event.is_set():
+                if budget is not None and budget.expired():
+                    for repeat, index, _task in attempts:
+                        record(
+                            repeat,
+                            index,
+                            _deadline_row(
+                                _new_row(workload, index, repeat), "NOT-DISPATCHED"
+                            ),
+                        )
+                    break
                 attempt = next(attempts, None)
                 if attempt is None:
                     break
@@ -2111,14 +2375,7 @@ def run_workload(
                         invalid_reason="check",
                         detail=f"attempt error: {type(exc).__name__}: {exc}",
                     )
-                row["concurrency"] = concurrency
-                row["evaluation"] = {
-                    **settings,
-                    "max_tokens": tasks[index].get("max_tokens", default_max_tokens),
-                }
-                results[(repeat, index)] = row
-                if on_row is not None:
-                    on_row(row)
+                record(repeat, index, row)
             if stop_event.is_set():
                 for future in futures:
                     future.cancel()
@@ -2288,6 +2545,24 @@ def main() -> int:
         default=None,
         help="override the inherited completion cap",
     )
+    parser.add_argument(
+        "--deadline-min",
+        type=float,
+        default=None,
+        help="global task-dispatch budget in minutes",
+    )
+    parser.add_argument(
+        "--deadline-grace-s",
+        type=float,
+        default=120,
+        help="in-flight HTTP grace after dispatch cutoff (default: 120)",
+    )
+    parser.add_argument(
+        "--grader-python",
+        type=Path,
+        default=Path(sys.executable),
+        help="Python interpreter for requirement probes and hidden pytest",
+    )
     parser.add_argument("--max-turns", type=int, default=16)
     parser.add_argument(
         "--timeout",
@@ -2325,11 +2600,18 @@ def main() -> int:
         default=None,
         help=(
             "externally measured c=1 output tok/s for the separate "
-            "AA-v3 derived-time diagnostic"
+            "our AA-v3 formula diagnostic, not AA-measured latency"
         ),
     )
     args = parser.parse_args()
     try:
+        if args.deadline_min is not None and (
+            not math.isfinite(args.deadline_min) or args.deadline_min <= 0
+        ):
+            raise ValueError("--deadline-min must be finite and positive")
+        if not math.isfinite(args.deadline_grace_s) or args.deadline_grace_s < 0:
+            raise ValueError("--deadline-grace-s must be finite and nonnegative")
+        args.grader_python = str(args.grader_python.absolute())
         if not math.isfinite(args.max_error_rate) or not 0 <= args.max_error_rate <= 1:
             raise ValueError("--max-error-rate must be finite and between 0 and 1")
         if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -2341,6 +2623,18 @@ def main() -> int:
         ):
             raise ValueError("--aa-output-speed must be finite and positive")
         suite = json.loads(args.suite.read_text())
+        probe = "import sys; assert sys.version_info >= (3, 12)"
+        if any(w.get("scorer") == "test-pass" for w in suite["workloads"]):
+            probe += "; import pytest"
+        try:
+            subprocess.run(
+                [args.grader_python, "-I", "-B", "-c", probe],
+                capture_output=True,
+                timeout=10,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"unusable --grader-python: {exc}") from exc
         configurations = [
             resolve_settings(suite, workload, args) for workload in suite["workloads"]
         ]
@@ -2352,6 +2646,10 @@ def main() -> int:
     except (ValueError, TypeError) as exc:
         parser.error(str(exc))
 
+    budget = None
+    if args.deadline_min is not None:
+        cutoff = time.monotonic() + args.deadline_min * 60
+        budget = RunBudget(cutoff, cutoff + args.deadline_grace_s)
     args.out.mkdir(parents=True, exist_ok=True)
     stop_event = threading.Event()
     previous_sigint = None
@@ -2386,6 +2684,10 @@ def main() -> int:
             pricing=prices,
             aa_verified=False,
             interrupted=stop_event.is_set(),
+            deadline_min=args.deadline_min,
+            deadline_grace_s=args.deadline_grace_s,
+            transport_mode="isolated-http" if budget is not None else "direct-http",
+            grader_python=args.grader_python,
             concurrencies=args.concurrency,
             concurrency=args.concurrency[0]
             if len(args.concurrency) == 1
@@ -2393,15 +2695,28 @@ def main() -> int:
         )
         for row in output["rows"]:
             row["evaluation"] = cell_settings[(row["workload"], row["concurrency"])]
-            failed = row["completed"] == 0 or (
-                row["endpoint_failures"] / row["attempts"] > args.max_error_rate
+            failed = (
+                row["completed"] == 0
+                or row["requirement_invalid"] > 0
+                or (
+                    row["attempts"] > 0
+                    and row["endpoint_failures"] / row["attempts"] > args.max_error_rate
+                )
             )
-            row["status"] = "FAILED" if failed else "PASSED"
+            row["status"] = (
+                "TRUNCATED-BY-DEADLINE"
+                if row["not_dispatched"] or row["deadline_truncated"]
+                else "FAILED"
+                if failed
+                else "PASSED"
+            )
         output["rows"].extend(not_run_cells)
         output["max_error_rate"] = args.max_error_rate
         output["status"] = (
             "INTERRUPTED"
             if stop_event.is_set()
+            else "TRUNCATED-BY-DEADLINE"
+            if any(row["status"] == "TRUNCATED-BY-DEADLINE" for row in output["rows"])
             else "FAILED"
             if any(row["status"] == "FAILED" for row in output["rows"])
             else "PASSED"
@@ -2446,10 +2761,13 @@ def main() -> int:
                 missing = {
                     spec: problem
                     for spec in requires
-                    if (problem := requirement_problem(spec))
+                    if not (budget is not None and budget.expired())
+                    and (problem := requirement_problem(spec, args.grader_python))
                 }
                 status = (
-                    f"ok={len(requires) - len(missing)}/{len(requires)}"
+                    "NOT-CHECKED(deadline)"
+                    if requires and budget is not None and budget.expired()
+                    else f"ok={len(requires) - len(missing)}/{len(requires)}"
                     if requires
                     else "none"
                 )
@@ -2492,6 +2810,8 @@ def main() -> int:
                         on_row=write_row,
                         settings=settings,
                         stop_event=stop_event,
+                        budget=budget,
+                        grader_python=args.grader_python,
                     )
                     elapsed_by_cell[current_cell] = time.monotonic() - started
                     results.extend(rows)
@@ -2501,6 +2821,20 @@ def main() -> int:
                     )
                     if stop_event.is_set():
                         break
+            if any(r["status"] in ("NOT-DISPATCHED", "TRUNCATED") for r in results):
+                write_row(
+                    {
+                        "status": "TRUNCATED-BY-DEADLINE",
+                        "not_dispatched": sum(
+                            r["status"] == "NOT-DISPATCHED" for r in results
+                        ),
+                        "deadline_truncated": sum(
+                            r["status"] == "TRUNCATED" for r in results
+                        ),
+                        "deadline_min": args.deadline_min,
+                        "deadline_grace_s": args.deadline_grace_s,
+                    }
+                )
             if stop_event.is_set():
                 write_row(
                     {
@@ -2517,6 +2851,9 @@ def main() -> int:
         if stop_event.is_set():
             print(f"SUITE-INTERRUPTED: tasks={len(results)} out={args.out}", flush=True)
             return 130
+        if summary["status"] == "TRUNCATED-BY-DEADLINE":
+            print(f"SUITE-TRUNCATED-BY-DEADLINE: out={args.out}", flush=True)
+            return 4
         if summary["status"] == "FAILED":
             print(f"SUITE-FAILED: tasks={len(results)} out={args.out}", flush=True)
             return 3
@@ -2529,4 +2866,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_http_worker() if sys.argv[1:] == ["--_http-worker"] else main())
