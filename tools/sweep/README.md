@@ -118,13 +118,24 @@ The config is explicit and recorded, never inherited by accident. `plan.json` ca
   fallback when the overlay fails.
 - `venv_py` is the runtime venv (`{VENV_PY}` takes the env var). The `vllm` executable is
   `<venv>/bin/vllm`; the driver no longer runs whatever `vllm` is first on `PATH`.
-- `env` is an explicit map. For overlay it sets `PYTHONPATH` to a generated directory
-  containing only a `superinfer` symlink (so the package is importable without shadowing
-  the installed `vllm`), the `VLLM_*` settings, `PYTHONUNBUFFERED=1`, and every
-  `SUPERINFER_*` switch the serving path reads, at its intended value. Inherited
-  `SUPERINFER_*` variables are removed first. For stock, the `SUPERINFER_*` switches are
-  not applied and the line says so.
-- The model revision is read from `superinfer/pins.yaml` and passed as `--revision`.
+- `env` is an explicit map and `_source` records where every value comes from. A value
+  with no source is not applied: it stays at the code default and the `SERVING:` line
+  prints `default <KEY>`. This is how `VLLM_USE_RUST_FRONTEND=1` (default `False` in
+  `vllm/envs.py:167`) is justified: the benchmark recipe sets it
+  (`superinfer/pins.yaml:60`, `superinfer/docs/serving-recipe.md:156`, the run-52 and
+  baseline launch scripts), and the source string is printed and written to
+  `serving.json`.
+- The `SUPERINFER_*` values are explicit. The default-on switches are set to `1`, which
+  matches the SM90 default only when `superinfer` is importable; the generated
+  `PYTHONPATH` symlink makes it so, and the `SERVING:` line records that provenance.
+  `SUPERINFER_ATTN_LAYER` and `SUPERINFER_ATTN_MHC_STATS` are `0`, matching their
+  `default_on=False` call sites. For stock, the `SUPERINFER_*` switches are not applied
+  and the line says so.
+- Inherited `SUPERINFER_*` variables are removed before the map is applied.
+- The model repo and revision are recorded in `serving.json` (`model.id`,
+  `model.revision`, `model.revision_source`). The revision comes from
+  `superinfer/pins.yaml` and is passed as `--revision`; whether it is AA's "1017"
+  release is explicitly marked unverified, not guessed.
 - `show_stdout` keeps the server log instead of sending it to `/dev/null`.
 
 Before the sweep, overlay mode runs `VENV_PY=... superinfer/align/node_check.sh

@@ -568,6 +568,10 @@ def test_overlay_serving_applies_an_explicit_env_and_names_the_config(plan, tmp_
     assert serving["env"]["SUPERINFER_ATTN_LAYER"] == "0"
     assert serving["env"]["VLLM_USE_RUST_FRONTEND"] == "1"
     assert serving["vllm_bin"].endswith("bin/vllm")
+    assert "pins.yaml:60" in serving["env_sources"]["VLLM_USE_RUST_FRONTEND"]
+    assert "superinfer_flags.py" in serving["env_sources"]["SUPERINFER_MOE_GEMM"]
+    assert "superinfer_flags.py" in serving["env_sources"]["PYTHONPATH"]
+    assert serving["env_defaults"] == []
 
 
 def test_stock_serving_is_explicit_and_drops_superinfer_switches(plan, tmp_path):
@@ -576,8 +580,32 @@ def test_stock_serving_is_explicit_and_drops_superinfer_switches(plan, tmp_path)
     assert serving["config"].startswith("dspark-tp4-stock@")
     assert not any(key.startswith("SUPERINFER_") for key in serving["env"])
     assert "PYTHONPATH" not in serving["env"]
+    assert "SUPERINFER_MOE_GEMM" in serving["env_stock_skipped"]
     lines = "\n".join(rp.serving_lines(serving))
     assert "mode=stock" in lines and "stock wheel baseline" in lines
+
+
+def test_an_env_value_without_a_source_stays_at_the_code_default(plan, tmp_path):
+    venv = _write_fake_venv(tmp_path / "venv")
+    overlay_plan = json.loads(json.dumps(plan))
+    overlay_plan["serving"]["venv_py"] = str(venv / "python")
+    del overlay_plan["serving"]["_source"]["VLLM_USE_RUST_FRONTEND"]
+    serving = rp.resolve_serving(overlay_plan, "overlay", tmp_path, dry_run=False)
+    assert "VLLM_USE_RUST_FRONTEND" not in serving["env"]
+    assert "VLLM_USE_RUST_FRONTEND" in serving["env_defaults"]
+    lines = "\n".join(rp.serving_lines(serving))
+    assert "SERVING: default VLLM_USE_RUST_FRONTEND" in lines
+    assert "code default" in lines
+
+
+def test_a_source_for_an_unset_env_key_is_rejected(plan, tmp_path):
+    venv = _write_fake_venv(tmp_path / "venv")
+    overlay_plan = json.loads(json.dumps(plan))
+    overlay_plan["serving"]["venv_py"] = str(venv / "python")
+    overlay_plan["serving"]["_source"]["NOT_SET"] = "typo"
+    with pytest.raises(SystemExit) as exc:
+        rp.resolve_serving(overlay_plan, "overlay", tmp_path, dry_run=False)
+    assert "not set" in str(exc.value)
 
 
 def test_serving_names_the_measured_config_in_every_line(plan):
@@ -664,6 +692,20 @@ def test_dry_run_prints_the_mapping_and_writes_the_params(tmp_path):
     serving = json.loads((out / "serving.json").read_text())
     assert serving["mode"] == "overlay"
     assert serving["preflight"] == "SKIP(dry-run)"
+    assert serving["model"]["id"] == "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert serving["model"]["revision"] == "314113f8a7dadb388215396ba5fbee2c610a04d6"
+    assert "unverified" in serving["model"]["note"]
+    assert serving["env_sources"]["VLLM_USE_RUST_FRONTEND"]
+
+
+def test_a_real_run_with_a_missing_prompt_file_refuses_to_start(tmp_path):
+    plan_path = _copy_plan(tmp_path, prompt_dir=tmp_path / "no-prompts")
+    out = tmp_path / "out"
+    proc = _run_main(plan_path, out, "--skip-sweep", "--skip-extra")
+    assert proc.returncode != 0
+    assert "prompt set missing for workload 1k" in proc.stdout
+    assert "SERVING: FAIL" in proc.stdout
+    assert "PLAN-DONE" not in proc.stdout
 
 
 def test_stale_output_dir_is_refused(real_sweep, tmp_path):

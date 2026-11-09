@@ -375,14 +375,27 @@ def resolve_serving(
     )
     revision = serving.get("revision") or _model_revision()
     name = serving.get("name") or str(plan["serve"].get("_benchmark_name", "serve"))
+    sources = serving.get("_source") or {}
+    declared = serving.get("env") or {}
+    stale_sources = sorted(set(sources) - set(declared))
+    if stale_sources and not dry_run:
+        _fail(f"serving._source names env keys that are not set: {stale_sources}")
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("SUPER")
     }
     env.pop("PYTHONPATH", None)
-    for key, value in (serving.get("env") or {}).items():
-        if selected == "stock" and key.startswith("SUPERINFER_"):
+    env_sources: dict[str, str] = {}
+    env_defaults: list[str] = []
+    env_stock_skipped: list[str] = []
+    for key in sorted(declared):
+        if not str(sources.get(key) or "").strip():
+            env_defaults.append(key)
             continue
-        env[key] = str(value)
+        if selected == "stock" and key.startswith("SUPERINFER_"):
+            env_stock_skipped.append(key)
+            continue
+        env[key] = str(declared[key])
+        env_sources[key] = str(sources[key])
     if selected == "overlay":
         if not venv_py and not dry_run:
             _fail("overlay serving needs serving.venv_py or VENV_PY")
@@ -395,6 +408,10 @@ def resolve_serving(
             link.symlink_to(REPO_ROOT / "superinfer", target_is_directory=True)
         if venv_py or not dry_run:
             env["PYTHONPATH"] = str(py_dir)
+            env_sources["PYTHONPATH"] = (
+                "generated superinfer-only symlink dir; makes needs_superinfer "
+                "flags importable (vllm/superinfer_flags.py:35)"
+            )
         sha = serving.get("overlay_sha") or _overlay_revision()
         if not sha and not dry_run:
             _fail("cannot name the overlay revision (git and overlay.list are absent)")
@@ -410,7 +427,15 @@ def resolve_serving(
         "venv_py": venv_py,
         "vllm_bin": vllm_bin,
         "revision": revision or "",
+        "model_id": plan["serve"].get("model", ""),
+        "model_note": (
+            "revision from superinfer/pins.yaml model.revision; whether this is "
+            "AA's 1017 release is unverified"
+        ),
         "env": env,
+        "env_sources": env_sources,
+        "env_defaults": env_defaults,
+        "env_stock_skipped": env_stock_skipped,
         "overlay_sha": overlay_sha,
         "show_stdout": bool(serving.get("show_stdout", True)),
         "server_ready_timeout": int(serving.get("server_ready_timeout", 900)),
@@ -448,13 +473,21 @@ def preflight_overlay(serving: dict) -> str | None:
 def serving_lines(serving: dict) -> list[str]:
     lines = [
         f"SERVING: mode={serving['mode']} config={serving['config']} "
-        f"vllm={serving['vllm_bin']} revision={serving['revision'] or 'unverified'}"
+        f"model={serving['model_id']} "
+        f"revision={serving['revision'] or 'unverified'} "
+        f"vllm={serving['vllm_bin']}"
     ]
     for key in sorted(serving["env"]):
-        if key == "PYTHONPATH":
-            lines.append(f"SERVING: env PYTHONPATH={serving['env'][key]}")
-        elif key.startswith(("SUPERINFER_", "VLLM_", "PYTHONUNBUFFERED")):
-            lines.append(f"SERVING: env {key}={serving['env'][key]}")
+        if key.startswith(("SUPERINFER_", "VLLM_", "PYTHON")):
+            lines.append(
+                f"SERVING: env {key}={serving['env'][key]} "
+                f"source={serving['env_sources'].get(key, 'unrecorded')}"
+            )
+    for key in serving["env_defaults"]:
+        lines.append(f"SERVING: default {key} (no source in plan; code default)")
+    for key in serving["env_stock_skipped"]:
+        lines.append(f"SERVING: default {key} (stock baseline; plan value not applied)")
+    lines.append(f"SERVING: model_note={serving['model_note']}")
     if serving["mode"] == "stock":
         lines.append("SERVING: stock wheel baseline; SUPERINFER_* switches not applied")
     return lines
@@ -1362,11 +1395,20 @@ def main() -> int:
         key: serving[key]
         for key in ("mode", "config", "revision", "overlay_sha", "vllm_bin")
     }
+    serving_json["model"] = {
+        "id": serving["model_id"],
+        "revision": serving["revision"],
+        "revision_source": "superinfer/pins.yaml model.revision",
+        "note": serving["model_note"],
+    }
     serving_json["env"] = {
         key: value
         for key, value in serving["env"].items()
         if key.startswith(("SUPERINFER_", "VLLM_", "PYTHON"))
     }
+    serving_json["env_sources"] = serving["env_sources"]
+    serving_json["env_defaults"] = serving["env_defaults"]
+    serving_json["env_stock_skipped"] = serving["env_stock_skipped"]
 
     if not args.dry_run:
         problems = list(prompt_problems)

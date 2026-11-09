@@ -41,7 +41,13 @@
         "not_aa": "the pinned serve sets language_model_only=true, vllm bench serve's datasets are text-only, and this plan carries no image path; a 1 MP vision request cannot be issued, so the workload is not run"
       }
     ],
-    "concurrency": [1, 4, 8, 10, 16],
+    "concurrency": [
+      1,
+      4,
+      8,
+      10,
+      16
+    ],
     "single_concurrency": 1,
     "parallel_concurrency": 10,
     "parallel_workload": "1k"
@@ -70,6 +76,25 @@
       "SUPERINFER_COMBINE_REGRID": "1",
       "SUPERINFER_ATTN_LAYER": "0",
       "SUPERINFER_ATTN_MHC_STATS": "0"
+    },
+    "_source": {
+      "VLLM_ENGINE_READY_TIMEOUT_S": "superinfer/pins.yaml:60 benchmark.env; superinfer/docs/serving-recipe.md:156; superinfer/reports/data/h200-baseline-2026-10-29/profile-ix.sh:33",
+      "VLLM_USE_RUST_FRONTEND": "superinfer/pins.yaml:60 benchmark.env; superinfer/docs/serving-recipe.md:156; superinfer/reports/data/h200-baseline-2026-10-29/profile-ix.sh:33; default False at vllm/envs.py:167, set by the benchmark recipe",
+      "PYTHONUNBUFFERED": "superinfer/pins.yaml:60 benchmark.env; superinfer/docs/serving-recipe.md:156; superinfer/reports/data/h200-baseline-2026-10-29/profile-ix.sh:33",
+      "SUPERINFER_SHARE_MLA_PLAN": "vllm/v1/attention/backends/mla/sparse_swa.py:62; superinfer/docs/b-base.md:75; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_DSPARK_TEMPERATURE_GRAPH": "vllm/v1/worker/gpu/post_forward_cudagraph.py:239; superinfer/docs/b-base.md:97; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_CANDIDATE_DECODE_TOPK": "vllm/model_executor/kernels/attention/dsa/candidate_blocks.py:23; superinfer/docs/b-base.md:73; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MOE_GEMM": "vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py:91 (needs_superinfer=True); superinfer/docs/b-base.md:77; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_INDEX_LOGITS_NEXT_N6": "superinfer/kernels/index_logits/next_n6.py:52 (needs_superinfer=True); superinfer/docs/optimization-log.md:157; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_IDXSELECT_ROW_LOOPS": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/fused_indexer.py:109; superinfer/docs/b-base.md:94; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_DENSE_FP8_PINNED_TACTICS": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/dense.py:250; superinfer/docs/b-base.md:92; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_B_WQB_FOLD": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/steps.py:43; superinfer/docs/b-base.md:91; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MHC_SM90": "vllm/models/deepseek_v41/nvidia/ops/mhc.py:49; superinfer/docs/b-base.md:72; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MOE_LEAN_CONSUMER": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/moe.py:61; superinfer/docs/b-base.md:96; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_MOE_LEAN_BARRIERS": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/moe.py:67; superinfer/docs/b-base.md:96; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_COMBINE_REGRID": "vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/attn_chain.py:35; superinfer/docs/b-base.md:95; vllm/superinfer_flags.py:23-38 default_on on SM90; PYTHONPATH symlink makes superinfer importable",
+      "SUPERINFER_ATTN_LAYER": "vllm/models/deepseek_v41/nvidia/flashmla.py:45 (default_on=False); superinfer/docs/b-base.md:76",
+      "SUPERINFER_ATTN_MHC_STATS": "vllm/models/deepseek_v41/nvidia/flashmla.py:48 (default_on=False); superinfer/docs/b-base.md:76"
     }
   },
   "serve": {
@@ -108,24 +133,64 @@
       "name": "real160-p95",
       "why": "run 58 recorded only 50,90,99, so TTFT p95 has never existed",
       "needs_server": true,
-      "cmd": ["python", "superinfer/bench/real_load/real_load.py", "prepare", "{out}/real160", "http://127.0.0.1:8000"],
-      "expect": {"json": ["{out}/real160/real-manifest.json"]}
+      "cmd": [
+        "python",
+        "superinfer/bench/real_load/real_load.py",
+        "prepare",
+        "{out}/real160",
+        "http://127.0.0.1:8000"
+      ],
+      "expect": {
+        "json": [
+          "{out}/real160/real-manifest.json"
+        ]
+      }
     },
     {
       "name": "gsm8k-c1",
       "why": "quality and latency must share one operating point",
       "needs_server": true,
-      "cmd": ["python", "superinfer/bench/q1_gsm8k.py", "run", "--eval", "tests/evals/gsm8k/gsm8k_eval.py", "--label", "c1", "--output", "{out}/gsm8k-c1.json", "--num-questions", "250", "--max-concurrency", "1"],
-      "expect": {"json": ["{out}/gsm8k-c1.json"]}
+      "cmd": [
+        "python",
+        "superinfer/bench/q1_gsm8k.py",
+        "run",
+        "--eval",
+        "tests/evals/gsm8k/gsm8k_eval.py",
+        "--label",
+        "c1",
+        "--output",
+        "{out}/gsm8k-c1.json",
+        "--num-questions",
+        "250",
+        "--max-concurrency",
+        "1"
+      ],
+      "expect": {
+        "json": [
+          "{out}/gsm8k-c1.json"
+        ]
+      }
     },
     {
       "name": "real-al",
       "why": "3.512 is the synthetic sampler's forced acceptance, not a served AL",
-      "cmd": ["bash", "superinfer/spec_graph/h200_rejection_ab.sh", "{out}/real-al"],
+      "cmd": [
+        "bash",
+        "superinfer/spec_graph/h200_rejection_ab.sh",
+        "{out}/real-al"
+      ],
       "expect": {
         "regex": [
-          {"path": "{out}/real-al/synthetic/al.txt", "pattern": "^AL [a-z]+: (\\S+) over ", "number_group": 1},
-          {"path": "{out}/real-al/standard/al.txt", "pattern": "^AL [a-z]+: (\\S+) over ", "number_group": 1}
+          {
+            "path": "{out}/real-al/synthetic/al.txt",
+            "pattern": "^AL [a-z]+: (\\S+) over ",
+            "number_group": 1
+          },
+          {
+            "path": "{out}/real-al/standard/al.txt",
+            "pattern": "^AL [a-z]+: (\\S+) over ",
+            "number_group": 1
+          }
         ]
       }
     }
