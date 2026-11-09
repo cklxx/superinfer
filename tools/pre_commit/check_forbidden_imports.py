@@ -99,6 +99,7 @@ CHECK_IMPORTS = {
         allowed_files={
             "setup.py",
             "tools/notify/run_notify.py",  # Standalone, stdlib-only run helper.
+            "scripts/markov_retime_verdict.py",  # Runs under the host python3.
         },
     ),
     "triton": ForbiddenImport(

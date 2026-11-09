@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Turn time_markov_shard.py output into the one MARKOV-RETIME verdict line.
 
 The H200 run is a go/no-go for the SXM session: the record-2 (shard-cublas) saving,

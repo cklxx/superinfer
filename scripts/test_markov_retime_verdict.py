@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """CPU tests for the MARKOV-RETIME verdict parser."""
 
 from __future__ import annotations
