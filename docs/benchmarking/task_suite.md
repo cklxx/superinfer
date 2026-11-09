@@ -218,8 +218,13 @@ training; these scores do not establish novel generalization.
 .venv/bin/python -I tools/benchsuite/build/build_numeric.py --check-only
 ```
 
-For the separate recorded-session workload, see its
-[provenance](../../tools/benchsuite/data/agentic-traces.md) and
-[replay guide](../../tools/benchsuite/data/agentic-traces-replay.md). Its workload
-shape and replay speed are not task-success accuracy or AA-comparable task
-duration.
+For the separate recorded-session speed workload, see the
+[trace provenance report](../../tools/benchsuite/data/agentic-traces.md) and
+[replay guide](../../tools/benchsuite/data/agentic-traces-replay.md). The replay
+defaults to closed-loop sessions (the model's own replies enter later turns, so
+prompt-cache reporting is meaningful) and still supports `--mode open-loop`. Those
+traces measure workload shape and replay speed, not task-success accuracy or
+AA-comparable agentic task duration.
+
+The fixed-length real-text prompt sets for `vllm bench serve` are documented in
+[DATASETS.md](../../tools/benchsuite/DATASETS.md#fixed-length-aa-speed-prompts).
