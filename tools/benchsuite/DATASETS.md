@@ -38,7 +38,7 @@ Datasets are JSONL: one task per line, UTF-8, no blank lines required.
 | `check` | string | single-turn rows | `numeric`, `any-of`, or `pytest`. Tool-use uses its workload scorer and `expected_state`. |
 | `max_tokens` | int | no | Per-task generation cap. Omit to inherit the workload default; set only when a task genuinely needs a lower cap. |
 | `rel_tol` | float | no | Relative tolerance for `numeric` checks. When present, overrides the decimal-place comparison. |
-| `files` | object | no | Code tasks only: `{relpath: file_content}` written before the model runs. `reference` is then the test relpath. |
+| `files` | object | no | Code tasks only: hidden `{relpath: file_content}` written into the grading workspace after the model answers. `reference` is then the test relpath. |
 
 The runner reads canonical row keys directly; the `fields` mapping in
 `suite.json` is descriptive and maps to actual keys rather than literal check
@@ -353,5 +353,6 @@ byte-identical `.gz` files.
 | `repo-qa-closed.jsonl.gz` | 90 | 7,100 |
 
 Total committed size is about 3.0 MB, versus 13.3 MB for the uncompressed JSONL.
-The runner needs `.jsonl.gz` support (superinfer-45 is adding it at
-integration); until then the files can be read with `gzip.open`.
+The integrated runner reads `.jsonl.gz` directly and reports both compressed
+and uncompressed SHA256 values in `SUITE-LOAD`. All four repo-QA workloads are
+single-turn exact-match checks with one accuracy repeat.
