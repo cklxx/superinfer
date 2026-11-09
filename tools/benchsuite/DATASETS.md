@@ -34,6 +34,11 @@ The runner currently reads `task["prompt"]` and `task["reference"]` directly;
 the `fields` mapping in `suite.json` is descriptive. New datasets must use the
 canonical names above.
 
+Datasets may add specific fields, documented with the dataset. The long-context
+repo-qa rows add `bucket`, `depth`, `tokens`, `kind`, `entity`, `param`,
+`needle_file`, `distractor_file`, `distractor_excerpt`, and `wrong_answer` for
+provenance and validation; the runner ignores them.
+
 ### Numeric references
 
 `score_numeric` takes the **last** number in the model output. By default it
@@ -177,3 +182,70 @@ Citations: AIMO validation sets derive from AoPS competition problems
 (Apache-2.0, project-numina). SciBench: Wang et al., *SciBench: Evaluating
 College-Level Scientific Problem-Solving Abilities of Large Language Models*,
 ICML 2024; data MIT-licensed by the upstream authors.
+
+## Long-context repo-qa set
+
+`data/repo-qa.jsonl` is built by `build/build_repo_qa.py` from this repository
+at the pinned commit `bfcdbe3a76bcff129acc1a9d96f329278b5a59de` (Apache-2.0).
+Only Python files under `vllm/` that carry an
+`SPDX-License-Identifier: Apache-2.0` header are used as context, so every
+committed excerpt is redistributable. No network is needed.
+
+Each task is one haystack plus one question whose answer is a short value
+extracted from the needle source by `ast`:
+
+* the default value of a named parameter in a named function,
+* the value of a module-level constant,
+* the name of the base class of a named class,
+* the number of positional parameters of a named function (excluding
+  `self`/`cls`).
+
+The question names the entity but **not** the file. Each task includes a
+distractor file with a similar-looking definition — the same parameter name in a
+different function, a class whose name shares a prefix/suffix, or a constant
+whose name shares a four-character suffix — and a different value. A naive
+string search on the parameter or name fragment therefore returns several
+candidates; the model must resolve the entity. The distractor's value is stored
+as `wrong_answer` and must not appear in `reference`.
+
+Answers are exact strings. `reference` is an any-of list covering raw, quoted,
+and `ANSWER: <value>` forms, matching the prompt's requested output format and
+the runner's `exact-match` scorer. There is no judge model.
+
+Validation (run by the builder and re-run in `--check-only` and the pytest):
+
+* AST extraction from the needle section reproduces the reference;
+* the entity is defined exactly once in the context (fillers that define the
+  entity are excluded and the question never needs a file path);
+* the distractor section does not define the entity;
+* the distractor value is not in the reference list;
+* the needle section is at the start, middle, or end of the file sections;
+* the recorded token count equals a fresh tokenization of the prompt.
+
+Contexts come in three buckets, 30 tasks each, with ten tasks at each depth
+(`start`, `middle`, `end`):
+
+| bucket | target tokens | shipped | token range | kinds (base/constant/default/param_count) |
+| --- | --- | --- | --- | --- |
+| `1k` | 1,000 | 30 | 999-1,001 | 10 / 10 / 1 / 9 |
+| `10k` | 10,000 | 30 | 9,999-10,001 | 8 / 8 / 7 / 7 |
+| `100k` | 100,000 | 30 | 99,989-100,001 | 8 / 8 / 7 / 7 |
+
+The 1K bucket is skewed toward base-class and constant questions because the
+needle and distractor must both fit in 1K tokens; the 10K and 100K buckets are
+balanced across all four kinds. Needle files are included whole. Distractor
+files are included whole when they fit the bucket budget, otherwise the
+relevant definition is included as an excerpt (`(excerpt)` in its file header).
+
+`tokens` is the token count of the complete prompt (context plus question),
+counted with the DeepSeek-V4.1-Flash tokenizer at
+`~/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json`
+(`BENCHSUITE_TOKENIZER` overrides the path). `repo-qa.manifest.json` pins the
+output sha256, the tokenizer sha256, the source revision, and per-bucket counts
+and token statistics. Rebuilding from the same commit and tokenizer produces
+byte-identical JSONL.
+
+The suite should expose one workload per bucket, filtered on the `bucket` field
+(see the report for the entries); the current `load_workload` only supports a
+leading `tasks` slice, so a bucket filter or per-bucket files are needed before
+the three workloads can share this file.
