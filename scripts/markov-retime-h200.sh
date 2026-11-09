@@ -12,10 +12,12 @@
 # The saving is record 2 (shard-cublas) minus the 5 x 3.9 us exchange MODEL; the
 # post-exchange number is already net (run 25: gross +118.14, net +98.64 us). The
 # instance is destroyed at exit; a local watchdog destroys it at --max-min (default 75)
-# if this script hangs; and the box itself runs `vastai destroy` after the evidence is
-# pulled (or after a 5-minute grace) so host death does not keep billing. Evidence
-# (logs, nvidia-smi, pins, kernel sources, git sha) is tarred remotely, pulled, and
-# checked against its sha256.
+# if this script hangs. The box also stops itself with Vast's instance-scoped
+# CONTAINER_API_KEY (docs FAQ: `vastai stop instance $CONTAINER_ID`) after the evidence
+# is pulled or after a 5-minute grace, so host death stops GPU billing; storage keeps
+# billing until someone destroys the instance by hand. Evidence (logs, nvidia-smi,
+# pins, kernel sources, git sha) is tarred remotely, pulled, and checked against its
+# sha256.
 #
 # CPU only until --yes: without it, and always with --dry-run, this script prints the
 # exact vastai commands and the cost estimate and exits without calling vastai.
@@ -224,34 +226,40 @@ mkdir -p "$TMPDIR" /data/evidence
 cd /data/repo
 
 # The backstop must work even when the run dies before runtime_venv.sh; get uv early.
-if [ -f /data/.vast_api_key ] && [ ! -x /data/venv.dl/uv/uv ]; then
+if [ ! -x /data/venv.dl/uv/uv ]; then
   curl -LsSf https://astral.sh/uv/install.sh |
     env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || true
 fi
 
-# On-box backstop: after PULLED (or a 5-minute grace when the local host died),
-# destroy this instance ourselves so billing stops even without the orchestrator.
-destroy_onbox() {
-  if [ -z "${VAST_INSTANCE_ID:-}" ]; then
-    echo "DESTROY-ONBOX: SKIP no VAST_INSTANCE_ID"
+# On-box backstop: Vast pre-installs an instance-scoped key in the container. The
+# official FAQ "How do I stop an instance from within itself?"
+# (https://docs.vast.ai/guides/reference/faq/instances) documents
+# `vastai stop instance $CONTAINER_ID`; the key can affect only this instance
+# (ray-vast security model), so no account key is ever placed on the host.
+stop_onbox() {
+  local cid ckey
+  cid=${CONTAINER_ID:-}
+  if [ -z "$cid" ] && [ -r /root/.vast_containerlabel ]; then
+    cid=$(sed 's/^C\.//' /root/.vast_containerlabel)
+  fi
+  ckey=${CONTAINER_API_KEY:-${VAST_CONTAINER_API_KEY:-}}
+  if [ -z "$ckey" ] && [ -r /proc/1/environ ]; then
+    ckey=$(tr '\0' '\n' </proc/1/environ |
+      sed -n -e 's/^CONTAINER_API_KEY=//p' -e 's/^VAST_CONTAINER_API_KEY=//p' |
+      head -1)
+  fi
+  if [ -z "$cid" ] || [ -z "$ckey" ]; then
+    echo "SELF-STOP: SKIP cid=${cid:-missing} key=$([ -n "$ckey" ] && echo present || echo missing)"
     return
   fi
-  if [ ! -f /data/.vast_api_key ]; then
-    echo "DESTROY-ONBOX: SKIP no key"
+  if [ ! -x /data/venv.dl/uv/uv ]; then
+    echo "SELF-STOP: SKIP no uv"
     return
   fi
-  VAST_API_KEY=$(cat /data/.vast_api_key)
-  export VAST_API_KEY
-  UV=/data/venv.dl/uv/uv
-  if [ ! -x "$UV" ]; then
-    echo "DESTROY-ONBOX: FAIL no uv"
-    return
-  fi
-  if "$UV" tool run vastai destroy instance "$VAST_INSTANCE_ID" -y; then
-    echo "DESTROY-ONBOX: PASS instance=$VAST_INSTANCE_ID"
-    shred -u /data/.vast_api_key 2>/dev/null || rm -f /data/.vast_api_key
+  if VAST_API_KEY=$ckey /data/venv.dl/uv/uv tool run vastai stop instance "$cid"; then
+    echo "SELF-STOP: PASS instance=$cid (compute billing stops; storage continues)"
   else
-    echo "DESTROY-ONBOX: FAIL instance=$VAST_INSTANCE_ID"
+    echo "SELF-STOP: FAIL instance=$cid"
   fi
 }
 
@@ -280,7 +288,7 @@ collect() {
     [ -f /data/PULLED ] && break
     sleep 5
   done
-  destroy_onbox
+  stop_onbox
   exit "$rc"
 }
 trap 'exit 143' TERM INT
@@ -296,9 +304,9 @@ apt-get install -y -qq gcc libc6-dev python3.12-dev curl ca-certificates
 superinfer/align/runtime_venv.sh /data/venv
 VENV_PY=/data/venv/bin/python
 export VENV_PY
-if [ -x /data/venv.dl/uv/uv ] && [ -f /data/.vast_api_key ]; then
+if [ -x /data/venv.dl/uv/uv ]; then
   /data/venv.dl/uv/uv tool install --quiet vastai ||
-    echo "DESTROY-ONBOX: vastai install failed (local watchdog remains)"
+    echo "SELF-STOP: vastai install failed (local destroy remains)"
 fi
 superinfer/align/node_check.sh --overlay | tee /data/evidence/node_check.log
 
@@ -325,6 +333,7 @@ print_plan() {
   printf 'PLAN: run=%s out=%s gate=%sus max_min=%s image=%s\n' \
     "$RUN_ID" "$OUT" "$GATE_US" "$MAX_MIN" "$IMAGE"
   printf 'NOTIFIER: hourly + start/exit when SUPERINFER_NOTIFY_WEBHOOK is set or --notify\n'
+  printf 'RESIDUAL-RISK: if this host dies mid-run, the box self-stops after the evidence grace (GPU billing stops; storage keeps billing until you destroy the instance). If CONTAINER_API_KEY/CONTAINER_ID are unavailable on the box, destroy it by hand.\n'
   cost_line "$dph"
   cat <<EOF
 + vastai search offers 'gpu_name=H200 rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
@@ -335,18 +344,17 @@ print_plan() {
 + vastai ssh-url "\$INSTANCE_ID"   # -> ssh://root@HOST:PORT
 + python3 $ROOT/tools/notify/run_notify.py --run-dir $OUT --price-per-hour \$OFFER_DPH --budget-min $MAX_MIN --ready-file $OUT/notify.ready &
 + ssh -p \$PORT root@\$HOST 'tail -n 200 /data/run.log' > $OUT/remote.log   # each poll
-+ printf '%s' <key> | ssh -p \$PORT root@\$HOST 'umask 077; cat > /data/.vast_api_key'   # never printed
 + bash $ROOT/superinfer/align/pack_overlay.sh HEAD $TMP/pack.tgz
 + scp -P \$PORT $TMP/pack.tgz root@\$HOST:/data/pack.tgz
 + ssh -p \$PORT root@\$HOST 'mkdir -p /data/repo && tar -xzf /data/pack.tgz -C /data/repo'
 + scp -P \$PORT $REMOTE_SCRIPT root@\$HOST:/data/run-remote.sh
-+ ssh -p \$PORT root@\$HOST "VAST_INSTANCE_ID=\$INSTANCE_ID nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
++ ssh -p \$PORT root@\$HOST "nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
 + ssh -p \$PORT root@\$HOST 'cat /data/STATUS'
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz
 + scp -P \$PORT -r root@\$HOST:/data/evidence $OUT/evidence
-+ ssh -p \$PORT root@\$HOST 'touch /data/PULLED'   # lets the box destroy itself
++ ssh -p \$PORT root@\$HOST 'touch /data/PULLED'   # lets the box stop itself
 + python3 $ROOT/scripts/markov_retime_verdict.py $OUT/time.log --gate-us $GATE_US
-+ (on box) uv tool run vastai destroy instance \$INSTANCE_ID -y   # after PULLED or a 5m grace
++ (on box) VAST_API_KEY=\$CONTAINER_API_KEY uv tool run vastai stop instance \$CONTAINER_ID   # after PULLED or a 5m grace
 + vastai destroy instance "\$INSTANCE_ID" -y
 EOF
   printf 'FILTER-SCRIPT-BEGIN\n'
@@ -477,28 +485,8 @@ for ((i = 0; i < 60; i++)); do
 done
 [ "$ready" = 1 ] || die "ssh did not come up"
 
-# The CLI resolves VAST_API_KEY; upload it as a 0600 file for the on-box backstop.
-# It is never echoed, put on a command line, or written into the evidence.
-VAST_KEY=""
-if [ -n "${VAST_API_KEY:-}" ]; then
-  VAST_KEY=$VAST_API_KEY
-else
-  for key_file in "${XDG_CONFIG_HOME:-$HOME/.config}/vastai/vast_api_key" \
-    "$HOME/.config/vastai/vast_api_key" "$HOME/.vast_api_key"; do
-    if [ -f "$key_file" ]; then
-      VAST_KEY=$(cat "$key_file")
-      break
-    fi
-  done
-fi
-if [ -n "$VAST_KEY" ]; then
-  printf '+ upload on-box VAST_API_KEY (0600, not printed)\n'
-  printf '%s' "$VAST_KEY" | ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-    'umask 077; cat > /data/.vast_api_key'
-else
-  printf 'WARN: no VAST_API_KEY or key file; on-box self-destruct disabled\n' >&2
-fi
-
+# The box uses Vast's own instance-scoped CONTAINER_API_KEY/CONTAINER_ID; the
+# account key never leaves this machine.
 bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
 printf '+ scp pack and remote script\n'
 scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" root@"$HOST":/data/pack.tgz
@@ -508,7 +496,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "VAST_INSTANCE_ID='$INSTANCE_ID' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + (MAX_MIN - 2) * 60))
