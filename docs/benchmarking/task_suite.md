@@ -112,17 +112,21 @@ not the accumulated output of earlier tool calls.
 still works. Levels must be distinct positive integers. Each cell runs
 separately so its wall time and token totals are not pooled with other levels.
 A tool task's turns remain sequential with a fresh simulated environment.
+At c=N, at most N complete task attempts hold worker slots. Coding grading also
+holds its slot, so the number of simultaneous HTTP requests can be **less than N**.
 Compare baseline/candidate at the **same concurrency**.
 
 Each primary `SUITE` line and `summary.json` cell includes:
 
 - `accuracy_all`: valid passes divided by **all attempted tasks**, including
   endpoint and check failures. `accuracy_valid` is secondary.
-- `time_per_task`/p50 and mean: elapsed first-request-to-final-response time,
-  including intervening local tool execution, but excluding queueing and
-  post-answer grading. Non-timeout HTTP failures retain observed duration;
-  timed-out requests contribute the configured censored timeout value and
-  increment `censored`.
+- `time_per_task`/p50 and mean: elapsed first-request-to-final-response time for
+  **completed tasks only**, including local tools but excluding queueing and
+  post-answer grading. Failed attempts and requirement-INVALID rows cannot
+  dilute this sample. `completed` and `failed` counts are printed alongside it;
+  with no completions latency is unavailable, not zero. Failed-request durations
+  remain in `failed_attempt_time_p50_s` / `failed_attempt_time_mean_s`; a timeout
+  records `max(observed_wall, timeout)` and increments `censored`.
 - Output-speed p50/mean: provider completion tokens **including reasoning**
   divided by full HTTP request duration **including TTFT**. Tool sessions sum
   request durations, excluding local tool time. Every endpoint failure,
@@ -149,7 +153,30 @@ We do not combine cell speeds into an equal-weight AA headline.
 Scoring takes the last number on the last `ANSWER:` line, then `\boxed{...}`,
 then the last number in the reply. A hedged `ANSWER: 902 (or 903)` scores as
 903. Exact-match likewise uses the last `ANSWER:` line; return the reference
-value alone. Missing datasets are `NOT-RUN` rather than fabricated zero scores.
+value alone. Missing or empty requested datasets are `NOT-RUN` **and fail the
+run**, rather than yielding success or fabricated zero scores.
+
+### Run status and dataset resolution
+
+`--max-error-rate` defaults to **0.0**. A cell exceeding this endpoint-failure
+fraction is `status=FAILED`; a cell with zero completed requests always fails,
+even with `--max-error-rate 1`. A completed but incorrect model answer is still
+a successful request for this gate; accuracy is reported separately. The
+process exits **3** and prints `SUITE-FAILED`, not `SUITE-DONE`, if any requested
+cell fails. Exit **0** means all requested cells passed the run gate. Invalid
+CLI configuration exits **2**; SIGINT exits **130**.
+
+A workload absent because its data has not landed may opt out explicitly with
+`"not_landed": true` in the suite. Only this explicit marker permits a missing
+or empty workload without failing the run; summaries retain `NOT-LANDED`.
+Missing active datasets are never silently optional.
+
+Shipped `tools/benchsuite/...` dataset paths resolve from the checkout root,
+found from the suite location or `--root` ancestors. Passing either `--root
+$REPO` or the launcher's `--root $REPO/tools/benchsuite` therefore selects the
+same files. Absolute dataset paths are unchanged. Other relative paths resolve
+under `--root`, with a suite-file-directory fallback for portable custom suites.
+Resolved paths are also used for hashes, so loading and reporting cannot differ.
 
 ## Token pricing and separate compute cost
 
@@ -166,9 +193,14 @@ Reasoning is already included in completion tokens; it is **not added twice**.
 All attempted tasks remain in the denominator, and reported usage from failed
 requests/earlier turns is retained for billing. Missing cached-token detail
 counts all reported prompt input as uncached, with an explicit assumption flag.
-Missing total usage yields `INCOMPLETE_USAGE` and a labelled known-usage cost
-lower bound, not an exact-looking subtotal. Separately reported cache-write
-usage with no known rate yields `INCOMPLETE_PRICING`.
+A completed response lacking total usage yields `INCOMPLETE_USAGE` and a labelled
+known-usage subtotal. Endpoint failures returning no usage are priced at **$0**,
+labelled `failed_requests_priced_at=0`, and remain in the per-attempt denominator;
+`failed_requests_without_usage` counts that assumption. Reported usage on failed
+requests and prior successful tool turns is still billed. The zero-price rule is
+an explicit convention, not proof that a failed provider request is free.
+Separately reported cache-write usage with no known rate yields
+`INCOMPLETE_PRICING`.
 
 The default model prices are unset (`UNPRICED`). Explicit
 `--price-profile deepseek-v4.1-flash-1017` selects verified list prices of
@@ -194,9 +226,14 @@ existing output directory overwrites its journal; this is not a resume feature.
 SIGINT stops new submissions and subsequent tool turns, drains active requests,
 writes a partial summary and one `INTERRUPTED` JSONL marker, then exits **130**.
 The marker and unstarted tasks do not enter task denominators. Interruption is
-**graceful, not immediate**: active urllib requests finish or hit their socket
-I/O timeout. A continuously trickling stream can outlive that idle timeout;
-the runner does not claim a hard whole-stream cancellation deadline.
+**graceful, not immediate**: active requests finish or hit `--timeout`, the
+whole-request deadline, before the runner drains them. During streaming the
+client checks elapsed time while reading bounded chunks (not just complete SSE
+lines) and limits each socket wait to the remaining budget. Thus a continuously
+trickling body, including partial SSE lines, cannot evade the deadline. Expiry is
+an endpoint timeout, with zero output speed and separately recorded failure time.
+Connection and response-header establishment still use urllib's socket timeout;
+a pathological trickling header is not covered by the body-read deadline checks.
 
 Notifications are off unless `SUPERINFER_NOTIFY_WEBHOOK` is set or `--notify`
 is passed. Without a webhook, `--notify` prints locally; with a webhook it sends
