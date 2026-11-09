@@ -196,8 +196,20 @@ CLEANUP_DONE=0
 CREATE_ATTEMPTED=0
 KNOWN_IDS=""
 DESTROY_ISSUED=0
+CLEANUP_UNCONFIRMED=0
+LATE_REAPER_PID=""
+DESTROYED_IDS=""
+# A lost create response may take up to ~3 minutes to appear in the listing; a
+# failed one with a known id does not need to wait.
 LABEL_RETRIES=${AA_LABEL_RETRIES:-3}
 LABEL_WAIT=${AA_LABEL_WAIT:-5}
+LABEL_TOTAL_S=${AA_LABEL_TOTAL_S:-180}
+REAPER_TRIES=${AA_REAPER_TRIES:-180}
+REAPER_WAIT=${AA_REAPER_WAIT:-5}
+EVIDENCE_MARGIN_S=${AA_EVIDENCE_MARGIN_S:-480}
+MIN_USEFUL_S=${AA_MIN_USEFUL_S:-600}
+SCP_TIMEOUT=${AA_SCP_TIMEOUT:-600}
+PULL_GRACE_S=${AA_PULL_GRACE_S:-120}
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
@@ -273,6 +285,39 @@ check_gone() {
 # Every instance carrying this run's label, one id per line. Used before any
 # local destroy and by cleanup whenever `create` was attempted: a create whose
 # response was lost (or a Ctrl-C while it was in flight) still bills.
+# Normalise an id list: split on whitespace/newlines, drop empties, dedupe, and
+# emit one line per id with no trailing blank (a trailing space otherwise makes
+# "123456 " and "123456" distinct and destroys the same instance twice).
+norm_ids() {
+  printf '%s\n' "$@" | tr ' ' '\n' | sed '/^$/d' | sort -u | sed '/^$/d'
+}
+
+# GNU timeout is not on macOS. Bound a local command the same way so a wedged
+# scp cannot outlive the session's deadline.
+run_timeout() {
+  local secs=$1 pid rc i
+  shift
+  "$@" &
+  pid=$!
+  for ((i = 0; i < secs; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    for ((i = 0; i < 5; i++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 1
+    done
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 124
+  fi
+  wait "$pid"
+  rc=$?
+  return "$rc"
+}
+
 lookup_label_ids() {
   vastai show instances --raw 2>/dev/null | python3 -c '
 import json
@@ -286,6 +331,47 @@ for row in rows:
     if str(row.get("label")) == sys.argv[1]:
         print(row.get("id"))
 ' "$RUN_ID" 2>/dev/null || true
+}
+
+# After a lost create response and the ~3-minute label search, keep a nohup'd
+# reaper polling the label for 15 more minutes; it destroys anything that
+# appears and logs to $OUT/late-reaper.log.
+start_late_reaper() {
+  cat >"$OUT/late-reaper.sh" <<'REAPER'
+#!/usr/bin/env bash
+set -u
+RUN_ID=${1:?}
+TRIES=${2:-180}
+WAIT=${3:-5}
+for _ in $(seq 1 "$TRIES"); do
+  ids=$(vastai show instances --raw 2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for row in rows:
+    if str(row.get("label")) == sys.argv[1]:
+        print(row.get("id"))
+' "$RUN_ID" 2>/dev/null || true)
+  if [ -n "$ids" ]; then
+    for id in $ids; do
+      echo "LATE-REAPER: destroy instance=$id at $(date -u +%FT%TZ)"
+      vastai destroy instance "$id" -y || true
+    done
+    exit 0
+  fi
+  sleep "$WAIT"
+done
+echo "LATE-REAPER: done without finding label=$RUN_ID"
+REAPER
+  chmod +x "$OUT/late-reaper.sh"
+  nohup bash "$OUT/late-reaper.sh" "$RUN_ID" "$REAPER_TRIES" "$REAPER_WAIT" \
+    >>"$OUT/late-reaper.log" 2>&1 &
+  LATE_REAPER_PID=$!
+  disown "$LATE_REAPER_PID" 2>/dev/null || true
 }
 
 # The instance record, preferring `show instance` and falling back to filtering
@@ -339,9 +425,10 @@ quick_pull() {
     sleep 1
   done
   (
-    scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz \
+    run_timeout 60 scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz \
       "$OUT/evidence-interrupted.tgz" >/dev/null 2>&1 &&
-      scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz.sha256 \
+      run_timeout 60 scp "${SCP_OPTS[@]}" -P "$PORT" \
+        root@"$HOST":/data/evidence.tgz.sha256 \
         "$OUT/evidence-interrupted.tgz.sha256" >/dev/null 2>&1
   ) &
   local pid=$!
@@ -374,8 +461,12 @@ cleanup() {
     wait "$NOTIFY_PID" 2>/dev/null || true
   fi
   # Dry-run and --print-remote never rent, so they must not print a CLEANUP line
-  # (stdout may be redirected to the remote-script file).
-  if [ "$CONFIRM" = 1 ] || [ "$CREATED" = 1 ]; then
+  # (stdout may be redirected to the remote-script file). An unconfirmed lost
+  # create has already printed CLEANUP: UNCONFIRMED and left a late reaper
+  # polling the label; cleanup must not report NO-INSTANCE over it.
+  if [ "$CLEANUP_UNCONFIRMED" = 1 ]; then
+    :
+  elif [ "$CONFIRM" = 1 ] || [ "$CREATED" = 1 ]; then
     if [ "$CREATE_ATTEMPTED" = 1 ]; then
       ids=""
       for attempt in $(seq 1 "$LABEL_RETRIES"); do
@@ -388,8 +479,8 @@ cleanup() {
         INSTANCE_ID=$(printf '%s\n' "$ids" | head -1)
         [ -n "$INSTANCE_ID" ] && CREATED=1
       fi
-      KNOWN_IDS=$(printf '%s\n%s\n%s\n' "$KNOWN_IDS" "$INSTANCE_ID" "$ids" |
-        sed '/^$/d' | sort -u | tr '\n' ' ')
+      KNOWN_IDS=$(norm_ids "$KNOWN_IDS" "$INSTANCE_ID" "$ids" | tr '\n' ' ')
+      KNOWN_IDS=${KNOWN_IDS% }
     fi
     if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$DESTROY_ISSUED" = 0 ]; then
       # A failed create may already have issued destroys; only the listing is
@@ -397,9 +488,15 @@ cleanup() {
       ids=${KNOWN_IDS:-$INSTANCE_ID}
       for id in $ids; do
         [ "$(still_listed "$id" || true)" = "no" ] && continue
+        # Do not re-issue a destroy that already succeeded; a listing that lags
+        # behind the destroy is not a reason to send it twice.
+        case " $DESTROYED_IDS " in
+          *" $id "*) continue ;;
+        esac
         printf '+ vastai destroy instance %s -y (cleanup)\n' "$id"
         if vastai destroy instance "$id" -y; then
-          : # the show-instances check below decides DESTROYED vs LEAKED
+          DESTROYED_IDS=$(norm_ids "$DESTROYED_IDS" "$id" | tr '\n' ' ')
+          DESTROYED_IDS=${DESTROYED_IDS% }
         else
           echo "DESTROY: command failed; checking the listing" >&2
         fi
@@ -477,7 +574,9 @@ cat >"$TMP/deadman.sh" <<'DEADMAN'
 # instance-scoped Vast key, so a launcher that dies (kill -9, laptop sleep,
 # lost network) cannot leave GPU billing running past --max-min.
 set -u
-UNTIL=${1:?usage: deadman.sh EPOCH [CONTAINER_ID]}
+# A duration, not an absolute epoch: the laptop computes how long the box has
+# left, so a skewed box clock cannot move the fire time.
+DELAY=${1:?usage: deadman.sh SECONDS [CONTAINER_ID]}
 CID=${2:-}
 mkdir -p /data
 exec >>/data/deadman.log 2>&1
@@ -501,12 +600,9 @@ if [ -z "$cid" ] || [ -z "$ckey" ]; then
   echo "DEADMAN: SKIP cid=${cid:-missing} key=$([ -n "$ckey" ] && echo present || echo missing)"
   exit 1
 fi
-echo "DEADMAN: ARMED instance=$cid until=$UNTIL"
-now=$(date +%s)
-if [ "$now" -lt "$UNTIL" ]; then
-  sleep $((UNTIL - now))
-fi
-echo "DEADMAN: fire at $(date -u +%FT%TZ) until=$UNTIL"
+echo "DEADMAN: ARMED instance=$cid delay_s=$DELAY"
+[ "$DELAY" -gt 0 ] && sleep "$DELAY"
+echo "DEADMAN: fire at $(date -u +%FT%TZ) delay_s=$DELAY"
 UV=/data/venv.dl/uv/uv
 if [ ! -x "$UV" ]; then
   curl -LsSf https://astral.sh/uv/install.sh |
@@ -580,10 +676,10 @@ with open(sys.argv[1]) as handle:
 ok = [
     row
     for row in rows
-    if int(row.get("num_gpus", 0)) == 4
-    and "H200" in str(row.get("gpu_name", "")).upper()
-    and "SXM" in str(row.get("gpu_name", "")).upper()
-    and "NVL" not in str(row.get("gpu_name", "")).upper()
+    # Vast names the SXM part plain "H200" (the NVL part is "H200 NVL"), so an
+    # exact match selects the SXM host and excludes NVL.
+    if str(row.get("gpu_name", "")).strip().upper() == "H200"
+    and int(row.get("num_gpus", 0)) == 4
     and major(row.get("driver_version")) >= 580
     and compute_cap(row.get("compute_cap")) >= 9.0
     and str(row.get("geolocation", "")).strip().upper() != "CN"
@@ -637,6 +733,13 @@ case "\$TASK_SUBSET" in
   *) TASK_SUBSET="\$REPO/\$TASK_SUBSET" ;;
 esac
 DEADLINE_EPOCH=\${AA_DEADLINE_EPOCH:-}
+RUN_SECONDS=\${AA_RUN_SECONDS:-}
+if [ -z "\$DEADLINE_EPOCH" ] && [ -n "\$RUN_SECONDS" ]; then
+  # The budget is a duration from this box's own clock: the launcher host's
+  # epoch may be skewed, so never adopt it.
+  DEADLINE_EPOCH=\$((\$(date +%s) + RUN_SECONDS))
+  echo "DEADLINE: mode=box-clock run_seconds=\$RUN_SECONDS deadline_epoch=\$DEADLINE_EPOCH"
+fi
 SUITE_DEADLINE_MARGIN=\${AA_SUITE_DEADLINE_MARGIN:-10}
 TOKENIZER_FILE=\${AA_TOKENIZER_FILE:-/data/tokenizer.json}
 export TMPDIR=\${AA_TMPDIR:-/data/tmp}
@@ -948,8 +1051,8 @@ PYFREEZE
 # The base image has no python3; everything below that needs it runs after the
 # setup block (or the rehearsal's venv shim is on PATH).
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
-  timeout 300 apt-get update -qq
-  timeout 900 apt-get install -y -qq python3 python3.12-dev gcc libc6-dev \
+  timeout -k 60 300 apt-get update -qq
+  timeout -k 60 900 apt-get install -y -qq python3 python3.12-dev gcc libc6-dev \
     curl ca-certificates git
   if [ ! -x /data/venv.dl/uv/uv ]; then
     curl -LsSf https://astral.sh/uv/install.sh |
@@ -958,7 +1061,7 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
   # Every tee below captures its command's rc explicitly: with pipefail, a
   # failing command would otherwise abort before the STEP FAIL line is printed.
   rc=0
-  timeout 900 superinfer/align/runtime_venv.sh /data/venv 2>&1 |
+  timeout -k 60 900 superinfer/align/runtime_venv.sh /data/venv 2>&1 |
     tee "\$EVIDENCE/runtime_venv.log" || rc=\$?
   if [ "\$rc" -ne 0 ] ||
     ! grep -q '^RUNTIME-VENV PASS' "\$EVIDENCE/runtime_venv.log"; then
@@ -977,15 +1080,15 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     { echo "STEP: pandas FAIL reason=no-runtime-lock-constraints"; exit 1; }
   rc=0
   printf 'pandas==2.2.3\n' |
-    timeout 300 "\$UVBIN" pip compile --python /data/venv/bin/python \
+    timeout -k 60 300 "\$UVBIN" pip compile --python /data/venv/bin/python \
       --constraint /data/runtime-constraints.txt --generate-hashes \
       -o /data/pandas.lock - || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=compile rc=\$rc"; exit 1; }
   rc=0
-  timeout 600 "\$UVBIN" pip install -q --python /data/venv/bin/python --require-hashes \
+  timeout -k 60 600 "\$UVBIN" pip install -q --python /data/venv/bin/python --require-hashes \
     -r /data/pandas.lock || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=install rc=\$rc"; exit 1; }
-  timeout 60 "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
+  timeout -k 60 60 "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
   rc=0
   /data/venv/bin/python /data/freeze_check.py /data/runtime-freeze.before \
     /data/runtime-freeze.after | tee "\$EVIDENCE/venv-freeze.log" || rc=\$?
@@ -1004,18 +1107,18 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     { echo "STEP: grader FAIL reason=pytest-not-in-runtime-lock"; exit 1; }
   rc=0
   printf 'numpy==2.2.6\npytest\n' |
-    timeout 300 "\$UVBIN" pip compile --python /data/grader-venv/bin/python \
+    timeout -k 60 300 "\$UVBIN" pip compile --python /data/grader-venv/bin/python \
       --constraint /data/grader-constraints.txt --generate-hashes \
       -o /data/grader.lock - || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=compile rc=\$rc"; exit 1; }
   rc=0
-  timeout 600 "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
+  timeout -k 60 600 "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
     --require-hashes -r /data/grader.lock || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=install rc=\$rc"; exit 1; }
   # The on-box stop path runs this exact CLI; a floating version made its
   # success:false handling untestable.
   export VASTAI_NO_UPDATE_CHECK=1
-  if timeout 300 "\$UVBIN" tool install --quiet "vastai==\$VASTAI_VERSION" 2>/dev/null; then
+  if timeout -k 60 300 "\$UVBIN" tool install --quiet "vastai==\$VASTAI_VERSION" 2>/dev/null; then
     VASTAI_ACTUAL=\$("\$UVBIN" tool run vastai --version 2>/dev/null | head -1 || true)
     [ -n "\$VASTAI_ACTUAL" ] || VASTAI_ACTUAL="vastai==\$VASTAI_VERSION"
     printf '%s\n' "\$VASTAI_ACTUAL" >/data/vastai-cli-version.txt
@@ -1217,7 +1320,7 @@ if bad:
 Path("/data/model-path").write_text(str(path) + "\n")
 print("WEIGHTS-HASH: PASS")
 PY
-  run_step weights timeout 1800 "\$VENV_PY" /data/weights_check.py \
+  run_step weights timeout -k 60 1800 "\$VENV_PY" /data/weights_check.py \
     "\$MODEL_ID" "\$MODEL_REV" "\$HF_HOME_DIR"
   grep -q '^WEIGHTS-HASH: PASS' "\$EVIDENCE/weights.log" ||
     { echo "STEP: weights FAIL reason=no-pass"; exit 1; }
@@ -1607,7 +1710,7 @@ print_plan() {
   printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
   cost_line "$dph"
   cat <<EOF
-+ vastai search offers 'gpu_name=H200_SXM rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
++ vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
 + python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, machine_id not in bad-hosts
 + vastai show user --raw   # credit must cover dph x hard cap; cap must be <= --max-usd
 + vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw   # instance_api_key redacted before it is written
@@ -1619,12 +1722,13 @@ print_plan() {
 + bash $ROOT/superinfer/align/pack_overlay.sh HEAD $TMP/pack.tgz   # or --pack
 + git archive HEAD tools/benchsuite tools/sweep tools/notify -> $TMP/tools.tgz   # encoder ships at tools/benchsuite/vendor/, outside the vllm/ tree node_check scans
 + unpack both and check the replay inputs + tokenizer sha256 against the trace manifest   # PACK-PREFLIGHT PASS or no rental
++ LAUNCH: REFUSED when remaining < evidence margin + minimum useful window   # detect before uploading or burning GPU time
 + ssh -p \$PORT root@\$HOST 'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
-+ scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh $HARD_DEADLINE $INSTANCE_ID   # on-box stop if this host dies
-+ scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
++ timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh <seconds-until-deadline> \$INSTANCE_ID   # duration, not epoch; on-box stop if this host dies
++ timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
-+ scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
-+ ssh -p \$PORT root@\$HOST "AA_DEADLINE_EPOCH=$HARD_DEADLINE nohup timeout ((deadline-now)/60 - 8)m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # ends before the deadman
++ timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
++ ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k 60 <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
@@ -1832,7 +1936,7 @@ then
 fi
 
 printf '+ vastai search offers ...\n'
-vastai search offers 'gpu_name=H200_SXM rentable=true driver_version>=580.0.0' \
+vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' \
   -o dph_total --raw >"$TMP/offers.json"
 if [ -f "$BAD_HOSTS" ]; then
   echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"
@@ -1941,26 +2045,47 @@ fi
 if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ] || [ "$CREATE_RC" != 0 ]; then
   echo "CREATE: failed rc=$CREATE_RC success=$CREATE_OK; looking up label=$RUN_ID"
   # The response id is authoritative even when the listing lags; a lost
-  # response needs the label lookup, retried with backoff. Destroy every id we
-  # know of: a listing that does not show it is not proof it is not billing.
+  # response needs the label lookup, retried for up to ~3 minutes. Destroy
+  # every id we know of: a listing that does not show it is not proof it is not
+  # billing.
   ORPHANS=""
-  for attempt in $(seq 1 "$LABEL_RETRIES"); do
+  if [ -n "$INSTANCE_ID" ]; then
     ORPHANS=$(lookup_label_ids)
-    [ -n "$ORPHANS" ] && break
-    [ -n "$INSTANCE_ID" ] && break
-    [ "$attempt" -eq "$LABEL_RETRIES" ] || sleep "$LABEL_WAIT"
-  done
-  KNOWN_IDS=$(printf '%s\n%s\n%s\n' "$INSTANCE_ID" "$CREATE_ID" "$ORPHANS" |
-    sed '/^$/d' | sort -u | tr '\n' ' ')
+  else
+    started=$(date +%s)
+    while :; do
+      ORPHANS=$(lookup_label_ids)
+      [ -n "$ORPHANS" ] && break
+      now=$(date +%s)
+      [ $((now - started)) -ge "$LABEL_TOTAL_S" ] && break
+      sleep "$LABEL_WAIT"
+    done
+  fi
+  KNOWN_IDS=$(norm_ids "$KNOWN_IDS" "$INSTANCE_ID" "$CREATE_ID" "$ORPHANS" |
+    tr '\n' ' ')
+  KNOWN_IDS=${KNOWN_IDS% }
   for orphan in $KNOWN_IDS; do
     echo "DESTROY-ORPHAN: $orphan"
-    vastai destroy instance "$orphan" -y || true
+    if vastai destroy instance "$orphan" -y; then
+      DESTROYED_IDS=$(norm_ids "$DESTROYED_IDS" "$orphan" | tr '\n' ' ')
+      DESTROYED_IDS=${DESTROYED_IDS% }
+    fi
   done
   if [ -z "$INSTANCE_ID" ] && [ -n "$ORPHANS" ]; then
     INSTANCE_ID=$(printf '%s\n' "$ORPHANS" | head -1)
     CREATED=1
   fi
   [ -n "$INSTANCE_ID" ] && CREATED=1
+  if [ -z "$KNOWN_IDS" ]; then
+    # No id in the response and nothing by label after the full search. The
+    # instance may still appear later, so keep reaping it; never report the
+    # run as "no instance".
+    echo "CREATE: no instance by label=$RUN_ID after ${LABEL_TOTAL_S}s; starting the late reaper"
+    start_late_reaper
+    CLEANUP_UNCONFIRMED=1
+    echo "CLEANUP: UNCONFIRMED (late reaper pid $LATE_REAPER_PID)"
+    exit 1
+  fi
   die "create failed (rc=$CREATE_RC success=$CREATE_OK); known instance ids were destroyed"
 fi
 KNOWN_IDS=$INSTANCE_ID
@@ -2073,59 +2198,83 @@ done
 [ "$READY" = 1 ] || bad_host_exit "$ACTUAL" "$INTENDED"
 echo "SSH: root@$HOST:$PORT ready"
 
+# Refuse to launch into a window that cannot hold a useful run plus the time
+# needed to write and pull evidence; renting and immediately killing it only
+# burns money. The instance is already created, so `die` runs cleanup.
+REMAIN_S=$((HARD_DEADLINE - $(date +%s)))
+NEED_S=$((EVIDENCE_MARGIN_S + MIN_USEFUL_S))
+if [ "$REMAIN_S" -lt "$NEED_S" ]; then
+  echo "LAUNCH: REFUSED remaining_s=$REMAIN_S need_s=$NEED_S (evidence_margin_s=$EVIDENCE_MARGIN_S min_useful_s=$MIN_USEFUL_S)"
+  die "refusing to launch: not enough time for a useful run and its evidence"
+fi
+
 # The box uses Vast's instance-scoped CONTAINER_API_KEY/CONTAINER_ID; the account
 # key never leaves this machine. pack_overlay.sh needs GNU tools, so --pack can
 # upload a tarball built in Linux before renting.
 #
 # The deadman goes first and before any payload: if this host dies while the
 # packs are uploading, the box still stops its own compute at HARD_DEADLINE.
-printf '+ scp deadman and start it (on-box stop at epoch %s)\n' "$HARD_DEADLINE"
+# The deadman takes a duration, not an epoch: the box's clock may be skewed from
+# this host's, and a duration is the same in both clocks.
+DEADMAN_DELAY=$((HARD_DEADLINE - $(date +%s)))
+[ "$DEADMAN_DELAY" -ge 1 ] || DEADMAN_DELAY=1
+printf '+ scp deadman and start it (delay %ss, this host epoch %s)\n' \
+  "$DEADMAN_DELAY" "$HARD_DEADLINE"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
-scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/deadman.sh" root@"$HOST":/data/deadman.sh
+run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/deadman.sh" \
+  root@"$HOST":/data/deadman.sh
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "nohup bash /data/deadman.sh '$HARD_DEADLINE' '$INSTANCE_ID' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
-note "deadman started until=$HARD_DEADLINE"
+  "nohup bash /data/deadman.sh '$DEADMAN_DELAY' '$INSTANCE_ID' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
+note "deadman started delay=${DEADMAN_DELAY}s until=$HARD_DEADLINE"
 
 printf '+ scp packs, tokenizer and remote script\n'
-scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" "$TMP/tools.tgz" \
+run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" "$TMP/tools.tgz" \
   root@"$HOST":/data/
 if [ -f "$TOKENIZER" ]; then
-  scp "${SCP_OPTS[@]}" -P "$PORT" "$TOKENIZER" root@"$HOST":/data/tokenizer.json
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TOKENIZER" \
+    root@"$HOST":/data/tokenizer.json
 fi
 REMOTE_TASK_SUBSET=""
 if [ "$FULL_SUITE" = 1 ]; then
   :
 elif [ -n "$TASK_SUBSET" ]; then
-  scp "${SCP_OPTS[@]}" -P "$PORT" "$TASK_SUBSET" root@"$HOST":/data/task-subset.json
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TASK_SUBSET" \
+    root@"$HOST":/data/task-subset.json
   REMOTE_TASK_SUBSET=/data/task-subset.json
 else
   # The committed default ships inside tools.tgz; resolve it under $REPO.
   REMOTE_TASK_SUBSET=$DEFAULT_TASK_SUBSET
 fi
-scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
+run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
   "$ROOT/scripts/serve_config.py" root@"$HOST":/data/
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'tar -xzf /data/pack.tgz -C /data/repo && tar -xzf /data/tools.tgz -C /data/repo'
 
-# The remote timeout is measured from this launch and must end before the
-# deadman (which counts from its own earlier start) stops the box, leaving
-# enough time to write and pull evidence.
-REMOTE_TIMEOUT_MIN=$(( (HARD_DEADLINE - $(date +%s)) / 60 - 8 ))
-[ "$REMOTE_TIMEOUT_MIN" -ge 1 ] || REMOTE_TIMEOUT_MIN=1
-printf '+ ssh launch (nohup, timeout %sm: %sm left before the deadman, minus 8m)\n' \
-  "$REMOTE_TIMEOUT_MIN" "$((REMOTE_TIMEOUT_MIN + 8))"
+# The remote timeout is a duration from this launch: the box's clock may be
+# skewed, so it computes its own deadline as now + RUN_SECONDS. It ends
+# EVIDENCE_MARGIN_S before the deadman so the remote can write evidence.tgz and
+# this host can pull it while the box is still up.
+RUN_SECONDS=$((HARD_DEADLINE - $(date +%s) - EVIDENCE_MARGIN_S))
+if [ "$RUN_SECONDS" -lt "$MIN_USEFUL_S" ]; then
+  echo "LAUNCH: REFUSED remaining_s=$((HARD_DEADLINE - $(date +%s))) run_s=$RUN_SECONDS evidence_margin_s=$EVIDENCE_MARGIN_S"
+  die "refusing to launch: not enough time for a useful run and its evidence"
+fi
+printf '+ ssh launch (nohup, timeout -k 60 %ss: evidence margin %ss before the deadman)\n' \
+  "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout ${REMOTE_TIMEOUT_MIN}m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k 60 ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
-note "remote launched timeout=${REMOTE_TIMEOUT_MIN}m until=$HARD_DEADLINE"
+note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
 if [ -n "$DEADLINE_SECONDS" ]; then
   DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
 else
-  # Stop polling one minute before the on-box deadman fires so the evidence
-  # pull always wins the race.
-  DEADLINE=$((HARD_DEADLINE - 60))
+  # Follow the remote past its own timeout long enough to collect evidence,
+  # but never walk into the deadman: the pull must win the race.
+  DEADLINE=$((REMOTE_LAUNCHED_AT + RUN_SECONDS + PULL_GRACE_S))
+  CAPPED=$((HARD_DEADLINE - 60))
+  [ "$DEADLINE" -le "$CAPPED" ] || DEADLINE=$CAPPED
 fi
 STATUS=""
 DEAD=0
@@ -2186,11 +2335,13 @@ echo "REMOTE: status=${STATUS:-timeout}"
 
 mkdir -p "$OUT"
 if ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'test -f /data/evidence.tgz'; then
-  scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz "$OUT/evidence.tgz"
-  scp "${SCP_OPTS[@]}" -P "$PORT" root@"$HOST":/data/evidence.tgz.sha256 \
-    "$OUT/evidence.tgz.sha256"
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" \
+    root@"$HOST":/data/evidence.tgz "$OUT/evidence.tgz"
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" \
+    root@"$HOST":/data/evidence.tgz.sha256 "$OUT/evidence.tgz.sha256"
   rm -rf "$OUT/evidence"
-  scp "${SCP_OPTS[@]}" -r -P "$PORT" root@"$HOST":/data/evidence "$OUT/evidence"
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -r -P "$PORT" \
+    root@"$HOST":/data/evidence "$OUT/evidence"
   REMOTE_SHA=$(cut -d' ' -f1 "$OUT/evidence.tgz.sha256")
   LOCAL_SHA=$(python3 - "$OUT/evidence.tgz" <<'PY'
 import hashlib
