@@ -76,7 +76,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self) -> None:
-        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        try:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        except OSError:
+            return
         payload = json.loads(raw)
         session = payload["messages"][0]["content"]
         prefix = len(payload["messages"])
@@ -192,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:
             pass
         finally:
             with STATE.lock:
