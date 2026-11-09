@@ -148,6 +148,58 @@ esac
 """
 
 
+SCORECARD_PASS = r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+
+args = sys.argv
+
+
+def value(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+
+remote = os.environ["AA_FAKE_REMOTE"]
+# The scorecard must run only after the instance is destroyed.
+if os.path.exists(os.path.join(remote, "instance")):
+    print("SCORECARD: FAIL instance still exists")
+    sys.exit(1)
+problems = []
+if args[1:2] != ["score"]:
+    problems.append("subcommand")
+for flag in ("--run-dir", "--sweep-dir", "--replay-dir", "--suite", "--manifest"):
+    if value(flag) is None:
+        problems.append(flag)
+if value("--node-usd-per-hour") is None:
+    problems.append("--node-usd-per-hour")
+out = value("--out")
+if out is None:
+    problems.append("--out")
+if problems:
+    print("SCORECARD: FAIL args " + ",".join(problems))
+    sys.exit(2)
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, "scorecard.json"), "w") as handle:
+    json.dump({"fixture": True, "node": value("--node-usd-per-hour")}, handle)
+with open(os.path.join(out, "scorecard.md"), "w") as handle:
+    handle.write("# fixture scorecard\n")
+print("SCORECARD: PASS fixture")
+"""
+
+SCORECARD_FAIL = r"""#!/usr/bin/env python3
+import os
+import sys
+
+remote = os.environ["AA_FAKE_REMOTE"]
+if os.path.exists(os.path.join(remote, "instance")):
+    print("SCORECARD: FAIL instance still exists")
+    sys.exit(2)
+print("SCORECARD: FAIL fixture")
+sys.exit(1)
+"""
+
+
 def _write(path: Path, text: str, mode: int = 0o755) -> None:
     path.write_text(text)
     path.chmod(mode)
@@ -199,6 +251,8 @@ def harness(tmp_path):
     _write(bin_dir / "vastai", VASTAI)
     _write(bin_dir / "ssh", SSH)
     _write(bin_dir / "scp", SCP)
+    _write(bin_dir / "aa_scorecard.py", SCORECARD_PASS)
+    _write(bin_dir / "aa_scorecard_fail.py", SCORECARD_FAIL)
 
     evidence = remote / "evidence/suite"
     evidence.mkdir(parents=True)
@@ -243,6 +297,7 @@ def launcher_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
             "AA_POLL_SECONDS": "0",
             "AA_DEADLINE_SECONDS": "3",
             "AA_SKIP_TOKENIZER_CHECK": "1",
+            "AA_SCORECARD_PY": str(h.bin / "aa_scorecard.py"),
             "SSH_KEY": str(h.ssh_key),
         }
     )
@@ -252,8 +307,13 @@ def launcher_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
 
 
 def run_launcher(
-    h: SimpleNamespace, *args: str, env: dict | None = None, timeout: int = 120
+    h: SimpleNamespace,
+    *args: str,
+    env: dict | None = None,
+    timeout: int = 120,
+    full_suite: bool = True,
 ) -> subprocess.CompletedProcess:
+    extra = ["--full-suite"] if full_suite else []
     return subprocess.run(
         [
             "bash",
@@ -266,6 +326,7 @@ def run_launcher(
             str(h.out),
             "--run-id",
             "run",
+            *extra,
             *args,
         ],
         capture_output=True,
@@ -295,6 +356,7 @@ def spawn_launcher(
             str(h.out),
             "--run-id",
             "run",
+            "--full-suite",
             *extra_args,
         ],
         stdout=subprocess.PIPE,
@@ -344,7 +406,7 @@ def test_print_remote_emits_only_the_remote_script(harness):
     assert "CLEANUP:" not in result.stdout
     assert "\nPLAN: " not in result.stdout
     assert '--root "$REPO"' in result.stdout
-    assert "--profile aa --concurrency 1,10 --max-error-rate 0.01" in result.stdout
+    assert "--profile aa --concurrency 10 --max-error-rate 0.01" in result.stdout
     assert "--price-profile deepseek-v4.1-flash-1017" in result.stdout
     assert "--max-error-rate 0.01 --price-profile" in result.stdout
     assert "^(AA-SHAPED|AA-V3): " in result.stdout
@@ -405,6 +467,7 @@ def test_sigint_destroys_the_instance(harness):
             str(harness.out),
             "--run-id",
             "run",
+            "--full-suite",
             "--yes",
         ],
         stdout=subprocess.PIPE,
@@ -843,3 +906,136 @@ def test_create_json_never_contains_the_instance_api_key(harness):
     assert "SUPERSECRET" not in create
     assert "SUPERSECRET" not in result.stdout + result.stderr
     assert "CREATE: instance_api_key redacted" in result.stdout
+
+
+def test_the_scorecard_runs_locally_after_destroy(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SCORECARD: PASS fixture" in result.stdout
+    assert "SCORECARD: PASS out=" in result.stdout
+    scorecard = harness.out / "run/evidence/scorecard"
+    assert (scorecard / "scorecard.json").is_file()
+    assert (scorecard / "scorecard.md").is_file()
+    assert (harness.out / "run/scorecard.log").is_file()
+    destroys = [line for line in calls(harness, "vastai") if "destroy instance" in line]
+    assert destroys == ["vastai destroy instance 123456 -y"], destroys
+
+
+def test_a_failing_scorecard_fails_the_session_after_destroy(harness):
+    env = launcher_env(
+        harness,
+        AA_SCORECARD_PY=str(harness.bin / "aa_scorecard_fail.py"),
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "SCORECARD: FAIL fixture" in result.stdout
+    assert "primary scorecard failed" in result.stderr
+    assert destroy_ids(harness) == ["123456"]
+
+
+def test_a_missing_scorecard_tool_is_reported_and_fails(harness):
+    env = launcher_env(harness, AA_SCORECARD_PY=str(harness.tmp / "no-scorer.py"))
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "SCORECARD: NOT-RUN reason=missing" in result.stdout
+    assert "primary scorecard failed or its tool is missing" in result.stderr
+
+
+def test_the_replay_runs_at_both_concurrencies(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches and "AA_REPLAY_CONCURRENCIES='1,10'" in launches[0]
+
+
+def test_an_invalid_replay_concurrency_list_is_refused_before_renting(harness):
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--replay-concurrency",
+        "1,ten",
+        env=launcher_env(harness),
+    )
+    assert result.returncode != 0
+    assert "comma-separated list" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_a_missing_task_subset_is_refused_before_renting(harness):
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--task-subset",
+        str(harness.tmp / "no-subset.json"),
+        env=launcher_env(harness),
+        full_suite=False,
+    )
+    assert result.returncode != 0
+    assert "no such task subset" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+def test_a_task_subset_is_uploaded_and_passed_to_the_suite(harness):
+    subset = harness.tmp / "subset.json"
+    subset.write_text('{"schema_version": 1, "workloads": {"math": [0]}}\n')
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--task-subset",
+        str(subset),
+        env=launcher_env(harness),
+        full_suite=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches and "AA_TASK_SUBSET='/data/task-subset.json'" in launches[0]
+    uploads = [line for line in calls(harness, "scp") if "task-subset" in line]
+    assert uploads
+
+
+def test_full_suite_opts_out_of_the_default_subset(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches and "AA_TASK_SUBSET=''" in launches[0]
+
+
+def test_full_suite_and_task_subset_together_are_refused(harness):
+    subset = harness.tmp / "subset.json"
+    subset.write_text('{"schema_version": 1, "workloads": {"math": [0]}}\n')
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--task-subset",
+        str(subset),
+        env=launcher_env(harness),
+    )
+    assert result.returncode != 0
+    assert "mutually exclusive" in result.stderr
+    assert calls(harness, "vastai") == []
+
+
+DEFAULT_SUBSET = REPO / "tools/benchsuite/data/task-subset-aa-session.json"
+
+
+@pytest.mark.skipif(DEFAULT_SUBSET.exists(), reason="the default subset is committed")
+def test_the_default_subset_must_be_in_the_pack_before_renting(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness), full_suite=False)
+    assert result.returncode != 0
+    assert "default task subset" in result.stdout + result.stderr
+    assert "--full-suite" in result.stdout + result.stderr
+    assert calls(harness, "vastai") == []
+
+
+@pytest.mark.skipif(
+    not DEFAULT_SUBSET.exists(), reason="the default subset is not committed yet"
+)
+def test_the_default_subset_is_passed_by_default(harness):
+    result = run_launcher(harness, "--yes", env=launcher_env(harness), full_suite=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
+    assert launches
+    assert (
+        "AA_TASK_SUBSET='tools/benchsuite/data/task-subset-aa-session.json'"
+        in (launches[0])
+    )

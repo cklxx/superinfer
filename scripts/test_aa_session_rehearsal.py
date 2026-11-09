@@ -64,7 +64,7 @@ def value(flag):
 problems = []
 if value("--profile") != "aa":
     problems.append(f"--profile={value('--profile')}")
-if value("--concurrency") != "1,10":
+if value("--concurrency") != "10":
     problems.append(f"--concurrency={value('--concurrency')}")
 if value("--price-profile") != "deepseek-v4.1-flash-1017":
     problems.append(f"--price-profile={value('--price-profile')}")
@@ -72,6 +72,11 @@ if value("--max-error-rate") != "0.01":
     problems.append(f"--max-error-rate={value('--max-error-rate')}")
 if "--grader-python" not in argv:
     problems.append("missing --grader-python")
+if value("--model-revision") != "deadbeef":
+    problems.append(f"--model-revision={value('--model-revision')}")
+plan_hash = value("--plan-hash")
+if not plan_hash or len(plan_hash) != 64:
+    problems.append(f"--plan-hash={plan_hash}")
 for flag in ("--suite", "--root", "--url", "--model"):
     if flag not in argv:
         problems.append(f"missing {flag}")
@@ -80,7 +85,9 @@ if problems:
     sys.exit(2)
 print(
     f"SUITE-ARGS: PASS deadline={value('--deadline-min')} "
-    f"grader={value('--grader-python')} aa_speed={value('--aa-output-speed')}"
+    f"grader={value('--grader-python')} plan_hash={plan_hash} "
+    f"revision={value('--model-revision')} "
+    f"subset={value('--task-subset')} aa_speed={value('--aa-output-speed')}"
 )
 out = argv[argv.index("--out") + 1]
 os.makedirs(out, exist_ok=True)
@@ -90,6 +97,9 @@ if os.environ.get("AA_SUITE_NOT_RUN"):
     sys.exit(0)
 if os.environ.get("AA_SUITE_INVALID"):
     print(open("/w/fixtures/suite-invalid.txt").read(), end="")
+    sys.exit(0)
+if os.environ.get("AA_SUITE_C1_ONLY"):
+    print(open("/w/fixtures/suite-c1-only.txt").read(), end="")
     sys.exit(0)
 if os.environ.get("AA_SUITE_HIGH_RATE"):
     sys.exit(3)
@@ -129,6 +139,7 @@ with open(os.path.join(out, "summary.json"), "w") as handle:
         {
             "endpoint_error_rate": rate,
             "client_invalid_rate": client,
+            "concurrency": int(value("--concurrency")),
             "failed_sessions": 1 if rate or client else 0,
         },
         handle,
@@ -138,12 +149,15 @@ if os.environ.get("AA_STEP_SLEEP"):
     time.sleep(float(os.environ["AA_STEP_SLEEP"]))
 if os.environ.get("AA_REPLAY_HIGH_RATE") and not os.environ.get("AA_STEP_FAIL"):
     sys.exit(3)
+if os.environ.get("AA_REPLAY_FAIL_C") == value("--concurrency"):
+    sys.exit(1)
 sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "replay" else 0)
 """
 
 SWEEP = """\
 import os, sys, time
 
+print("SWEEP-PRICE:", os.environ.get("SUPERINFER_PRICE_PER_HOUR"))
 out = sys.argv[sys.argv.index("--out") + 1]
 os.makedirs(out, exist_ok=True)
 open(os.path.join(out, "summary.json"), "w").write(
@@ -203,6 +217,21 @@ PLAN = {
     "self_destruct": True,
     "max_error_rate": 0.01,
     "extra": [{"name": "real160-p95"}],
+    "sampling": {"temperature": 0.6, "top_p": 1.0},
+    "aa": {
+        "concurrency": [1, 4, 10],
+        "headline_concurrency": [1, 10],
+        "workloads": [
+            {"id": "1k", "input_len": 1000, "output_len": 1000, "num_prompts": 32},
+            {"id": "10k", "input_len": 10000, "output_len": 1500, "num_prompts": 16},
+            {
+                "id": "100k",
+                "input_len": 100000,
+                "output_len": 2000,
+                "num_prompts": 16,
+            },
+        ],
+    },
     "serve": {
         "_benchmark_name": "fixture-tp4",
         "model": "test-model",
@@ -234,7 +263,7 @@ WORKLOADS = ["math", "science"]
 def suite_fixture(**overrides: bool) -> str:
     rows = []
     for name in WORKLOADS:
-        for concurrency in (1, 10):
+        for concurrency in (overrides.get("concurrency", 10),):
             row = {
                 "workload": name,
                 "concurrency": concurrency,
@@ -376,15 +405,45 @@ def work(tmp_path, rehearsal_image):
     (repo / "tools/benchsuite/run_suite.py").write_text(SUITE)
     (repo / "tools/benchsuite/replay_traces.py").write_text(REPLAY)
     (repo / "tools/benchsuite/suite.json").write_text(
-        json.dumps({"workloads": [{"name": name} for name in WORKLOADS]}) + "\n"
+        json.dumps(
+            {
+                "workloads": [{"name": name} for name in WORKLOADS],
+                "profiles": {
+                    "aa": {
+                        "temperature": 0.6,
+                        "top_p": 1,
+                        "reasoning_effort": "max",
+                        "max_tokens": 65536,
+                    }
+                },
+            }
+        )
+        + "\n"
     )
     (repo / "tools/sweep/run_plan.py").write_text(SWEEP)
     (repo / "tools/sweep/plan.json").write_text(json.dumps(PLAN) + "\n")
+    (repo / "tools/benchsuite/data").mkdir(parents=True)
+    (repo / "tools/benchsuite/data/task-subset-aa-session.json").write_text(
+        json.dumps(
+            {"schema_version": 1, "workloads": {name: [0] for name in WORKLOADS}}
+        )
+        + "\n"
+    )
     fixtures = root / "fixtures"
     fixtures.mkdir()
     (fixtures / "suite-ok.txt").write_text(suite_fixture())
     (fixtures / "suite-notrun.txt").write_text(suite_fixture(not_run=True))
     (fixtures / "suite-invalid.txt").write_text(suite_fixture(status="INVALID"))
+    (fixtures / "suite-c1-only.txt").write_text(suite_fixture(concurrency=1))
+    (fixtures / "task-subset.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workloads": {name: [0] for name in WORKLOADS},
+            }
+        )
+        + "\n"
+    )
     (fixtures / "replay-ok.txt").write_text(replay_fixture())
     (fixtures / "sweep-ok.txt").write_text(sweep_fixture())
     venv_bin = root / "venv/bin"
@@ -440,6 +499,7 @@ def docker_env(work: SimpleNamespace, **extra: str) -> list[str]:
         "VENV_PY": "/w/venv/bin/python",
         "AA_GRADER_PY": "/w/venv/bin/python",
         "AA_PROBE_PATH": "/w/repo",
+        "AA_RENTED_DPH": "29.39",
         "AA_DEADLINE_EPOCH": str(int(time.time()) + 3600),
         "AA_PULLED_TRIES": "0",
         "AA_HEALTH_TRIES": "20",
@@ -489,8 +549,11 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
         "serve.log",
         "serve_flags.log",
         "sweep/summary.json",
-        "agentic-replay/summary.json",
+        "agentic-replay-c1/summary.json",
+        "agentic-replay-c10/summary.json",
         "suite/summary.json",
+        "gpu-util.csv",
+        "run-metadata.json",
     ):
         assert (evidence / rel).is_file(), rel
     order = [
@@ -499,17 +562,73 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
         result.stdout.index("STEP: serve_flags PASS"),
         result.stdout.index("STEP: sweep PASS"),
         result.stdout.index("STEP: serve2 PASS"),
-        result.stdout.index("STEP: replay PASS"),
+        result.stdout.index("STEP: replay_c1 PASS"),
+        result.stdout.index("STEP: replay_c10 PASS"),
         result.stdout.index("STEP: suite PASS"),
     ]
     assert order == sorted(order)
     assert "REMOTE: DONE" in result.stdout
     assert (work.data / "evidence.tgz").is_file()
+    # The sweep is priced with the actual rented rate for the scorecard.
+    assert "SWEEP-PRICE: 29.39" in result.stdout
+    # The suite runs one c=10 pass.
+    assert "SUITE-ARGS: FAIL" not in result.stdout
     # The launcher server got the plan's flags and the superinfer shim.
     assert "FLAG-PROBE: PASS" in result.stdout
     assert "SERVE-CONFIG: args=" in result.stdout
     assert "SUITE-ARGS: PASS deadline=" in result.stdout
     assert "grader=/w/venv/bin/python" in result.stdout
+    # Diagnostic sampling ran and reached the evidence.
+    assert "GPU-UTIL: sampling" in result.stdout
+    assert "NVIDIA H200" in (work.data / "evidence/gpu-util.csv").read_text()
+    metadata = json.loads((work.data / "evidence/run-metadata.json").read_text())
+    assert metadata["node_usd_per_hour"] == 29.39
+    assert metadata["rented_usd_per_hour"] == 29.39
+    assert metadata["model"] == "test-model"
+    assert metadata["model_revision"] == "deadbeef"
+    assert len(metadata["plan"]["sha256"]) == 64
+    assert len(metadata["serving"]["sha256"]) == 64
+    assert metadata["task_rows"] == "suite/tasks.jsonl"
+    assert metadata["gpu_util"] == "gpu-util.csv"
+    assert metadata["sampling"]["temperature"] == 0.6
+    assert metadata["suite_profile"]["max_tokens"] == 65536
+    assert metadata["sampling_profile"]["suite"]["name"] == "aa"
+    assert len(metadata["suite_hash"]) == 64
+    suite_line = next(
+        line for line in result.stdout.splitlines() if "SUITE-ARGS: PASS" in line
+    )
+    assert (
+        "subset=/w/repo/tools/benchsuite/data/task-subset-aa-session.json" in suite_line
+    )
+    plan_hash = suite_line.split("plan_hash=")[1].split()[0]
+    assert len(plan_hash) == 64
+    assert metadata["plan_hash"] == plan_hash
+    assert metadata["plan"]["sha256"] == plan_hash
+    assert metadata["replay_concurrencies"] == [1, 10]
+    assert [cell["workload"] for cell in metadata["sweep_cells"]][:1] == ["1k"]
+    assert metadata["labels"]["gpu_util"].startswith("diagnostic")
+    # A 60-minute deadline cannot cover the diagnostics after reserving the
+    # suite minimum, so the c=4 cells are dropped from the executed plan.
+    assert "SWEEP-PLAN: diagnostic_cells=dropped" in result.stdout
+    assert {cell["concurrency"] for cell in metadata["sweep_cells"]} == {1, 10}
+
+
+def test_diagnostic_sweep_cells_run_when_the_budget_leaves_room(work, rehearsal_image):
+    result = run_remote(
+        work,
+        {
+            "AA_DEADLINE_EPOCH": str(int(time.time()) + 7200),
+            "AA_REPLAY_RESERVE_MIN": "0",
+            "AA_SUITE_MIN_MIN": "0",
+            "AA_TEARDOWN_MIN": "0",
+            "AA_HEADLINE_SWEEP_MIN": "1",
+            "AA_DIAGNOSTIC_SWEEP_MIN": "1",
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SWEEP-PLAN: diagnostic_cells=kept" in result.stdout
+    metadata = json.loads((work.data / "evidence/run-metadata.json").read_text())
+    assert {cell["concurrency"] for cell in metadata["sweep_cells"]} == {1, 4, 10}
 
 
 def test_the_suite_deadline_is_the_remaining_budget_minus_margin(work, rehearsal_image):
@@ -529,11 +648,16 @@ def test_a_failed_measurement_does_not_stop_the_others(work, rehearsal_image):
     assert result.returncode != 0
     assert status(work) == "1"
     assert "STEP: sweep FAIL rc=1" in result.stdout
-    assert "STEP: replay PASS" in result.stdout
+    assert "STEP: replay_c1 PASS" in result.stdout
+    assert "STEP: replay_c10 PASS" in result.stdout
     assert "STEP: suite PASS" in result.stdout
     assert "REMOTE: MEASUREMENT-FAILED sweep(rc=1)" in result.stdout
     evidence = work.data / "evidence"
-    for rel in ("sweep/summary.json", "agentic-replay/summary.json"):
+    for rel in (
+        "sweep/summary.json",
+        "agentic-replay-c1/summary.json",
+        "agentic-replay-c10/summary.json",
+    ):
         assert (evidence / rel).is_file(), rel
 
 
@@ -541,7 +665,7 @@ def test_a_failed_suite_still_reports_the_earlier_measurements(work, rehearsal_i
     result = run_remote(work, {"AA_STEP_FAIL": "suite"})
     assert result.returncode != 0
     assert status(work) == "1"
-    assert "STEP: replay PASS" in result.stdout
+    assert "STEP: replay_c1 PASS" in result.stdout
     assert "STEP: suite FAIL rc=1" in result.stdout
 
 
@@ -608,6 +732,14 @@ def test_a_not_run_suite_fails_the_session(work, rehearsal_image):
     assert "REMOTE: MEASUREMENT-FAILED" in result.stdout
 
 
+def test_a_suite_line_at_the_wrong_concurrency_fails_the_gate(work, rehearsal_image):
+    result = run_remote(work, {"AA_SUITE_C1_ONLY": "1"})
+    assert result.returncode != 0
+    assert status(work) == "1"
+    assert "SUITE-GATE: FAIL missing" in result.stdout
+    assert "@c10" in result.stdout
+
+
 def test_an_invalid_suite_row_fails_the_session(work, rehearsal_image):
     result = run_remote(work, {"AA_SUITE_INVALID": "1"})
     assert result.returncode != 0
@@ -626,7 +758,8 @@ def test_a_high_replay_error_rate_fails_the_session(work, rehearsal_image):
     result = run_remote(work, {"AA_REPLAY_HIGH_RATE": "1"})
     assert result.returncode != 0
     assert status(work) == "1"
-    assert "STEP: replay FAIL rc=3" in result.stdout
+    assert "STEP: replay_c1 FAIL rc=3" in result.stdout
+    assert "STEP: replay_c10 FAIL rc=3" in result.stdout
     assert "STEP: suite PASS" in result.stdout
 
 
@@ -634,8 +767,18 @@ def test_a_client_invalid_replay_rate_fails_the_session(work, rehearsal_image):
     result = run_remote(work, {"AA_REPLAY_CLIENT_INVALID": "1"})
     assert result.returncode != 0
     assert status(work) == "1"
-    reason = "STEP: replay FAIL reason=endpoint_error_rate_or_client_invalid"
+    reason = "STEP: replay_c1 FAIL reason=endpoint_error_rate_or_client_invalid"
     assert reason in result.stdout
+
+
+def test_one_failing_replay_arm_does_not_skip_the_other(work, rehearsal_image):
+    result = run_remote(work, {"AA_REPLAY_FAIL_C": "1"})
+    assert result.returncode != 0
+    assert status(work) == "1"
+    assert "STEP: replay_c1 FAIL rc=1" in result.stdout
+    assert "STEP: replay_c10 PASS" in result.stdout
+    assert "STEP: suite PASS" in result.stdout
+    assert "REMOTE: MEASUREMENT-FAILED replay_c1(rc=1)" in result.stdout
 
 
 def test_a_required_flag_resolving_off_fails_before_measurement(work, rehearsal_image):
@@ -729,3 +872,31 @@ def test_the_deadman_finds_the_container_id_and_key_without_ssh_env(
     assert "DEADMAN: PASS instance=abc" in log
     calls = (work.data / "venv.log").read_text()
     assert "tool run vastai stop instance abc" in calls
+
+
+def test_a_committed_task_subset_is_passed_to_the_suite(work, rehearsal_image):
+    result = run_remote(work, {"AA_TASK_SUBSET": "/w/fixtures/task-subset.json"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = next(
+        line for line in result.stdout.splitlines() if "SUITE-ARGS: PASS" in line
+    )
+    assert "subset=/w/fixtures/task-subset.json" in line
+
+
+def test_a_missing_task_subset_fails_the_suite_without_running_it(
+    work, rehearsal_image
+):
+    result = run_remote(work, {"AA_TASK_SUBSET": "/w/missing-subset.json"})
+    assert result.returncode != 0
+    assert status(work) == "1"
+    assert "STEP: suite FAIL reason=missing-task-subset" in result.stdout
+    assert not (work.data / "evidence/suite.log").exists()
+
+
+def test_full_suite_option_drops_the_task_subset(work, rehearsal_image):
+    result = run_remote(work, {"AA_TASK_SUBSET": ""})
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = next(
+        line for line in result.stdout.splitlines() if "SUITE-ARGS: PASS" in line
+    )
+    assert "subset=None" in line
