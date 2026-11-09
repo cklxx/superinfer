@@ -557,6 +557,13 @@ def test_failed_request_without_duration_stays_zero():
     assert stats["missing_failure_durations"] == 2
 
 
+def _update_manifest(run_dir: Path, **fields) -> None:
+    path = run_dir / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest.update(fields)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
 def _rewrite_suite(run_dir: Path, mutate) -> None:
     path = run_dir / "suite" / "tasks.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -696,7 +703,27 @@ def test_cli_aa_mode(tmp_path, capsys):
     assert "A/A calibration" in capsys.readouterr().out
 
 
-def test_cli_compare_reads_aa_calibration(tmp_path):
+def test_dataset_and_subset_hashes_gate_when_recorded(tmp_path, reference):
+    baseline = make_run(tmp_path, "hash_base")
+    candidate = make_run(tmp_path, "hash_cand", speed_scale=0.5)
+    _update_manifest(baseline, dataset_hashes={"math": "a"}, task_subset_hash="s1")
+    _update_manifest(candidate, dataset_hashes={"math": "a"}, task_subset_hash="s1")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert result["metadata_gate"]["status"] == "PASS"
+    _update_manifest(candidate, task_subset_hash="s2")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert result["metadata_gate"]["status"] == "FAIL"
+    assert "task_subset_hash differs" in result["metadata_gate"]["reason"]
+    _update_manifest(candidate, dataset_hashes={"math": "b"}, task_subset_hash="s1")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert "dataset_hashes differs" in result["metadata_gate"]["reason"]
+    manifest_path = candidate / "manifest.json"
+    candidate_manifest = json.loads(manifest_path.read_text())
+    candidate_manifest.pop("task_subset_hash")
+    manifest_path.write_text(json.dumps(candidate_manifest), encoding="utf-8")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    assert "task_subset_hash missing" in result["metadata_gate"]["reason"]
+
     baseline = make_run(tmp_path, "cli_margin_base")
     candidate = make_run(tmp_path, "cli_margin_cand", speed_scale=0.5)
     calibration_path = tmp_path / "calibration.json"
