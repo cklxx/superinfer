@@ -175,7 +175,14 @@ sys.exit(1 if os.environ.get("AA_STEP_FAIL") == "sweep" else 0)
 VLLM = """\
 #!/usr/bin/env bash
 if [ "${1:-}" = serve ]; then
+  ENABLE_CACHED=0
+  for arg in "$@"; do
+    [ "$arg" = "--enable-prompt-tokens-details" ] && ENABLE_CACHED=1
+  done
+  export ENABLE_CACHED
   exec python3 - <<'PY'
+import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class H(BaseHTTPRequestHandler):
@@ -183,6 +190,21 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(size)
+        usage = {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}
+        if os.environ.get("ENABLE_CACHED") == "1":
+            usage["prompt_tokens_details"] = {"cached_tokens": 4}
+        data = json.dumps(
+            {"choices": [{"message": {"content": "ok"}}], "usage": usage}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def log_message(self, *args):
         pass
@@ -251,6 +273,7 @@ PLAN = {
         "speculative_config": '{"method": "dspark", "rejection_sample_method": '
         '"standard"}',
         "max_model_len": 1048576,
+        "enable_prompt_tokens_details": True,
     },
     "serving": {
         "name": "fixture-tp4",
@@ -473,6 +496,9 @@ def work(tmp_path, rehearsal_image):
     data = root / "data"
     data.mkdir()
     (data / "tokenizer.json").write_text("{}\n")
+    # The launcher starts the deadman before the remote script; the rehearsal
+    # runs the remote alone, so stand in for its ARMED line.
+    (data / "deadman.log").write_text("DEADMAN: ARMED instance=test until=0\n")
     (data / "serve_config.py").write_bytes(SERVE_CONFIG.read_bytes())
     deadman = subprocess.run(
         ["bash", str(LAUNCHER), "--print-deadman"],
@@ -568,12 +594,16 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
         "suite/summary.json",
         "gpu-util.csv",
         "run-metadata.json",
+        "cache_probe.log",
     ):
         assert (evidence / rel).is_file(), rel
+    assert "STEP: cache_probe PASS" in result.stdout
+    assert "DEADMAN: ARMED confirmed" in result.stdout
     order = [
         result.stdout.index("STEP: node_check PASS"),
         result.stdout.index("STEP: serve PASS"),
         result.stdout.index("STEP: serve_flags PASS"),
+        result.stdout.index("STEP: cache_probe PASS"),
         result.stdout.index("STEP: sweep PASS"),
         result.stdout.index("STEP: serve2 PASS"),
         result.stdout.index("STEP: replay_c1 PASS"),
@@ -625,6 +655,22 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
     # suite minimum, so the c=4 cells are dropped from the executed plan.
     assert "SWEEP-PLAN: diagnostic_cells=dropped" in result.stdout
     assert {cell["concurrency"] for cell in metadata["sweep_cells"]} == {1, 10}
+
+
+def test_a_skipped_deadman_stops_the_session_before_measurement(work, rehearsal_image):
+    # A deadman that cannot resolve the instance id/key (DEADMAN: SKIP) leaves a
+    # killed launcher unable to stop billing; the remote must refuse to measure.
+    (work.data / "deadman.log").write_text(
+        "DEADMAN: SKIP cid=missing key=missing\n", encoding="utf-8"
+    )
+    result = run_remote(
+        work,
+        {"AA_DEADMAN_TRIES": "1", "AA_DEADMAN_WAIT": "0", "AA_HEALTH_TRIES": "1"},
+    )
+    assert result.returncode != 0
+    assert "DEADMAN: SKIP-OBSERVED" in result.stdout
+    assert "STEP: deadman FAIL reason=not-armed" in result.stdout
+    assert "STEP: sweep start" not in result.stdout
 
 
 def test_diagnostic_sweep_cells_run_when_the_budget_leaves_room(work, rehearsal_image):
@@ -887,6 +933,65 @@ def test_the_deadman_reports_fail_when_the_api_rejects_the_stop(work, rehearsal_
     log = (work.data / "deadman.log").read_text()
     assert "DEADMAN: PASS" not in log
     assert "DEADMAN: FAIL instance=abc" in log
+
+
+def test_the_deadman_reads_the_container_id_from_pid1_environ(work, rehearsal_image):
+    # Vast does not always create /root/.vast_containerlabel. `docker exec`
+    # does not inherit PID 1's environment, so the id and key can only come
+    # from /proc/1/environ — the real box's situation.
+    name = f"aa-rehearsal-deadman-{os.getpid()}"
+    started = subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            "-v",
+            f"{work.root}:/w",
+            "-v",
+            f"{work.data}:/data",
+            "-e",
+            "CONTAINER_ID=abc",
+            "-e",
+            "CONTAINER_API_KEY=secret",
+            IMAGE,
+            "sleep",
+            "infinity",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert started.returncode == 0, started.stderr
+    try:
+        result = subprocess.run(
+            ["docker", "exec", name, "bash", "/data/deadman.sh", "0"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    log = (work.data / "deadman.log").read_text()
+    assert "DEADMAN: ARMED instance=abc" in log
+    assert "DEADMAN: PASS instance=abc" in log
+
+
+def test_a_server_without_prompt_token_details_fails_before_measurement(
+    work, rehearsal_image
+):
+    plan_path = work.root / "repo/tools/sweep/plan.json"
+    plan = json.loads(plan_path.read_text())
+    plan["serve"].pop("enable_prompt_tokens_details", None)
+    plan_path.write_text(json.dumps(plan))
+    result = run_remote(work)
+    assert result.returncode != 0
+    assert "CACHE-PROBE: FAIL reason=no-prompt-tokens-details" in result.stdout
+    assert "STEP: cache_probe FAIL" in result.stdout
+    assert "STEP: sweep start" not in result.stdout
 
 
 def test_the_deadman_finds_the_container_id_and_key_without_ssh_env(

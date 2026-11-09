@@ -194,8 +194,10 @@ DESTROYED=0
 DESTROYED_SAID=0
 CLEANUP_DONE=0
 CREATE_ATTEMPTED=0
-ORPHANS_DESTROYED=0
+KNOWN_IDS=""
 DESTROY_ISSUED=0
+LABEL_RETRIES=${AA_LABEL_RETRIES:-3}
+LABEL_WAIT=${AA_LABEL_WAIT:-5}
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
@@ -212,12 +214,14 @@ SSH_FAIL_LIMIT=${AA_SSH_FAIL_LIMIT:-5}
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o ConnectTimeout=10 -o ServerAliveInterval=30)
 SCP_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-  -o ConnectTimeout=10)
+  -o ConnectTimeout=10 -o ServerAliveInterval=30)
 
 # Test seams: all are ignored unless set, and none change the default schedule.
 POLL_SECONDS=${AA_POLL_SECONDS:-20}
 WATCHDOG_SECONDS=${AA_WATCHDOG_SECONDS:-$((MAX_MIN * 60))}
-DEADLINE_SECONDS=${AA_DEADLINE_SECONDS:-$(((MAX_MIN - 2) * 60))}
+# The poll ends just before the deadman fires. AA_DEADLINE_SECONDS is a test
+# seam that overrides the HARD_DEADLINE-based default.
+DEADLINE_SECONDS=${AA_DEADLINE_SECONDS:-}
 SSH_URL_RETRIES=${AA_SSH_URL_RETRIES:-90}
 SSH_URL_WAIT=${AA_SSH_URL_WAIT:-10}
 # ~5 minutes from "running" to a usable ssh, then this host is bad (exit 6).
@@ -228,7 +232,10 @@ SSH_READY_WAIT=${AA_SSH_READY_WAIT:-10}
 REMOTE_START_GRACE=${AA_REMOTE_START_GRACE:-120}
 BAD_HOSTS="$OUT_ROOT/bad-hosts.txt"
 
+# "yes" when the id is still listed, "no" when the listing proves it gone, and
+# empty when the listing itself failed (never treat that as proof).
 still_listed() {
+  local id=${1:-$INSTANCE_ID}
   vastai show instances --raw 2>/dev/null | python3 -c '
 import json
 import sys
@@ -238,14 +245,19 @@ try:
 except Exception:
     sys.exit(2)
 print("yes" if any(str(row.get("id")) == sys.argv[1] for row in rows) else "no")
-' "$INSTANCE_ID"
+' "$id"
 }
 
+# Verify every known id is gone; print the one CLEANUP: DESTROYED line.
 check_gone() {
-  local listed i
+  local ids=${1:-$INSTANCE_ID} listed all id i
   for i in 1 2 3; do
-    listed=$(still_listed || true)
-    if [ "$listed" = "no" ]; then
+    all=1
+    for id in $ids; do
+      listed=$(still_listed "$id" || true)
+      [ "$listed" = "no" ] || all=0
+    done
+    if [ "$all" = 1 ]; then
       DESTROYED=1
       DESTROYED_SAID=1
       echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
@@ -254,7 +266,7 @@ check_gone() {
     sleep 2
   done
   DESTROYED=0
-  echo "CLEANUP: LEAKED instance=$INSTANCE_ID (still listed: ${listed:-unknown})" >&2
+  echo "CLEANUP: LEAKED instance=$INSTANCE_ID (still listed: $ids)" >&2
   return 1
 }
 
@@ -365,24 +377,37 @@ cleanup() {
   # (stdout may be redirected to the remote-script file).
   if [ "$CONFIRM" = 1 ] || [ "$CREATED" = 1 ]; then
     if [ "$CREATE_ATTEMPTED" = 1 ]; then
-      ids=$(lookup_label_ids)
+      ids=""
+      for attempt in $(seq 1 "$LABEL_RETRIES"); do
+        ids=$(lookup_label_ids)
+        [ -n "$ids" ] && break
+        [ -n "$INSTANCE_ID" ] && break
+        [ "$attempt" -eq "$LABEL_RETRIES" ] || sleep "$LABEL_WAIT"
+      done
       if [ -z "$INSTANCE_ID" ]; then
         INSTANCE_ID=$(printf '%s\n' "$ids" | head -1)
         [ -n "$INSTANCE_ID" ] && CREATED=1
       fi
+      KNOWN_IDS=$(printf '%s\n%s\n%s\n' "$KNOWN_IDS" "$INSTANCE_ID" "$ids" |
+        sed '/^$/d' | sort -u | tr '\n' ' ')
     fi
-    if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$ORPHANS_DESTROYED" = 0 ] &&
-      [ "$DESTROY_ISSUED" = 0 ]; then
-      printf '+ vastai destroy instance %s -y (cleanup)\n' "$INSTANCE_ID"
-      if vastai destroy instance "$INSTANCE_ID" -y; then
-        : # the show-instances check below decides DESTROYED vs LEAKED
-      else
-        echo "DESTROY: command failed; checking the listing" >&2
-      fi
-      check_gone || rc=5
+    if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$DESTROY_ISSUED" = 0 ]; then
+      # A failed create may already have issued destroys; only the listing is
+      # proof. Destroy every known id unless it is confirmed gone.
+      ids=${KNOWN_IDS:-$INSTANCE_ID}
+      for id in $ids; do
+        [ "$(still_listed "$id" || true)" = "no" ] && continue
+        printf '+ vastai destroy instance %s -y (cleanup)\n' "$id"
+        if vastai destroy instance "$id" -y; then
+          : # the show-instances check below decides DESTROYED vs LEAKED
+        else
+          echo "DESTROY: command failed; checking the listing" >&2
+        fi
+      done
+      check_gone "$ids" || rc=5
     elif [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ]; then
-      # The create-error path already issued the destroy; only verify it.
-      check_gone || rc=5
+      # The destroy was already issued before cleanup; only verify it.
+      check_gone "${KNOWN_IDS:-$INSTANCE_ID}" || rc=5
     elif [ "$CREATED" = 1 ]; then
       # check_gone already printed the single CLEANUP: DESTROYED line.
       [ "$DESTROYED_SAID" = 1 ] || echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
@@ -456,12 +481,13 @@ UNTIL=${1:?usage: deadman.sh EPOCH [CONTAINER_ID]}
 CID=${2:-}
 mkdir -p /data
 exec >>/data/deadman.log 2>&1
-now=$(date +%s)
-if [ "$now" -lt "$UNTIL" ]; then
-  sleep $((UNTIL - now))
-fi
-echo "DEADMAN: fire at $(date -u +%FT%TZ) until=$UNTIL"
+# Resolve the instance id and key up front and say ARMED or SKIP immediately:
+# the remote refuses to start measuring unless this is ARMED. Vast does not
+# always create /root/.vast_containerlabel, but PID 1's environ carries both.
 cid=${CID:-${CONTAINER_ID:-}}
+if [ -z "$cid" ] && [ -r /proc/1/environ ]; then
+  cid=$(tr '\0' '\n' </proc/1/environ | sed -n 's/^CONTAINER_ID=//p' | head -1)
+fi
 if [ -z "$cid" ] && [ -r /root/.vast_containerlabel ]; then
   cid=$(sed 's/^C\.//' /root/.vast_containerlabel)
 fi
@@ -475,10 +501,20 @@ if [ -z "$cid" ] || [ -z "$ckey" ]; then
   echo "DEADMAN: SKIP cid=${cid:-missing} key=$([ -n "$ckey" ] && echo present || echo missing)"
   exit 1
 fi
+echo "DEADMAN: ARMED instance=$cid until=$UNTIL"
+now=$(date +%s)
+if [ "$now" -lt "$UNTIL" ]; then
+  sleep $((UNTIL - now))
+fi
+echo "DEADMAN: fire at $(date -u +%FT%TZ) until=$UNTIL"
 UV=/data/venv.dl/uv/uv
 if [ ! -x "$UV" ]; then
   curl -LsSf https://astral.sh/uv/install.sh |
     env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
+fi
+if [ ! -x "$UV" ]; then
+  echo "DEADMAN: FAIL instance=$cid reason=no-uv"
+  exit 1
 fi
 # vastai exits 0 even when the API answers success:false, so the exit code is
 # not evidence. The CLI prints "stopping instance <id>." only when the stop was
@@ -553,6 +589,8 @@ ok = [
     and str(row.get("geolocation", "")).strip().upper() != "CN"
     and str(row.get("machine_id", "")) not in exclude
     and row.get("rentable", True)
+    and row.get("dph_total") is not None
+    and float(row.get("dph_total") or 0) > 0
     and float(row.get("disk_space", 0) or 0) >= disk_gb
 ]
 ok.sort(key=lambda row: float(row["dph_total"]))
@@ -615,6 +653,9 @@ printf '%s\n' "\$\$" >/data/run-remote.pid
 stop_onbox() {
   local cid ckey
   cid=\${CONTAINER_ID:-}
+  if [ -z "\$cid" ] && [ -r /proc/1/environ ]; then
+    cid=\$(tr '\0' '\n' </proc/1/environ | sed -n 's/^CONTAINER_ID=//p' | head -1)
+  fi
   if [ -z "\$cid" ] && [ -r /root/.vast_containerlabel ]; then
     cid=\$(sed 's/^C\.//' /root/.vast_containerlabel)
   fi
@@ -907,8 +948,9 @@ PYFREEZE
 # The base image has no python3; everything below that needs it runs after the
 # setup block (or the rehearsal's venv shim is on PATH).
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
-  apt-get update -qq
-  apt-get install -y -qq python3 python3.12-dev gcc libc6-dev curl ca-certificates git
+  timeout 300 apt-get update -qq
+  timeout 900 apt-get install -y -qq python3 python3.12-dev gcc libc6-dev \
+    curl ca-certificates git
   if [ ! -x /data/venv.dl/uv/uv ]; then
     curl -LsSf https://astral.sh/uv/install.sh |
       env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
@@ -916,7 +958,7 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
   # Every tee below captures its command's rc explicitly: with pipefail, a
   # failing command would otherwise abort before the STEP FAIL line is printed.
   rc=0
-  superinfer/align/runtime_venv.sh /data/venv 2>&1 |
+  timeout 900 superinfer/align/runtime_venv.sh /data/venv 2>&1 |
     tee "\$EVIDENCE/runtime_venv.log" || rc=\$?
   if [ "\$rc" -ne 0 ] ||
     ! grep -q '^RUNTIME-VENV PASS' "\$EVIDENCE/runtime_venv.log"; then
@@ -935,15 +977,15 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     { echo "STEP: pandas FAIL reason=no-runtime-lock-constraints"; exit 1; }
   rc=0
   printf 'pandas==2.2.3\n' |
-    "\$UVBIN" pip compile --python /data/venv/bin/python \
+    timeout 300 "\$UVBIN" pip compile --python /data/venv/bin/python \
       --constraint /data/runtime-constraints.txt --generate-hashes \
       -o /data/pandas.lock - || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=compile rc=\$rc"; exit 1; }
   rc=0
-  "\$UVBIN" pip install -q --python /data/venv/bin/python --require-hashes \
+  timeout 600 "\$UVBIN" pip install -q --python /data/venv/bin/python --require-hashes \
     -r /data/pandas.lock || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=install rc=\$rc"; exit 1; }
-  "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
+  timeout 60 "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
   rc=0
   /data/venv/bin/python /data/freeze_check.py /data/runtime-freeze.before \
     /data/runtime-freeze.after | tee "\$EVIDENCE/venv-freeze.log" || rc=\$?
@@ -962,18 +1004,18 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     { echo "STEP: grader FAIL reason=pytest-not-in-runtime-lock"; exit 1; }
   rc=0
   printf 'numpy==2.2.6\npytest\n' |
-    "\$UVBIN" pip compile --python /data/grader-venv/bin/python \
+    timeout 300 "\$UVBIN" pip compile --python /data/grader-venv/bin/python \
       --constraint /data/grader-constraints.txt --generate-hashes \
       -o /data/grader.lock - || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=compile rc=\$rc"; exit 1; }
   rc=0
-  "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
+  timeout 600 "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
     --require-hashes -r /data/grader.lock || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=install rc=\$rc"; exit 1; }
   # The on-box stop path runs this exact CLI; a floating version made its
   # success:false handling untestable.
   export VASTAI_NO_UPDATE_CHECK=1
-  if "\$UVBIN" tool install --quiet "vastai==\$VASTAI_VERSION" 2>/dev/null; then
+  if timeout 300 "\$UVBIN" tool install --quiet "vastai==\$VASTAI_VERSION" 2>/dev/null; then
     VASTAI_ACTUAL=\$("\$UVBIN" tool run vastai --version 2>/dev/null | head -1 || true)
     [ -n "\$VASTAI_ACTUAL" ] || VASTAI_ACTUAL="vastai==\$VASTAI_VERSION"
     printf '%s\n' "\$VASTAI_ACTUAL" >/data/vastai-cli-version.txt
@@ -1012,6 +1054,27 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     exit 1
   fi
 fi
+
+# The on-box deadman must have resolved the instance id and key before any GPU
+# time: a SKIP means a dead launcher cannot stop billing.
+DEADMAN_LOG=\${AA_DEADMAN_LOG:-/data/deadman.log}
+DEADMAN_ARMED=0
+for _ in \$(seq 1 "\${AA_DEADMAN_TRIES:-30}"); do
+  if grep -q '^DEADMAN: SKIP' "\$DEADMAN_LOG" 2>/dev/null; then
+    echo "DEADMAN: SKIP-OBSERVED"
+    break
+  fi
+  if grep -q '^DEADMAN: ARMED' "\$DEADMAN_LOG" 2>/dev/null; then
+    DEADMAN_ARMED=1
+    break
+  fi
+  sleep "\${AA_DEADMAN_WAIT:-2}"
+done
+if [ "\$DEADMAN_ARMED" -ne 1 ]; then
+  echo "STEP: deadman FAIL reason=not-armed log=\$DEADMAN_LOG"
+  exit 1
+fi
+echo "DEADMAN: ARMED confirmed"
 
 run_step() {
   local name=\$1 rc=0
@@ -1053,7 +1116,7 @@ start_serving() {
       >>"\$EVIDENCE/serve.log" 2>&1 &
   fi
   SERVE_PID=\$!
-  for _ in \$(seq 1 \${AA_HEALTH_TRIES:-720}); do
+  for _ in \$(seq 1 \${AA_HEALTH_TRIES:-300}); do
     if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:\$PORT/health" 2>/dev/null; then
       echo "serve: ready pid=\$SERVE_PID"
       return 0
@@ -1154,7 +1217,8 @@ if bad:
 Path("/data/model-path").write_text(str(path) + "\n")
 print("WEIGHTS-HASH: PASS")
 PY
-  run_step weights "\$VENV_PY" /data/weights_check.py "\$MODEL_ID" "\$MODEL_REV" "\$HF_HOME_DIR"
+  run_step weights timeout 1800 "\$VENV_PY" /data/weights_check.py \
+    "\$MODEL_ID" "\$MODEL_REV" "\$HF_HOME_DIR"
   grep -q '^WEIGHTS-HASH: PASS' "\$EVIDENCE/weights.log" ||
     { echo "STEP: weights FAIL reason=no-pass"; exit 1; }
 fi
@@ -1194,6 +1258,68 @@ if off:
 print("FLAG-PROBE: PASS")
 PYPROBE
 
+# The second turn of a two-turn chat shares a long prefix with the first. It
+# must report a prompt-cache hit in usage.prompt_tokens_details.cached_tokens;
+# without --enable-prompt-tokens-details the server omits the field, and the
+# scorecard's cache-hit input would silently be NO-DATA. This fails the serve
+# check before any measurement runs.
+cat >/data/cache_probe.py <<'PYCACHE'
+import json
+import sys
+import urllib.request
+
+base = sys.argv[1].rstrip("/")
+model = sys.argv[2]
+prefix = "Shared cache preflight system prompt. " * 400
+
+
+def ask(messages):
+    body = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": 4,
+        "temperature": 0,
+        "stream": False,
+    }
+    request = urllib.request.Request(
+        base + "/v1/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return json.load(response)
+
+
+system = {"role": "system", "content": prefix}
+first_user = {"role": "user", "content": "First turn."}
+first = ask([system, first_user])
+reply = (first.get("choices") or [{}])[0].get("message") or {}
+second = ask(
+    [
+        system,
+        first_user,
+        {"role": "assistant", "content": reply.get("content") or ""},
+        {"role": "user", "content": "Second turn."},
+    ]
+)
+usage = second.get("usage") or {}
+details = usage.get("prompt_tokens_details")
+if not isinstance(details, dict) or "cached_tokens" not in details:
+    print(
+        "CACHE-PROBE: FAIL reason=no-prompt-tokens-details "
+        "(serve needs --enable-prompt-tokens-details)"
+    )
+    sys.exit(1)
+cached = int(details.get("cached_tokens") or 0)
+if cached <= 0:
+    print(
+        "CACHE-PROBE: FAIL reason=no-cached-tokens "
+        f"prompt_tokens={usage.get('prompt_tokens')}"
+    )
+    sys.exit(1)
+print(f"CACHE-PROBE: PASS cached_tokens={cached} prompt_tokens={usage.get('prompt_tokens')}")
+PYCACHE
+
 check_serve_flags() {
   PYTHONPATH="\$OUTROOT/serving/python\${AA_PROBE_PATH:+:\$AA_PROBE_PATH}" \\
     "\$VENV_PY" /data/flag_probe.py "\$SERVE_PID" "\$REQUIRED_FLAGS" \\
@@ -1228,6 +1354,11 @@ run_step serve_flags check_serve_flags ||
   { echo "STEP: serve_flags FAIL reason=flag-probe"; exit 1; }
 grep -q '^FLAG-PROBE: PASS' "\$EVIDENCE/serve_flags.log" ||
   { echo "STEP: serve_flags FAIL reason=flag-probe"; exit 1; }
+run_step cache_probe "\$VENV_PY" /data/cache_probe.py \
+  "http://127.0.0.1:\$PORT" "\$MODEL_ID" ||
+  { echo "STEP: cache_probe FAIL reason=cache-probe"; exit 1; }
+grep -q '^CACHE-PROBE: PASS' "\$EVIDENCE/cache_probe.log" ||
+  { echo "STEP: cache_probe FAIL reason=cache-probe"; exit 1; }
 
 # Teardown ownership: the launcher owns destroy. The sweep's own self_destruct
 # is an instance-scoped stop, so it is disabled in a plan copy for this run;
@@ -1238,8 +1369,12 @@ stop_serving
 # and suite. The c=4/8/16 cells are diagnostics and run only if the remaining
 # budget covers them after reserving the replay, the suite's minimum and
 # teardown. Dropping them is printed, never silent.
+# Both replay arms can consume their full deadline, so reserve 2x it for the
+# diagnostic-cell decision (a single-arm 35-minute reserve overcommitted the
+# window and could drop nothing while the replay overran it).
+REPLAY_RESERVE_MIN=\${AA_REPLAY_RESERVE_MIN:-\$((REPLAY_DEADLINE_MIN * 2))}
 "\$VENV_PY" - "\$REPO/tools/sweep/plan.json" "\$OUTROOT/sweep-plan.json" \\
-  "\$DEADLINE_EPOCH" "\${AA_REPLAY_RESERVE_MIN:-35}" "\${AA_SUITE_MIN_MIN:-120}" \\
+  "\$DEADLINE_EPOCH" "\$REPLAY_RESERVE_MIN" "\${AA_SUITE_MIN_MIN:-120}" \\
   "\${AA_TEARDOWN_MIN:-10}" "\${AA_HEADLINE_SWEEP_MIN:-20}" \\
   "\${AA_DIAGNOSTIC_SWEEP_MIN:-27}" <<'PY'
 import json
@@ -1472,7 +1607,7 @@ print_plan() {
   printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
   cost_line "$dph"
   cat <<EOF
-+ vastai search offers 'gpu_name=H200 SXM rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
++ vastai search offers 'gpu_name=H200_SXM rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
 + python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, machine_id not in bad-hosts
 + vastai show user --raw   # credit must cover dph x hard cap; cap must be <= --max-usd
 + vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw   # instance_api_key redacted before it is written
@@ -1485,11 +1620,11 @@ print_plan() {
 + git archive HEAD tools/benchsuite tools/sweep tools/notify -> $TMP/tools.tgz   # encoder ships at tools/benchsuite/vendor/, outside the vllm/ tree node_check scans
 + unpack both and check the replay inputs + tokenizer sha256 against the trace manifest   # PACK-PREFLIGHT PASS or no rental
 + ssh -p \$PORT root@\$HOST 'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
-+ scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh $HARD_DEADLINE   # on-box stop if this host dies
++ scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh $HARD_DEADLINE $INSTANCE_ID   # on-box stop if this host dies
 + scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
 + scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
-+ ssh -p \$PORT root@\$HOST "AA_DEADLINE_EPOCH=$HARD_DEADLINE nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"
++ ssh -p \$PORT root@\$HOST "AA_DEADLINE_EPOCH=$HARD_DEADLINE nohup timeout ((deadline-now)/60 - 8)m bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # ends before the deadman
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
@@ -1697,7 +1832,7 @@ then
 fi
 
 printf '+ vastai search offers ...\n'
-vastai search offers 'gpu_name=H200 SXM rentable=true driver_version>=580.0.0' \
+vastai search offers 'gpu_name=H200_SXM rentable=true driver_version>=580.0.0' \
   -o dph_total --raw >"$TMP/offers.json"
 if [ -f "$BAD_HOSTS" ]; then
   echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"
@@ -1706,6 +1841,8 @@ FILTERED=$(python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB" "$BAD_HOSTS") ||
   die "no 4x H200 SXM offer with driver >= 580, disk >= ${DISK_GB} GB outside CN"
 IFS='|' read -r OFFER_ID OFFER_DPH OFFER_NAME OFFER_DRIVER OFFER_DISK <<<"$FILTERED"
 echo "OFFER: id=$OFFER_ID dph=\$$OFFER_DPH/h gpu=$OFFER_NAME $OFFER_DRIVER $OFFER_DISK"
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$OFFER_DPH" ||
+  die "refusing an offer with dph_total <= 0 (dph=$OFFER_DPH)"
 cost_line "$OFFER_DPH" | tee "$OUT/cost.txt"
 if ! python3 - "$OFFER_DPH" "$MAX_MIN" "$MAX_USD" <<'PY'
 import sys
@@ -1803,11 +1940,19 @@ if [ -n "$CREATE_ID" ]; then
 fi
 if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ] || [ "$CREATE_RC" != 0 ]; then
   echo "CREATE: failed rc=$CREATE_RC success=$CREATE_OK; looking up label=$RUN_ID"
-  ORPHANS=$(lookup_label_ids)
-  # The destroy below is the only one for these ids: cleanup sees
-  # ORPHANS_DESTROYED and only verifies that they are gone.
-  ORPHANS_DESTROYED=1
-  for orphan in $ORPHANS; do
+  # The response id is authoritative even when the listing lags; a lost
+  # response needs the label lookup, retried with backoff. Destroy every id we
+  # know of: a listing that does not show it is not proof it is not billing.
+  ORPHANS=""
+  for attempt in $(seq 1 "$LABEL_RETRIES"); do
+    ORPHANS=$(lookup_label_ids)
+    [ -n "$ORPHANS" ] && break
+    [ -n "$INSTANCE_ID" ] && break
+    [ "$attempt" -eq "$LABEL_RETRIES" ] || sleep "$LABEL_WAIT"
+  done
+  KNOWN_IDS=$(printf '%s\n%s\n%s\n' "$INSTANCE_ID" "$CREATE_ID" "$ORPHANS" |
+    sed '/^$/d' | sort -u | tr '\n' ' ')
+  for orphan in $KNOWN_IDS; do
     echo "DESTROY-ORPHAN: $orphan"
     vastai destroy instance "$orphan" -y || true
   done
@@ -1815,16 +1960,21 @@ if [ "$CREATE_OK" != "true" ] || [ -z "$CREATE_ID" ] || [ "$CREATE_RC" != 0 ]; t
     INSTANCE_ID=$(printf '%s\n' "$ORPHANS" | head -1)
     CREATED=1
   fi
-  die "create failed (rc=$CREATE_RC success=$CREATE_OK); any label instance was destroyed"
+  [ -n "$INSTANCE_ID" ] && CREATED=1
+  die "create failed (rc=$CREATE_RC success=$CREATE_OK); known instance ids were destroyed"
 fi
+KNOWN_IDS=$INSTANCE_ID
 echo "INSTANCE: id=$INSTANCE_ID"
 note "instance=$INSTANCE_ID created"
 
-(
-  sleep "$WATCHDOG_SECONDS"
-  printf 'WATCHDOG: destroy instance=%s at %s\n' "$INSTANCE_ID" "$(date -u +%FT%TZ)"
-  vastai destroy instance "$INSTANCE_ID" -y
-) >>"$OUT/local.log" 2>&1 &
+# nohup: the watchdog must survive the launcher's terminal/ssh session going
+# away; only the explicit kill after a confirmed destroy stops it.
+# shellcheck disable=SC2016 # expanded inside bash -c by the watchdog, not here
+nohup bash -c '
+  sleep "$1"
+  printf "WATCHDOG: destroy instance=%s at %s\n" "$2" "$(date -u +%FT%TZ)"
+  vastai destroy instance "$2" -y
+' _ "$WATCHDOG_SECONDS" "$INSTANCE_ID" >>"$OUT/local.log" 2>&1 &
 WATCHDOG_PID=$!
 disown "$WATCHDOG_PID" 2>/dev/null || true
 echo "WATCHDOG: pid=$WATCHDOG_PID hard destroy at ${MAX_MIN}m"
@@ -1842,6 +1992,7 @@ PORT=""
 URL=""
 ACTUAL=""
 INTENDED=""
+ACTUAL_DPH_CHECKED=0
 instance_state_ok() {
   INFO=$(instance_json)
   IFS='|' read -r PUB_IP PUB_PORT ACTUAL INTENDED MACHINE_ID <<<"$(printf '%s' "$INFO" |
@@ -1849,6 +2000,41 @@ instance_state_ok() {
   if [ "$ACTUAL" = "exited" ] || [ "$ACTUAL" = "stopped" ] ||
     { [ -n "$INTENDED" ] && [ "$INTENDED" != "running" ]; }; then
     bad_host_exit "$ACTUAL" "$INTENDED"
+  fi
+  # The search's dph_total is a quote; re-read the rented instance's actual
+  # rate once and re-check the cap. An over-cap instance is destroyed by the
+  # EXIT trap.
+  if [ "$ACTUAL_DPH_CHECKED" = 0 ]; then
+    ACTUAL_DPH=$(printf '%s' "$INFO" | python3 -c '
+import json
+import sys
+
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    data = {}
+value = data.get("dph_total")
+print("" if value is None else value)
+')
+    if [ -n "$ACTUAL_DPH" ]; then
+      ACTUAL_DPH_CHECKED=1
+      if ! python3 - "$ACTUAL_DPH" "$MAX_MIN" "$MAX_USD" <<'PY'
+import sys
+
+dph, minutes, cap = map(float, sys.argv[1:])
+cost = dph * minutes / 60
+print(
+    f"COST-CAP: actual ${dph:.2f}/h x {minutes:.0f}m = ${cost:.2f} "
+    + ("OK" if cost <= cap else f"OVER (--max-usd ${cap:.2f})")
+)
+sys.exit(0 if cost <= cap else 1)
+PY
+      then
+        echo "STEP: cost_cap FAIL reason=actual-dph-over-cap"
+        exit 1
+      fi
+    fi
   fi
 }
 for ((i = 0; i < SSH_URL_RETRIES; i++)); do
@@ -1898,7 +2084,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
 scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/deadman.sh" root@"$HOST":/data/deadman.sh
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "nohup bash /data/deadman.sh '$HARD_DEADLINE' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
+  "nohup bash /data/deadman.sh '$HARD_DEADLINE' '$INSTANCE_ID' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
 note "deadman started until=$HARD_DEADLINE"
 
 printf '+ scp packs, tokenizer and remote script\n'
@@ -1922,13 +2108,25 @@ scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'tar -xzf /data/pack.tgz -C /data/repo && tar -xzf /data/tools.tgz -C /data/repo'
 
-printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
+# The remote timeout is measured from this launch and must end before the
+# deadman (which counts from its own earlier start) stops the box, leaving
+# enough time to write and pull evidence.
+REMOTE_TIMEOUT_MIN=$(( (HARD_DEADLINE - $(date +%s)) / 60 - 8 ))
+[ "$REMOTE_TIMEOUT_MIN" -ge 1 ] || REMOTE_TIMEOUT_MIN=1
+printf '+ ssh launch (nohup, timeout %sm: %sm left before the deadman, minus 8m)\n' \
+  "$REMOTE_TIMEOUT_MIN" "$((REMOTE_TIMEOUT_MIN + 8))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout ${REMOTE_TIMEOUT_MIN}m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
-note "remote launched"
+note "remote launched timeout=${REMOTE_TIMEOUT_MIN}m until=$HARD_DEADLINE"
 
-DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
+if [ -n "$DEADLINE_SECONDS" ]; then
+  DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
+else
+  # Stop polling one minute before the on-box deadman fires so the evidence
+  # pull always wins the race.
+  DEADLINE=$((HARD_DEADLINE - 60))
+fi
 STATUS=""
 DEAD=0
 UNREACHABLE=0
