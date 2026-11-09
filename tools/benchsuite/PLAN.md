@@ -33,7 +33,7 @@ reviewer's power scripts (`power.py`, `n.py`, 2026-11-09).
 | a | Baseline + A/A numerics churn | is this stack a valid reference; what is the churn floor | 294.0 | 144.0 | 83.3–102.9 |
 | b | Sharded-Markov serving A/B | **dropped**: the serving chain is Blackwell-only (§3b); kernel measured separately | 0 | 0 | 0 |
 | c | Agentic replay, c=1 and c=8 (inside A) | c=1 or c=8 in the SXM session budget; is prefix reuse real | 27.0 | 13.2 | 7.7–9.5 |
-| d | AA sweep cells (on A's server) | which AA-shaped cells we can publish, and cost at c>1 | 40.1 | 19.6 | 11.4–14.0 |
+| d | AA sweep cells (on A's server) | which AA-shaped cells we can publish, and cost at c>1 | 21.0 | 10.3 | 5.9–7.3 |
 
 **$29.39/h is the rate the only offer that met our filters actually billed**
 (`docs/reports/sweep-1k-10k-100k.md` §1). The $17–21/h column is the rate from earlier
@@ -43,15 +43,15 @@ sweep block is MEASURED.
 
 Base SXM schedule (A+B, agentic and the A/A numerics sharing A's boot, the AA sweep
 sharing A's server):
-**361.1 min = 6.02 node-hours = 24.1 GPU-hours, $176.9 at $29.39/h** (or $102.3–126.4
+**342.0 min = 5.70 node-hours = 22.8 GPU-hours, $167.5 at $29.39/h** (or $96.9–119.7
 if a $17–21/h offer exists). Session C (the 4×H200 Markov A/B) is removed: the serving
 sharded chain is Blackwell-only, so on H200 both flag arms run the fused sampler and the
 A/B would be a null experiment (§3b). The 1×H200 kernel pre-gate has been paid
 (2026-11-09); it is outside the SXM total.
 
 **Funding.** The last recorded Vast credit is **$5.53 (2026-11-09, after the 1×H200
-re-times)**. The SXM A+B session ($176.9 at $29.39/h) is not fundable without a top-up of
-at least **$171.4**. At $17–21/h the top-up is **$96.8–120.9**. There is no larger
+re-times)**. The SXM A+B session ($167.5 at $29.39/h) is not fundable without a top-up of
+at least **$162.0**. At $17–21/h the top-up is **$91.4–114.2**. There is no larger
 "full" session to fund now: removing C is the 165.4-min cut.
 
 The served stack is the pinned DSpark config in `tools/sweep/plan.json`: TP4,
@@ -70,10 +70,10 @@ row is marked **NOT-AA**.
 
 | Metric | AA v3/v5 | Ours | Label |
 | --- | --- | --- | --- |
-| **Time per task** | Derived: tokens per task ÷ output speed. AA v3 covers 1K/10K/100K plus a multi-turn agentic session under sustained load, uses 5-day medians, and fails a session if any request fails | Measured: `time_per_task_s` from request send to final token (completion wall only), MEASURED(wall-clock), plus `derived_time_per_task_s` = median(tokens) ÷ median(tokens/wall), printed as DERIVED(AA-v3) only when `--aa-output-speed` is supplied; without it the derived time prints NOT-AA | **AA-shaped, not AA** — same metric and units; our tasks are one boot, not 5 days, and a failed request does not fail the cell (we report the error rate) |
-| **Cost per task** | Provider price × tokens | `cost_per_task = node_$/h × suite_elapsed / tasks` (implemented in the integrated runner from `price_node_per_hour`), where `suite_elapsed` includes the client-side checks; `GPU-h/task = time_per_task_s / 3600 × 4`. The `price_*_per_mtok` fields are the alternative $/token view and print `UNPRICED` when unset | **NOT-AA** — rented-node compute, not a provider price; c=1 unless the AA sweep supplies a c>1 point |
+| **Time per task** | Derived: **mean** tokens per task ÷ **external** output speed; the window is the mean of run medians over 5 days; a session fails if any request fails | Measured `time_per_task_s` (send → final token; for multi-step workloads it includes client-side tool execution, which AA's derived time excludes); `derived_time_per_task_s` = mean(answer+reasoning tokens) ÷ an external speed, only when `--aa-output-speed` is supplied; otherwise NOT-AA | Measured wall is AA-shaped; the derived line is AA-shaped only with an external speed. One boot, not 5 days; a failed request does not fail the cell (we report the error rate) |
+| **Cost per task** | Provider token prices × tokens (input, cached input, cache write, output), Index-weighted; the blended price uses 7:2:1 | `cost_per_task` from the suite price profile (`deepseek-v4.1-flash-1017`) is token-priced. The node rent is a separate `SUITE-COMPUTE` line = node_$/h × elapsed / tasks. Pricing **assumes the pinned revision is the 1017 release**, which is unverified | Token-priced cost is AA-shaped, not AA (our prompts and weights; the revision is unverified); `SUITE-COMPUTE` is NOT-AA |
 | **Accuracy** | AA Intelligence Index: a multi-benchmark leaderboard score | Primary: token-level numerics guard (greedy output identity + teacher-forced logprobs), §3a. Secondary: task accuracy from `accuracy_all` (endpoint failures in the denominator, AA-shaped) and `accuracy_valid` (excludes them), pooled with Cochran–Mantel–Haenszel stratified by category and interpreted against an A/A churn floor | **NOT-AA** — different purpose and scale; task accuracy is deliberately not the decision |
-| **Endpoint error rate** | AA publishes an Endpoint Error Rate; a multi-turn session counts as one request and fails if any request fails; truncation, invalid requests and safety blocks are excluded | `endpoint_error_rate = endpoint-invalid attempts / attempts`, plus `usage_missing` and `truncated`, per workload; the replay counts a session as one unit, the suite counts requests | **AA-shaped** — same idea over one boot; our counting unit differs where stated, and our window is not AA's 5 days |
+| **Endpoint error rate** | AA publishes an Endpoint Error Rate; a multi-turn session counts as one request and fails if any request fails; truncation, invalid requests and safety blocks are excluded | The replay reports `endpoint_error_rate` excluding client-invalid failures after the fix, counting a session as one unit; the suite counts requests and reports `usage_missing` / `truncated` separately | **AA-shaped** — same idea over one boot; our counting unit differs where stated, and our window is not AA's 5 days |
 
 Supporting AA metrics, for the sweep cells only:
 
@@ -87,7 +87,7 @@ Supporting AA metrics, for the sweep cells only:
 | Time to first answer token | no reasoning/answer boundary in our client | **NOT-AA** |
 | Answer tokens | usage `completion_tokens` includes reasoning; no split | **NOT-AA** |
 | Vision workload | the pinned serve is `language_model_only=true`; no image path | **NOT-AA** |
-| v3 sustained load / 5-day median / fail-on-any-request | one boot, random-token prompts, no sustained-load scenario | **NOT-AA** for a headline; shape match only |
+| v3 sustained load / 5-day median / fail-on-any-request | one boot, real-text prompt sets, no sustained-load scenario | **NOT-AA** for a headline; shape match only |
 
 **AA-AgentPerf, the more natural outside comparator.** AA-AgentPerf
 (<https://artificialanalysis.ai/hardware-inference-stack/datacenter>, accessed
@@ -102,8 +102,9 @@ agentic replay (§3c): same workload shape (multi-turn, KV-cache reuse), but we 
 time per session and per-turn TTFT/output speed, not throughput per MW (we have no power
 telemetry → **NOT-AA** for the headline) and not p25 at a chosen operating point (we can
 add p25 from the replay's per-turn records; the sweep's concurrency cells are our
-operating-point axis). The external numbers are "as reported by AA, accessed
-2026-11-09."
+operating-point axis). The external numbers (97% KV reuse, ~150/P95 ~2K output, ~372–392
+batch-1 tok/s) are a secondary source, **as reported by AA and not independently
+verified**, accessed 2026-11-09.
 
 **Agentic output volume.** The 59k figure is the AA **Intelligence Index v5 median output
 tokens per task across the whole index**, not an agentic-task number (the earlier draft
@@ -112,19 +113,20 @@ wrongly attributed it). Our recorded sessions have median 2,187 output tokens (C
 AA-AgentPerf's median ~150 / P95 ~2K output per request; our per-turn output p50 is 83
 tokens and p90 924.
 
-**Reasoning mode.** All measurements use DeepSeek V4.1 thinking mode at the served
-default reasoning effort. The agentic trace pins `thinking_mode="thinking",
-reasoning_effort="high"` in its `input_sha256`; the replay client verifies the rendered
-prompt hash, so the server must serve that mode or every turn fails closed. The suite's
-chat requests carry no reasoning field (the OpenAI chat API has no standard one), so the
-server default is the mode; record it in the run manifest. The answer-vs-reasoning token
-split is **NOT-AA**, and `completion_tokens` includes reasoning.
+**Reasoning mode and sampling.** The suite's `aa` profile always sends temperature 0.6,
+top_p 1, `reasoning_effort="max"` and `max_tokens=65,536`; the default profile keeps
+temperature 0. The sweep sends 0.6 / top_p 1 from its plan. The replay sends temperature
+0. The agentic trace pins `thinking_mode="thinking", reasoning_effort="high"` in its
+`input_sha256` and the replay verifies the rendered prompt, so the traces use **high**
+while the suite uses **max**; that difference must be stated whenever the two are
+compared. AA uses "max" effort, but the label is not formally defined and the server
+mapping is unverified. The answer-vs-reasoning token split is **NOT-AA**, and
+`completion_tokens` includes reasoning.
 
-**Timing prompt content.** Random-token prompts understate DSpark: the 2026-11-08 sweep
-measured acceptance length ~2.15 on random tokens, while real agent text measures
-3.4–4.4. The timing cells therefore use **real text** (the SWE-smith prefixes and the
-real160 corpus) at fixed 1K/10K shapes. The AA sweep's random-token cells are kept only
-for the AA shape mapping and are labelled a **DSpark lower bound**.
+**Timing prompt content.** The 2026-11-08 sweep measured acceptance length ~2.15 on
+random tokens versus 3.4–4.4 on real agent text, so the plan no longer uses
+random-token prompts: the sweep consumes the real-text `aa-prompts-*.jsonl.gz` sets, the
+replay uses the SWE-smith prefixes, and the fixed-shape timing arms are real text.
 
 **Cost examples at $29.39/h (MODEL).** A math/science task at ~900 ms is $0.0074; a
 code-edit task at ~1.75 s is $0.0143; a five-turn tool-use task at ~1.96 s is $0.0160; a
@@ -167,9 +169,13 @@ sets the plan total.
 | repo-qa-closed | `repo-qa-closed.jsonl.gz` (control) | 90 | 1 | 93 / 8,387 | 512 | 8,387 | 46,080 | 2,949,120 | 1.35 |
 | **Suite total** | | **499 tasks** | | **699 requests** | | **3,436,722** | **315,216** | **22,904,832** | **12.46** |
 
-At $29.39/h the central suite is **$6.10** of node time; at $17–21/h, $3.53–4.36. The
-cap bound is 10.6 node-hours, 42.2 GPU-hours, **$310 at $29.39/h** ($179–222 at
-$17–21/h). The cap is a stop-loss, not a budget.
+At $29.39/h the central suite is **$6.10** on the separate `SUITE-COMPUTE` node line; at $17–21/h, $3.53–4.36. The
+cap bound depends on the profile. The table's 32,768-per-request cap is 10.6 node-hours
+($310 at $29.39/h); the **aa profile caps at 65,536**, so one c=1 pass at the cap is
+699 × 65,536 = 45,809,664 output tokens = 75,542 s ≈ **1,259 min**, far beyond the
+420-min hard cap. The plan does not budget the cap: it budgets measured output (the 10k
+row), and the launcher's 415-min on-box timeout plus the 420-min watchdog stop a
+pathological run and still pull evidence. The cap is a stop-loss, not a budget.
 
 ### Output-token sensitivity at c=1 sequential
 
@@ -236,13 +242,15 @@ prefix reuse (69,036,456 processed), 283,500 output tokens (CPU-COUNTED,
 `agentic-traces.md`). c=1 16.1 min, c=8 10.9 min (1.08/0.73 GPU-hours); no-reuse bounds
 73.1/46.4 min. Real-text content, so the DSpark acceptance is the served one.
 
-**AA sweep.** 15 runnable cells (1K/10K/100K × c=1,2,4,8,16), 3 runs each, 1,680
-requests. The 45 cell runs occupied a **40.1-min window** on the already-up baseline
-server; the MEASURED 68.6 min figure included its own boot, plus prep, extras and
-cleanup (`docs/reports/sweep-1k-10k-100k.md`). The default is now to run the sweep on
-session A's server, so the plan uses **40.1 min, $19.6 at $29.39/h** ($11.4–14.0 at
-$17–21/h); if A's node is torn down or the pin changes before the sweep, add the 30-min
-boot back. The random-token prompts are a DSpark lower bound (§1).
+**AA sweep.** The plan is 15 runnable cells (1K/10K/100K × c=1,4,8,10,16), **one run
+each, 320 requests** (`tools/sweep/plan.json`, runs=1). Prompts are the real-text
+`aa-prompts-*.jsonl.gz` sets, so the DSpark acceptance is the served one, not a
+random-token lower bound. The 2026-11-08 sweep measured 45 cell runs in a 40.1-min
+window on an already-up server. Re-derived for 15 runs including one server start:
+7.6 boot + 15 × 0.89 ≈ **21.0 min (MODEL)**, $10.3 at $29.39/h; the driver's own stop
+is `budget_min=165`. The launcher runs an AA-only plan copy: the extras are dropped
+because `real-al` needs agentx/nsys and rejects `SUPERINFER_*`. If the server is not
+reused, add the 30-min boot back.
 
 ## 3. Experiments
 
@@ -374,14 +382,18 @@ boot back. The random-token prompts are a DSpark lower bound (§1).
 ### (c) Agentic replay
 
 - **Decision:** use c=1 or c=8 in the SXM session budget, and is the prefix reuse real?
-- **Gate:** 0 shape misses, 0 endpoint errors, 0 missing usage. The c=8 wall must be
-  ≤ 0.7 × the c=1 wall (MODEL 10.9/16.1 = 0.68); otherwise use c=1. The cache-hit
-  fraction is a lower bound (open-loop replay cannot reuse the generated tail). Compare
-  the realized hit with the trace's 88.2% when the server reports cached tokens.
+- **Gate:** the replay's exit code, `--max-error-rate 0.01` (exit 3 above it) and
+  `endpoint_error_rate ≤ 0.01` in `summary.json`; 0 shape misses and 0 missing usage.
+  The c=8 wall must be ≤ 0.7 × the c=1 wall (MODEL 10.9/16.1 = 0.68); otherwise use c=1.
+  The replay runs **closed-loop**: later turns reuse the prefixes the server actually
+  saw, so the cache-hit fraction is realized, not a lower bound; compare it with the
+  trace's 88.2% when the server reports cached tokens. `--deadline-min 45` bounds the
+  run.
 - **Order:** run c=8 before c=1, or restart between arms; a c=1 pass warms the prefix
   cache for a later c=8 pass. Record the cache counters and the arm order.
 - **Content:** real text (the recorded SWE-smith prefixes), so the DSpark acceptance is
-  the served one, not the random-token lower bound.
+  the served one. The closed loop appends the server's own replies; only turn 1 has a
+  frozen prefix, which is why only turn 1 is hash-verified.
 - **Cost:** 27.0 min for both (MODEL, perfect reuse) = **$13.2 at $29.39/h**
   ($7.7–9.5 at $17–21/h), marginal on A's boot; add a 30-min boot if separate. The
   no-reuse bound is 119.5 min for both.
@@ -391,18 +403,19 @@ boot back. The random-token prompts are a DSpark lower bound (§1).
 
 - **Decision:** which AA-shaped cells we can publish, and what the cost per task is at a
   real concurrency. This is the only c>1 measurement and the scorecard's biggest hole.
-- **Gate:** the sweep's NOT-AA shape rules (input P50 outside ±10%, output P50 below the
-  answer minimum). 15 cells × 3 runs, 0 failed requests. Vision NOT-AA.
-- **Content caveat:** the sweep's random-token prompts understate DSpark (AL ~2.15 vs
-  3.4–4.4 on real text); the cells are AA-shaped for the AA mapping and a **DSpark lower
-  bound**. The real-text timing arms are the markov A/B cells and the agentic replay.
-  If an AA-comparable speed is needed, add a real-text variant of the 1K/10K cells (50
-  requests each, fixed output length); budget ~10 min per cell as a MODEL.
-- **Cost:** **40.1 min MEASURED (the 45-cell window), $19.6 at $29.39/h** ($11.4–14.0
-  at $17–21/h) on session A's already-up server; the 68.6-min end-to-end figure included
-  a boot. Add 28.5 min and $14.0 only if A's server is not reused.
-- **If credit is short:** c=1 cells only (~15 min MODEL), or reuse the 2026-11-08 sweep
-  and label the window.
+- **Gate:** the driver's exit code (nonzero on a FAIL/NOT-AA cell, timeout, budget stop,
+  stale dir or self-destruct failure); every runnable cell's input P50 within
+  `max(50 tokens, 10%)`, exact output length, one run per cell (320 requests), and zero
+  failed requests. There is **no answer-minimum gate** in the current methodology.
+  Vision is NOT-AA with a reason.
+- **Content:** the real-text `aa-prompts-*.jsonl.gz` sets at fixed AA shapes; the cells
+  are no longer a random-token lower bound. The timing arms remain the agentic replay,
+  plus the Markov A/B on SM100.
+- **Cost:** **21.0 min MODEL** (7.6 boot + 15 runs × 0.89), $10.3 at $29.39/h
+  ($5.9–7.3 at $17–21/h) on session A's already-up server. Add 28.5 min and $14.0 only
+  if A's server is not reused.
+- **If credit is short:** c=1 cells only, or reuse the 2026-11-08 sweep and label the
+  window.
 
 ## 4. GPU execution plan: `scripts/aa-session-sxm.sh`
 
@@ -417,18 +430,18 @@ The credit check is `credit ≥ dph × --max-min`.
 | 0 | Offer, credit check, create, ssh | ~3 | 1.5 | ASSUMPTION; billed only after create | 4× H200 SXM; driver ≥ 580; SM90; not CN; disk ≥ 700; credit covers the cap | stop before create |
 | 1 | Base packages, `runtime_venv.sh`, `node_check.sh --overlay`, pandas, weights download + sha256 check | 30 | 14.7 | MODEL (30-min boot ASSUMPTION; the 2026-11-08 sweep reached its first cell ~35 min after start) | `RUNTIME-VENV PASS`; `ALIGN-NODE PASS`; `WEIGHTS-HASH: PASS` with `bad=0` | non-zero step, no `ALIGN-NODE PASS`, or any hash mismatch |
 | 2 | Serve, production recipe (standard rejection) | 7.6 | 3.7 | MEASURED, run 43 launch → ready | `/health` returns 200 | the process exits or no health before the timeout |
-| 3 | Task suite, full, **aa profile at c=1 and c=10** (temperature 0.6 / top_p 1 / reasoning max / max_tokens 65,536; price profile 1017), two passes | 210.1 | 102.9 | MODEL: c=1 140.94 at the 10k row; c=10 69.14 from the measured 10K-c8 aggregate ratio (325.38 vs 159.60 tok/s = 2.04× decode) and the 100K/10K prefill ratios (1.61× / 3.82×) | a `SUITE:` line for every workload at **both** concurrencies; `accuracy_all` reported; endpoint error rate ≤ 1% (review gate); no `NOT-RUN` for landed workloads | non-zero step (including the unknown-flag exit until aa/metrics lands) or no `SUITE:` line; error rate > 1% or a missing workload/concurrency (review gate) |
-| 4 | AA sweep, 15 cells × 3 runs; the driver's own preflight (overlay `ALIGN-NODE PASS`, pandas, gzipped prompt sets, serving block, sampling 0.6/1.0) | 40.1 | 19.6 | MEASURED cell window (2026-11-08); the driver's own stop is `budget_min=165`; its exit code is the gate | exit 0; `SWEEP-RUN: PASS` and at least one `AA-CELL` as secondary evidence; every cell `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; every line labelled `MEASURED` or `NOT-AA` | any nonzero exit (FAIL/NOT-AA cell, timeout, budget stop, stale dir, self-destruct); or no `SWEEP-RUN: PASS` / `AA-CELL` (secondary); a cell whose requests differ (review gate) |
-| 5 | Restart serve + agentic replay at c=8, **closed-loop** (`replay_max_tokens`, `ignore_eos`), `--deadline-min 45`, price profile `deepseek-v4.1-flash-1017` (cost NOT-AA) | 18.5 | 9.1 | MODEL (7.6 serve + 10.9 replay; both concurrencies are 27.0) | exit 0; `endpoint_error_rate ≤ 0.01` and `failed_sessions=0`; `AA-V3` lines; 0 shape misses / missing usage; turn 1 prompt tokens match the pinned hash; the cache fraction from usage is reported or `NOT-AA` with a reason | any nonzero exit, endpoint error rate > 1%, or a failed session (the launcher fails on the first two) |
+| 3 | Task suite, full, **aa profile at c=1 and c=10** (temperature 0.6 / top_p 1 / reasoning max / max_tokens 65,536; price profile 1017, which assumes the pinned revision is the 1017 release — unverified), two passes | 210.1 | 102.9 | MODEL: c=1 140.94 at the 10k row; c=10 69.14 from the measured 10K-c8 aggregate ratio (325.38 vs 159.60 tok/s = 2.04× decode) and the 100K/10K prefill ratios (1.61× / 3.82×) | a `SUITE:` line for every workload at **both** concurrencies; `accuracy_all` reported; endpoint error rate ≤ 1% (review gate); no `NOT-RUN` for landed workloads | non-zero step (exit 3 above `--max-error-rate`, nonzero for a NOT-RUN workload) or no `SUITE:` line; a missing workload/concurrency line (the launcher's SUITE-GATE fails) |
+| 4 | AA sweep, 15 cells × 1 run (320 requests); the driver's own preflight (overlay `ALIGN-NODE PASS`, pandas, gzipped prompt sets, serving block, sampling 0.6/1.0, pinned `--additional-config`); the launcher's plan copy drops the optional extras (real160-p95, gsm8k-c1, ≤60 min each; `real-al` no longer exists) | 21.0 | 10.3 | MODEL: 7.6 server boot + 15 runs × 0.89 (the 2026-11-08 45-run window); the driver's own stop is `budget_min=165`, its extra cap 60 min each, and it kills the server process group on timeout; its exit code is the gate | exit 0; `SWEEP-RUN: PASS` and at least one `AA-CELL` as secondary evidence; every cell `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; input P50 within `max(50, 10%)` and output exact | any nonzero exit (FAIL/NOT-AA cell, timeout, budget stop, stale dir, self-destruct); or no `SWEEP-RUN: PASS` / `AA-CELL` (secondary); a cell whose requests differ (review gate) |
+| 5 | Restart serve + agentic replay at c=8, **closed-loop** (`replay_max_tokens`, `ignore_eos`), `--deadline-min 45`, price profile `deepseek-v4.1-flash-1017` (cost NOT-AA; pricing assumes the 1017 release, unverified) | 18.5 | 9.1 | MODEL (7.6 serve + 10.9 replay; both concurrencies are 27.0) | exit 0 (3 = FAILED, 1 = ABORTED); `endpoint_error_rate ≤ 0.01`, `client_invalid_rate = 0` and `failed_sessions=0`; `AA-SHAPED` lines (the old label was `AA-V3`); 0 shape misses / missing usage; turn 1 prompt tokens match the pinned hash; the cache fraction from usage is reported or `NOT-AA` with a reason | any nonzero exit, endpoint error rate > 1%, a client-invalid session, or a failed session (the launcher fails on all but the last) |
 | 6 | Stop, pull evidence, destroy | ~5 | 2.4 | ASSUMPTION | evidence sha256 OK; `CLEANUP: DESTROYED`; exit 0 | `CLEANUP: LEAKED` exits 5 |
-| | **Total** | **314.3** | **153.9** | MODEL | | |
+| | **Total** | **295.2** | **144.6** | MODEL | | |
 
-314.3 min = 5.24 node-hours = **21.0 GPU-hours**. The default hard cap is
+295.2 min = 4.92 node-hours = **19.7 GPU-hours**. The default hard cap is
 `--max-min 420` ($205.7), which covers the planned session and the 415-min on-box
 timeout. The launcher measures suite + sweep + replay(c=8); it does not run the §3a
-numerics guard or the 50-task churn subset. Those stay in the **361.1-min A + B session
-budget** (§0) as separate tooling, so the launcher leaves ~46.8 min of that budget
-unspent.
+numerics guard or the 50-task churn subset. Those stay in the **342.0-min A + B session
+budget** (§0) as separate tooling: the numerics guard 16.4, the 50-task churn subset
+27.4 and the A/A restart 10 add up to the 54.0 min that remains of session A.
 
 **NOT-RUN gate: the §3a token-level numerics guard.** The guard is not built yet, so
 this session's only accuracy evidence is the suite's `accuracy_all` (plus the replay's
@@ -440,9 +453,10 @@ token-level accuracy gate.
 `run_suite.py --suite … --root … --url … --model … --out … --profile aa --concurrency
 1,10 --price-profile deepseek-v4.1-flash-1017`. The `aa` profile sends temperature 0.6,
 top_p 1, reasoning effort max and max_tokens 65,536; the default profile keeps the legacy
-temperature 0 and unpriced behaviour. Until `aa/metrics` merges into this branch the flag
-is unknown and the step exits nonzero, so the session fails closed and still pulls
-evidence. The c=10 minutes are MODEL from the 2026-11-08 sweep's measured 10K scaling
+temperature 0 and unpriced behaviour. The profile is on this branch (aa/metrics merged).
+`--max-error-rate` is passed to the suite, the replay and (as `max_error_rate`) the plan
+copy; the suite's flag lands with the next runner, and until then the unknown flag makes
+the step exit nonzero so the session fails closed with evidence pulled. The c=10 minutes are MODEL from the 2026-11-08 sweep's measured 10K scaling
 (c=8/c=1 = 2.04× aggregate); c=10 is treated as c=8 because throughput is flat from c=4
 through c=8 and the c=16 cells are noisy.
 
@@ -453,12 +467,38 @@ are priced from the 499-task, 10k-output row.
 
 Sensitivities (MODEL):
 
-- Suite measures 2,000 output tokens/task: 150.8 min, $73.9 (suite step 46.6: 31.2 +
+- Suite measures 2,000 output tokens/task: 131.7 min, $64.5 (suite step 46.6: 31.2 +
   15.4).
-- Boot is 90 min (slow weights): 374.3 min, $183.3; the same if the download is slow
+- Boot is 90 min (slow weights): 355.2 min, $174.0; the same if the download is slow
   inside the 30-min boot assumption.
 - The sweep runs to its 165-min driver budget: the box timeout (355 min) ends it first;
   evidence is still pulled, and the session is at most ~415 min / $203.3.
+
+**Gate enforcement map.** Every PASS/FAIL row above is enforced by one of these
+mechanical checks; anything not listed here is a review gate and must be read from the
+pulled evidence.
+
+| Gate | Enforced by |
+| --- | --- |
+| runtime venv | remote `grep '^RUNTIME-VENV PASS'`, exit 1 |
+| overlay | remote `grep '^ALIGN-NODE PASS'`, exit 1 |
+| weights | remote `grep '^WEIGHTS-HASH: PASS'` with `bad=0`, exit 1 |
+| pandas | remote `grep '^PANDAS: PASS'`, exit 1 |
+| serve | `start_serving` health/exit, `start_or_die` exits its rc |
+| suite error rate | step exit code (3 when it lands), run_step stops the session |
+| suite NOT-RUN / per-workload×concurrency lines | remote `NOT-RUN` grep and the `SUITE-GATE` python, exit 1 |
+| sweep failure | step exit code (nonzero on FAIL/NOT-AA/timeout/budget/stale/self-destruct) |
+| sweep evidence shape | `SWEEP-RUN: PASS` and `AA-CELL` greps, exit 1 |
+| replay exit | step exit code (3 above `--max-error-rate`) |
+| replay verdict | prefix grep for `AA-SHAPED` or the old `AA-V3`, exit 1; `summary.json` endpoint_error_rate ≤ 0.01 and client_invalid_rate = 0, exit 1 |
+| evidence integrity | sha256 comparison, launcher exit nonzero |
+| teardown | `CLEANUP: LEAKED` exits 5; a remote death without STATUS exits nonzero |
+
+Review gates (not machine-enforced): the suite's `accuracy_all` level (there is no
+per-workload accuracy floor), the sweep's per-cell `requests == num_prompts` and input
+P50 shape (the driver's exit code covers FAIL/NOT-AA cells; the counts are read from
+the AA-CELL lines), the replay's shape-miss/missing-usage counts, and the §3a numerics
+guard (NOT-RUN).
 
 **Stop and cleanup rules.**
 
@@ -504,16 +544,17 @@ propagation, `STATUS` codes 0/1/143/127, and evidence collection).
   AA-AgentPerf hardware page
   <https://artificialanalysis.ai/hardware-inference-stack/datacenter>, both accessed
   2026-11-09. The v3 workload/5-day/fail-on-any-request facts and the AgentPerf shape
-  are from that review; external numbers are labelled "as reported by AA."
-- The accuracy power numbers (0.015–0.048 at N=100; 0.997 at N=499 zero-churn; 0.562 at
-  3% churn and 0.256 at 10% churn; required N 390/1,567/4,315) are from the reviewer's
+  are from that review; external numbers are labelled "as reported by AA, secondary
+  source, not independently verified."
+- The accuracy power numbers for a **3-point drop** (0.015–0.048 at N=100; 0.997 at
+  N=499 zero-churn; 0.562 at 3% churn and 0.256 at 10% churn; required N 390 / 1,567 / 4,315) are from the reviewer's
   `power.py` and `n.py`, 2026-11-09, re-run at the integration's 499 tasks. They are why
   task accuracy is secondary.
 
 ## 6. What would change this plan
 
 - Session A measures the actual output tokens. If the p50 is near 2,000 rather than
-  10,000, the SXM total drops to ~$97 at $29.39/h; if it is above 10,000, re-budget
+  10,000, the SXM total drops to ~$87 at $29.39/h; if it is above 10,000, re-budget
   before buying B.
 - A Hopper port of the serving chain or an SM100 (B200/B300) rental reopens §3b: the
   kernel is measured at +102.57 µs/step rows 1 and 90.83 µs rows 8, and the rerun recipe
