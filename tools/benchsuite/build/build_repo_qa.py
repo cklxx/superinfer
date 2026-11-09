@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import gzip
 import hashlib
+import io
 import json
 import os
 import statistics
@@ -30,8 +32,8 @@ from tokenizers import Tokenizer
 
 ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = ROOT / "tools/benchsuite/data"
-OUTPUT = "repo-qa.jsonl"
 MANIFEST = "repo-qa.manifest.json"
+CLOSED_FILE = "repo-qa-closed.jsonl.gz"
 
 PINNED_REVISION = "bfcdbe3a76bcff129acc1a9d96f329278b5a59de"
 SOURCE_REPO = "cklxx/superinfer"
@@ -39,6 +41,7 @@ DEFAULT_TOKENIZER = (
     Path.home() / "superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json"
 )
 BUCKETS = (("1k", 1000), ("10k", 10000), ("100k", 100000))
+BUCKET_FILES = {bucket: f"repo-qa-{bucket}.jsonl.gz" for bucket, _ in BUCKETS}
 DEPTHS = ("start", "middle", "end")
 TASKS_PER_BUCKET = 30
 KINDS = ("base", "constant", "default", "param_count")
@@ -271,7 +274,7 @@ def build_catalog(revision: str, tokenizer: Tokenizer) -> Catalog:
 
 # ---------------------------------------------------------------- answers
 def value_variants(value, kind: str) -> list[str]:
-    """Accepted strings for exact-match, including the requested ANSWER prefix."""
+    """Accepted strings for exact-match; quoting and numeric forms only."""
     if value is None:
         raw = ["None", "null"]
     elif isinstance(value, bool):
@@ -290,11 +293,10 @@ def value_variants(value, kind: str) -> list[str]:
     variants: list[str] = []
     seen: set[str] = set()
     for item in raw:
-        for variant in (item, f"ANSWER: {item}"):
-            folded = variant.strip().lower()
-            if folded not in seen:
-                seen.add(folded)
-                variants.append(variant)
+        folded = item.strip().lower()
+        if folded not in seen:
+            seen.add(folded)
+            variants.append(item)
     return variants
 
 
@@ -657,6 +659,7 @@ def build_task(
         "depth": depth,
         "tokens": tokens,
         "kind": fact.kind,
+        "question": fact.question,
         "entity": fact.entity,
         "param": fact.param or "",
         "needle_file": fact.needle.path,
@@ -798,6 +801,7 @@ def validate_row(row: dict, tokenizer: Tokenizer | None = None) -> list[str]:
         "depth",
         "tokens",
         "kind",
+        "question",
         "entity",
         "needle_file",
         "distractor_file",
@@ -930,6 +934,114 @@ def stats(values: list[int]) -> dict:
     }
 
 
+def gzip_bytes(payload: bytes) -> bytes:
+    """Deterministic gzip: mtime=0, no filename, fixed compression level."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0, compresslevel=9) as handle:
+        handle.write(payload)
+    return buffer.getvalue()
+
+
+def rows_payload(rows: list[dict]) -> bytes:
+    return "".join(
+        json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows
+    ).encode()
+
+
+def write_gzip(path: Path, payload: bytes) -> bytes:
+    compressed = gzip_bytes(payload)
+    partial = path.with_name(path.name + ".part")
+    partial.write_bytes(compressed)
+    partial.replace(path)
+    return compressed
+
+
+def output_record(
+    name: str, rows: list[dict], payload: bytes, compressed: bytes
+) -> dict:
+    return {
+        "path": name,
+        "tasks": len(rows),
+        "uncompressed_sha256": hashlib.sha256(payload).hexdigest(),
+        "compressed_sha256": hashlib.sha256(compressed).hexdigest(),
+        "uncompressed_bytes": len(payload),
+        "compressed_bytes": len(compressed),
+    }
+
+
+def closed_prompt(question: str) -> str:
+    return (
+        "Answer from your knowledge of the vLLM codebase. Do not use any "
+        "context.\n\n"
+        f"Question: {question}\n"
+        "Reply with exactly one line in this form:\n"
+        "ANSWER: <value>\n"
+        "Do not include any other text.\n"
+    )
+
+
+def make_closed_row(row: dict, tokenizer: Tokenizer) -> dict:
+    closed = dict(row)
+    closed["id"] = row["id"].replace("repo-qa-", "repo-qa-closed-")
+    closed["prompt"] = closed_prompt(row["question"])
+    closed["tokens"] = len(tokenizer.encode(closed["prompt"]).ids)
+    return closed
+
+
+def validate_closed_row(row: dict, tokenizer: Tokenizer | None = None) -> list[str]:
+    errors: list[str] = []
+    label = row.get("id") or "row"
+    required = (
+        "id",
+        "category",
+        "source",
+        "license",
+        "source_revision",
+        "prompt",
+        "reference",
+        "check",
+        "bucket",
+        "depth",
+        "tokens",
+        "kind",
+        "question",
+        "entity",
+        "needle_file",
+        "distractor_file",
+        "wrong_answer",
+    )
+    for field_name in required:
+        if field_name not in row:
+            errors.append(f"{label}: missing {field_name}")
+    if errors:
+        return errors
+    if row["category"] != "repo-qa":
+        errors.append(f"{label}: category is {row['category']!r}")
+    if row["check"] != "any-of":
+        errors.append(f"{label}: check is {row['check']!r}")
+    if not row["reference"]:
+        errors.append(f"{label}: empty reference")
+    if _variants_overlap(
+        row["reference"], value_variants(row["wrong_answer"], row["kind"])
+    ):
+        errors.append(f"{label}: wrong entity answer is accepted")
+    if "### FILE:" in row["prompt"]:
+        errors.append(f"{label}: closed-book prompt contains context")
+    if "knowledge of the vLLM codebase" not in row["prompt"]:
+        errors.append(f"{label}: closed-book prompt lacks the knowledge framing")
+    if row["question"] not in row["prompt"]:
+        errors.append(f"{label}: question missing from closed-book prompt")
+    if row["bucket"] not in dict(BUCKETS):
+        errors.append(f"{label}: unknown bucket {row['bucket']!r}")
+    if row["depth"] not in DEPTHS:
+        errors.append(f"{label}: unknown depth {row['depth']!r}")
+    if tokenizer is not None:
+        actual = len(tokenizer.encode(row["prompt"]).ids)
+        if actual != row["tokens"]:
+            errors.append(f"{label}: recorded {row['tokens']} tokens, actual {actual}")
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", default=PINNED_REVISION)
@@ -989,19 +1101,28 @@ def main() -> int:
             used.add(fact.key)
         print(f"BENCHSUITE: built {len(selected)} tasks for bucket {bucket}")
 
-    payload = "".join(
-        json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows
-    )
-    output_path = args.out_dir / OUTPUT
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    partial = output_path.with_name(output_path.name + ".part")
-    partial.write_text(payload)
-    partial.replace(output_path)
-
     per_bucket = {
         bucket: [row for row in rows if row["bucket"] == bucket]
         for bucket, _ in BUCKETS
     }
+    closed_rows = [make_closed_row(row, tokenizer) for row in rows]
+    for row in closed_rows:
+        errors = validate_closed_row(row, tokenizer)
+        if errors:
+            raise RuntimeError("\n".join(errors[:20]))
+
+    outputs: dict[str, dict] = {}
+    for bucket, _ in BUCKETS:
+        name = BUCKET_FILES[bucket]
+        payload = rows_payload(per_bucket[bucket])
+        compressed = write_gzip(args.out_dir / name, payload)
+        outputs[name] = output_record(name, per_bucket[bucket], payload, compressed)
+    closed_payload = rows_payload(closed_rows)
+    closed_compressed = write_gzip(args.out_dir / CLOSED_FILE, closed_payload)
+    outputs[CLOSED_FILE] = output_record(
+        CLOSED_FILE, closed_rows, closed_payload, closed_compressed
+    )
+
     manifest = {
         "schema_version": 1,
         "generator": "tools/benchsuite/build/build_repo_qa.py",
@@ -1020,40 +1141,67 @@ def main() -> int:
             }
             for bucket, target in BUCKETS
         },
-        "output": {
-            "path": OUTPUT,
-            "tasks": len(rows),
-            "sha256": hashlib.sha256(payload.encode()).hexdigest(),
+        "closed_book": {
+            "tasks": len(closed_rows),
+            "tokens": stats([row["tokens"] for row in closed_rows]),
+            "output": CLOSED_FILE,
         },
+        "outputs": outputs,
     }
     manifest_path = args.out_dir / MANIFEST
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    print(f"BENCHSUITE: repo-qa={len(rows)} sha256={manifest['output']['sha256'][:16]}")
+    print(f"BENCHSUITE: repo-qa={len(rows)} closed={len(closed_rows)}")
+    for name, record in sorted(outputs.items()):
+        print(
+            f"BENCHSUITE: {name} tasks={record['tasks']} "
+            f"bytes={record['compressed_bytes']} "
+            f"sha256={record['compressed_sha256'][:16]}"
+        )
     return 0
 
 
 def check_shipped(out_dir: Path, tokenizer: Tokenizer | None) -> int:
-    path = out_dir / OUTPUT
     manifest_path = out_dir / MANIFEST
-    if not path.exists() or not manifest_path.exists():
-        print(f"BENCHSUITE: missing {path} or {manifest_path}")
+    if not manifest_path.exists():
+        print(f"BENCHSUITE: missing {manifest_path}")
         return 1
     manifest = json.loads(manifest_path.read_text())
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    failures = []
-    if len(rows) != manifest["output"]["tasks"]:
-        failures.append(f"{len(rows)} rows != manifest {manifest['output']['tasks']}")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest != manifest["output"]["sha256"]:
-        failures.append(f"sha256 {digest} != manifest")
-    for row in rows:
-        failures.extend(validate_row(row, tokenizer))
+    failures: list[str] = []
+    total = 0
+    for name, record in sorted(manifest.get("outputs", {}).items()):
+        path = out_dir / name
+        if not path.exists():
+            failures.append(f"{name}: missing")
+            continue
+        compressed = path.read_bytes()
+        if hashlib.sha256(compressed).hexdigest() != record["compressed_sha256"]:
+            failures.append(f"{name}: compressed sha256 mismatch")
+        payload = gzip.decompress(compressed)
+        if hashlib.sha256(payload).hexdigest() != record["uncompressed_sha256"]:
+            failures.append(f"{name}: uncompressed sha256 mismatch")
+        rows = [
+            json.loads(line) for line in payload.decode().splitlines() if line.strip()
+        ]
+        total += len(rows)
+        if len(rows) != record["tasks"]:
+            failures.append(f"{name}: {len(rows)} rows != manifest {record['tasks']}")
+        if name == CLOSED_FILE:
+            for row in rows:
+                failures.extend(validate_closed_row(row, tokenizer))
+                if "### FILE:" in row["prompt"]:
+                    failures.append(f"{row['id']}: closed-book prompt has context")
+        else:
+            bucket = name[len("repo-qa-") : -len(".jsonl.gz")]
+            for row in rows:
+                if row["bucket"] != bucket:
+                    failures.append(f"{row['id']}: bucket {row['bucket']!r} in {name}")
+                failures.extend(validate_row(row, tokenizer))
     if failures:
         print("BENCHSUITE: FAILED")
         for failure in failures[:50]:
             print(f"  {failure}")
         return 1
-    print(f"BENCHSUITE: OK {OUTPUT} ({len(rows)} tasks)")
+    print(f"BENCHSUITE: OK repo-qa ({total} tasks, {len(manifest['outputs'])} files)")
     return 0
 
 
