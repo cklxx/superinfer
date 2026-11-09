@@ -72,30 +72,39 @@ row. Math answers are exact integers and do not carry `rel_tol`.
 
 ### Science units
 
-SciBench's `unit` field carries the power of ten as well as the physical unit,
-while `answer_number` is the mantissa. Dropping the unit makes tasks
-unanswerable (for example `-1.32` for a charge whose true value is
-`-1.32 × 10^13 C`). Science prompts therefore state the unit exactly:
+SciBench's `unit` field carries a power of ten as well as the physical unit,
+while `answer_number` is the mantissa. The shipped reference is the **full
+value** (mantissa × 10^k) and the prompt asks for the **base unit only**. For a
+source unit of `10^13 C` and mantissa `-1.32`:
 
-> Give the answer in units of 10^13 C.
+> Give the answer in units of C.
 
-The reference stays the mantissa in that unit. Every non-empty unit is rendered
-into the prompt, including the ones that are only implicit in the problem text
-(atm, kg, kJ, Pa, μm, kJ/mol, nm, …), and the builder rejects a task whose
-rendered unit is missing from the prompt or whose unit has a scale and is not
-shown. For tasks without a unit (mostly dimensionless statistics problems) the
-prompt says "Give the answer as a number."
+with reference `-13200000000000`. A dimensionless scaled unit such as `10^3`
+becomes "Give the answer as a number." Rows keep `source_unit` (`10^13 C`),
+`scale_exponent` (13) and `source_reference` (`-1.32`) for provenance.
+
+This avoids the inverse trap where an obedient model writes `1.27 × 10^6` or
+`1270000` against a mantissa reference and fails. With `rel_tol = 0.05`, all of
+`1270000`, `1.27 × 10^6` and `1.27e6` pass. Every non-empty base unit is
+rendered into the prompt, including the ones that are only implicit in the
+problem text (atm, kg, kJ, Pa, μm, kJ/mol, …). The builder rejects a prompt that
+omits the base unit or still asks for the scaled `source_unit`. For tasks
+without a unit (mostly dimensionless statistics problems) the prompt says
+"Give the answer as a number."
 
 ### Content validation and corrections
 
 The builder rejects a science or math prompt that references a figure, table,
-or previous problem/example, asks more than one question, or is in the manual
-drop list below. It also cross-checks each SciBench `answer_number` against
+or previous problem/example, asks more than one question (ignoring a trailing
+"What is m+n?" formatting question), or is in the manual drop list below.
+Allowing the m+n formatting question keeps the four answerable AMC problems
+that use it. It also cross-checks each SciBench `answer_number` against
 `answer_latex` when the latter parses to a number, and rejects prompts whose
 word-set Jaccard similarity with an already selected prompt in the same
 subject exceeds 0.8.
 
-Manual corrections shipped in the data:
+Manual corrections shipped in the data (values below are SciBench mantissas;
+the shipped reference is the full value after any scale):
 
 | problem | correction |
 | --- | --- |
@@ -103,7 +112,7 @@ Manual corrections shipped in the data:
 | `fund 4.06` | unit `m/s²` → `g`; reference `83.81` → `8.55` |
 | `thermo 18.14` | reference `1.43×10^24` → `7410` disintegrations/min (recomputed) |
 | `atkins e2.12(a)(b)` | reference `22` → `30` (constant-pressure Cp; the mangled Cv sibling is dropped) |
-| `chemmc 1-37` | reference kept at `4.59`; upstream latex `1.69` is incomplete |
+| `chemmc 1-37` | mantissa kept at `4.59` (full `4.59×10^17`); upstream latex `1.69` is incomplete |
 | `chemmc 1-51` | prompt states the textbook convention `ΔE Δt ≈ h` |
 | `amc 2023 12B/2` | LaTeX `$$43$` → `$43$` |
 | `amc 2022 12B/22` | typo `thethe` → `the` |
@@ -218,11 +227,11 @@ by source sha256, so the mirror does not change the output.
 
 | set | source | license | revision | candidates | shipped | why |
 | --- | --- | --- | --- | --- | --- | --- |
-| `math.jsonl` | [`project-numina/aimo-validation-amc`](https://huggingface.co/datasets/project-numina/aimo-validation-amc) | Apache-2.0 | `69d78a4a2c84…` | 76 | 46 | AMC 2022-2023 (selected 28 from 2022, 18 from 2023), exact integer answers; figure/table problems are filtered out. |
-| `math.jsonl` | [`project-numina/aimo-validation-aime`](https://huggingface.co/datasets/project-numina/aimo-validation-aime) | Apache-2.0 | `13f9e12f613e…` | 89 | 54 | AIME 2022-2024 (selected 20 from 2022, 20 from 2023, 14 from 2024), integer answers. |
+| `math.jsonl` | [`project-numina/aimo-validation-amc`](https://huggingface.co/datasets/project-numina/aimo-validation-amc) | Apache-2.0 | `69d78a4a2c84…` | 81 | 48 | AMC 2022-2023 (selected 26 from 2022, 22 from 2023), exact integer answers; figure/table problems are filtered out. |
+| `math.jsonl` | [`project-numina/aimo-validation-aime`](https://huggingface.co/datasets/project-numina/aimo-validation-aime) | Apache-2.0 | `13f9e12f613e…` | 89 | 52 | AIME 2022-2024 (selected 18 from 2022, 20 from 2023, 14 from 2024), integer answers. |
 | `science.jsonl` | [`xw27/scibench`](https://huggingface.co/datasets/xw27/scibench) | MIT | `93931252bc1b…` | 529 | 100 | College textbook problems across ten subjects with computed numeric answers; drops, near-duplicates and one exact-zero answer are filtered out. 2023 release, not a standard leaderboard set. |
 
-The 46/54 math split follows the filtered candidate pools (76 AMC / 89 AIME),
+The 48/52 math split follows the filtered candidate pools (81 AMC / 89 AIME),
 not the raw source counts. Selection is stratified: math uses a proportional
 AMC/AIME split; science uses a proportional subject split, so every subject
 appears. Shipped science counts are: atkins 15, calculus 8, chemmc 7, class 9,

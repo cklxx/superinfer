@@ -43,6 +43,10 @@ BLOCKED_PROMPT_RE = re.compile(
     r"(?:previous|above) (?:problem|example)|given below example|diagram below)\b",
     re.IGNORECASE,
 )
+FORMAT_QUESTION_RE = re.compile(
+    r"\bwhat is (?:the value of )?\$?\s*m\s*[+\-−]\s*n\s*\$?\?",
+    re.IGNORECASE,
+)
 
 # Manual drops: the text is truncated, needs material outside the prompt, has
 # two questions with one reference, or is ambiguous in a way a validator
@@ -395,6 +399,25 @@ def prompt_contains(prompt: str, text: str) -> bool:
     return normalize(text) in normalize(prompt)
 
 
+def question_count(text: str) -> int:
+    """Count questions, ignoring the trailing "What is m+n?" formatting question."""
+    return FORMAT_QUESTION_RE.sub("", text.strip()).count("?")
+
+
+def split_scaled_unit(unit: str) -> tuple[int, str]:
+    """Split "10^13 C" into (13, "C"); (0, unit) when there is no scale."""
+    match = re.fullmatch(r"10\^(-?\d+)(?:\s+(.*))?", unit.strip())
+    if not match:
+        return 0, unit
+    return int(match.group(1)), (match.group(2) or "").strip()
+
+
+def scale_reference(reference: str, exponent: int) -> str:
+    """Multiply a mantissa reference by 10^exponent, as a plain decimal string."""
+    value = Decimal(reference) * (Decimal(10) ** exponent)
+    return format(value.normalize(), "f")
+
+
 def _make_task(
     *,
     task_id: str,
@@ -404,6 +427,9 @@ def _make_task(
     reference: str,
     rel_tol: float | None = None,
     unit: str | None = None,
+    source_unit: str | None = None,
+    scale_exponent: int | None = None,
+    source_reference: str | None = None,
     source_id: str | None = None,
 ) -> dict:
     task = {
@@ -420,6 +446,12 @@ def _make_task(
         task["rel_tol"] = rel_tol
     if unit is not None:
         task["unit"] = unit
+    if source_unit is not None:
+        task["source_unit"] = source_unit
+    if scale_exponent is not None:
+        task["scale_exponent"] = scale_exponent
+    if source_reference is not None:
+        task["source_reference"] = source_reference
     if source_id is not None:
         task["source_id"] = source_id
     return task
@@ -460,7 +492,7 @@ def _candidates_from_parquet(path: Path, source: dict, answer_key: str) -> list[
         fixed_problem = problem
         for old, new in MATH_FIXES.get(source_id, ()):
             fixed_problem = fixed_problem.replace(old, new)
-        if not problem or problem.count("?") > 1:
+        if not problem or question_count(problem) > 1:
             continue
         if BLOCKED_PROMPT_RE.search(problem):
             continue
@@ -488,7 +520,7 @@ def _candidates_from_scibench(paths: dict[str, Path], source: dict) -> list[dict
             if key in SCIENCE_DROPS:
                 continue
             problem = _problem_text(row.get("problem_text", ""))
-            if not problem or problem.count("?") > 1:
+            if not problem or question_count(problem) > 1:
                 continue
             if BLOCKED_PROMPT_RE.search(problem):
                 continue
@@ -497,12 +529,18 @@ def _candidates_from_scibench(paths: dict[str, Path], source: dict) -> list[dict
                 row.get("answer_latex"), row.get("answer_number")
             ):
                 continue
-            reference = canonical_reference(
+            source_reference = canonical_reference(
                 fix.get("reference", row.get("answer_number"))
             )
-            if reference is None or Decimal(reference) == 0:
+            if source_reference is None or Decimal(source_reference) == 0:
                 continue
-            unit = render_unit(fix.get("unit", row.get("unit")))
+            source_unit = render_unit(fix.get("unit", row.get("unit")))
+            exponent, unit = split_scaled_unit(source_unit)
+            reference = (
+                scale_reference(source_reference, exponent)
+                if exponent
+                else source_reference
+            )
             candidates.append(
                 {
                     "problem": problem,
@@ -510,6 +548,9 @@ def _candidates_from_scibench(paths: dict[str, Path], source: dict) -> list[dict
                     "source": source,
                     "subject": subject,
                     "unit": unit,
+                    "source_unit": source_unit,
+                    "scale_exponent": exponent,
+                    "source_reference": source_reference,
                     "note": fix.get("note"),
                     "source_id": problem_id,
                 }
@@ -574,6 +615,9 @@ def build_science(cache_dir: Path, count: int) -> list[dict]:
                     reference=item["reference"],
                     rel_tol=SCIENCE_REL_TOL,
                     unit=item["unit"],
+                    source_unit=item["source_unit"],
+                    scale_exponent=item["scale_exponent"],
+                    source_reference=item["source_reference"],
                     source_id=item.get("source_id"),
                 )
             )
@@ -599,13 +643,42 @@ def validate_tasks(tasks: list[dict], score_numeric) -> list[str]:
             if fingerprint in seen_prompts:
                 errors.append(f"{label}: duplicate prompt")
             seen_prompts.add(fingerprint)
-            if prompt.count("?") > 1:
+            if question_count(prompt) > 1:
                 errors.append(f"{label}: prompt asks more than one question")
             if BLOCKED_PROMPT_RE.search(prompt):
                 errors.append(f"{label}: prompt points at missing figure/table/example")
             unit = task.get("unit")
             if unit and not prompt_contains(prompt, unit):
                 errors.append(f"{label}: unit {unit!r} is not rendered in the prompt")
+            if "scale_exponent" in task:
+                exponent = task["scale_exponent"]
+                source_reference = task.get("source_reference")
+                if exponent and source_reference:
+                    expected = scale_reference(source_reference, exponent)
+                    if task["reference"] != expected:
+                        errors.append(
+                            f"{label}: scaled reference is not "
+                            f"{source_reference} x 10^{exponent}"
+                        )
+                source_unit = task.get("source_unit", "")
+                if (
+                    exponent
+                    and source_unit
+                    and prompt_contains(prompt, f"units of {source_unit}")
+                ):
+                    errors.append(
+                        f"{label}: prompt still asks for the scaled unit "
+                        f"{source_unit!r}"
+                    )
+        if task.get("category") == "science":
+            for field_name in (
+                "unit",
+                "source_unit",
+                "scale_exponent",
+                "source_reference",
+            ):
+                if field_name not in task:
+                    errors.append(f"{label}: missing {field_name}")
         if task.get("check") != "numeric":
             errors.append(
                 f"{label}: check is {task.get('check')!r}, expected 'numeric'"
@@ -671,6 +744,7 @@ def write_manifest(outputs: dict[str, dict], path: Path, selection: dict) -> Non
         "reference_policy": {
             "check": "numeric",
             "science_rel_tol": SCIENCE_REL_TOL,
+            "scaled_references": "full value in base unit",
         },
         "sources": source_manifest(),
         "selection": selection,
@@ -753,6 +827,9 @@ def main() -> int:
         "math_sources": dict(Counter(task["source"] for task in math_tasks)),
         "science_subjects": dict(
             Counter(task["id"].split("-")[1] for task in science_tasks)
+        ),
+        "science_scaled": sum(
+            1 for task in science_tasks if task.get("scale_exponent")
         ),
         "dropped_science": sorted(f"{s}:{p}" for s, p in SCIENCE_DROPS),
         "fixed_science": sorted(f"{s}:{p}" for s, p in SCIENCE_FIXES),

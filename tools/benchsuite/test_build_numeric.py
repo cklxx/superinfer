@@ -9,6 +9,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import regex as re
+
 ROOT = Path(__file__).resolve().parents[2]
 BUILDER = ROOT / "tools/benchsuite/build/build_numeric.py"
 RUNNER = ROOT / "tools/benchsuite/run_suite.py"
@@ -49,7 +51,7 @@ def test_shipped_sets_are_well_formed_and_every_reference_is_scorable():
             assert "ANSWER:" in task["prompt"]
             assert rs.score_numeric(task["reference"], task["reference"])
             assert task["source_id"]
-            assert task["prompt"].count("?") <= 1
+            assert build.question_count(task["prompt"]) <= 1
             assert not build.BLOCKED_PROMPT_RE.search(task["prompt"])
             if category == "science":
                 assert task["rel_tol"] == 0.05
@@ -57,6 +59,17 @@ def test_shipped_sets_are_well_formed_and_every_reference_is_scorable():
                 assert "unit" in task
                 if task["unit"]:
                     assert build.prompt_contains(task["prompt"], task["unit"])
+                assert (
+                    task["scale_exponent"]
+                    == build.split_scaled_unit(task["source_unit"])[0]
+                )
+                assert task["reference"] == build.scale_reference(
+                    task["source_reference"], task["scale_exponent"]
+                )
+                if task["scale_exponent"]:
+                    assert not build.prompt_contains(
+                        task["prompt"], f"units of {task['source_unit']}"
+                    )
             else:
                 assert "rel_tol" not in task
                 assert "unit" not in task
@@ -65,8 +78,8 @@ def test_shipped_sets_are_well_formed_and_every_reference_is_scorable():
 def test_math_uses_both_competition_sources_and_science_covers_every_subject():
     math_sources = Counter(task["source"] for task in _read("math.jsonl"))
     assert math_sources == {
-        "project-numina/aimo-validation-amc": 46,
-        "project-numina/aimo-validation-aime": 54,
+        "project-numina/aimo-validation-amc": 48,
+        "project-numina/aimo-validation-aime": 52,
     }
     subjects = {task["id"].split("-")[1] for task in _read("science.jsonl")}
     assert subjects == {
@@ -177,22 +190,94 @@ def test_no_near_duplicate_prompts_survive_in_either_set():
 def test_manual_corrections_are_shipped():
     science = {task["source_id"]: task for task in _read("science.jsonl")}
     assert science["e2.12(a)(b)"]["reference"] == "30"
-    assert science["1-37"]["reference"] == "4.59"
     assert science["4.06"]["reference"] == "8.55"
     assert science["4.06"]["unit"] == "g"
     assert science["5.3-3"]["reference"] == "0.288"
     assert science["18.14"]["reference"] == "7410"
     assert science["18.14"]["unit"] == "disintegrations per minute"
+    assert science["1-37"]["source_reference"] == "4.59"
+    assert science["1-37"]["reference"] == "459000000000000000"
+    assert "ΔE Δt ≈ h" in science["1-51"]["prompt"]
     math = {task["source_id"]: task for task in _read("math.jsonl")}
     assert "$$43$" not in math["2023_AMC_12B_Problems/Problem_2"]["prompt"]
     assert "thethe" not in math["2022_AMC_12B_Problems/Problem_22"]["prompt"]
     assert "2022_AMC_12B_Problems/Problem_13" not in math
+    for restored in (
+        "2023_AMC_12A_Problems/Problem_2",
+        "2023_AMC_12A_Problems/Problem_5",
+        "2023_AMC_12A_Problems/Problem_6",
+        "2023_AMC_12B_Problems/Problem_10",
+    ):
+        assert restored in math
 
 
 def test_tasks_that_cannot_be_answered_from_the_prompt_are_dropped():
     shipped = {task["source_id"] for task in _read("science.jsonl")}
     for subject, problem_id in build.SCIENCE_DROPS:
         assert problem_id not in shipped, f"{subject}:{problem_id} still shipped"
+
+
+_HARDENED_NUMBER = re.compile(
+    r"(-?\d+(?:\.\d+)?)\s*(?:[×x*]\s*10\s*\^?\s*(-?\d+)|[eE]\s*([+-]?\d+))?"
+)
+
+
+def _hardened_number(text: str):
+    text = text.replace(",", "")
+    marked = [
+        line.split(":", 1)[1]
+        for line in text.splitlines()
+        if line.strip().upper().startswith("ANSWER:")
+    ]
+    target = marked[-1] if marked else text
+    matches = list(_HARDENED_NUMBER.finditer(target))
+    if not matches:
+        return None
+    match = matches[-1]
+    value = float(match.group(1))
+    exponent = match.group(2) or match.group(3)
+    return value * 10 ** int(exponent) if exponent else value
+
+
+def _hardened_score(answer: str, reference: str, rel_tol: float) -> bool:
+    got = _hardened_number(answer)
+    want = float(reference)
+    if got is None:
+        return False
+    if want == 0:
+        return abs(got) <= rel_tol
+    return abs(got - want) <= rel_tol * abs(want)
+
+
+def test_every_reference_accepts_plain_scientific_and_e_notation():
+    for task in _read("science.jsonl"):
+        mantissa = task["source_reference"]
+        exponent = task["scale_exponent"]
+        for form in (
+            task["reference"],
+            f"{mantissa} × 10^{exponent}",
+            f"{mantissa}e{exponent}",
+            f"ANSWER: {mantissa}e{exponent}",
+        ):
+            assert _hardened_score(form, task["reference"], task["rel_tol"]), (
+                task["id"],
+                form,
+            )
+    for task in _read("math.jsonl"):
+        reference = task["reference"]
+        for form in (
+            reference,
+            f"{reference} × 10^0",
+            f"{reference}e0",
+            f"ANSWER: {reference}e0",
+        ):
+            assert _hardened_score(form, reference, 0.05), (task["id"], form)
+
+
+def test_question_count_allows_a_trailing_m_plus_n_question():
+    assert build.question_count("What is $x$? What is m+n?") == 1
+    assert build.question_count("What is $x$? What is $m + n$?") == 1
+    assert build.question_count("Who is $x$? What is $y$?") == 2
 
 
 def test_manifest_pins_the_shipped_files_and_check_only_mode_passes():
