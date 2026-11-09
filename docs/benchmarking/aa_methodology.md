@@ -82,12 +82,21 @@ reason. There is no answer-minimum gate.
 ## Primary metrics: Time and Cost per Index task
 
 `tools/benchsuite/aa_scorecard.py` computes the two AA primary metrics per
-concurrency for a run directory. The run directory contains `sweep/` (per-cell
-JSON with per-request `output_tokens`, `duration_s` including TTFT, `ok`,
-`error_kind` and `endpoint_failure`, plus the cell wall clock), `replay/<c>/`
+concurrency for a run directory. The run directory contains `sweep/`, `replay/<c>/`
 (`sessions.jsonl` and `summary.json`), `suite/tasks.jsonl` and `manifest.json`
-(node $/h, model revision, reference profile, plan and suite hashes). Inputs are
+(node $/h, model revision, reference profile, plan and suite hashes). The sweep
+is either a directory of per-cell JSON or the sweep driver's
+`cells/aa-<workload>-c<c>.json` layout listed by `sweep-manifest.json`; a cell
+carries per-request `output_tokens`, `duration_s` including TTFT, `ok`,
+`error_kind`, `endpoint_failure` and `request_id`, plus the cell wall clock. The
+scorecard reads only the cells listed by the sweep manifest (diagnostic
+`c=4/8/16` cells are listed but not reported), takes `node_usd_per_hour` from
+the run metadata or the sweep manifest, and treats a cell that is absent or
+listed but unreadable as missing, never as a default. A failed request with no
+`duration_s` still counts as speed 0 and stays in the denominator. Inputs are
 only these machine-readable files; no human-readable line is parsed.
+Sweep cells do not carry cache fields, so the measured cache hit rate comes from
+the replay's provider usage, not from the sweep.
 
 The AA-side inputs are committed in
 `tools/benchsuite/data/aa-reference/deepseek-v4.1-flash-1017.json`: Index v5.0.1
