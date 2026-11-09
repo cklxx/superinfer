@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """One boot, the four Artificial Analysis workloads, one AA metric block per cell.
 
 Artificial Analysis measures four workloads - 1K, 10K and 100K input tokens, plus a
@@ -24,6 +25,8 @@ and are recorded in `tools/sweep/README.md`.
 from __future__ import annotations
 
 import argparse
+import atexit
+import contextlib
 import json
 import os
 import statistics
@@ -47,6 +50,45 @@ INTERNAL_KEYS = ("_workload", "_concurrency")
 
 def _fail(message: str) -> None:
     raise SystemExit(f"PLAN: FAIL {message}")
+
+
+def start_notify(out: Path, plan: dict, enabled: bool) -> subprocess.Popen | None:
+    """Start the progress poster and wait briefly for its start post."""
+    if not enabled and not os.environ.get("SUPERINFER_NOTIFY_WEBHOOK"):
+        return None
+    script = Path(__file__).resolve().parents[1] / "notify/run_notify.py"
+    ready = out / "notify.ready"
+    with contextlib.suppress(OSError):
+        ready.unlink()
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            str(script),
+            "--run-dir",
+            str(out),
+            "--budget-min",
+            str(plan["budget_min"]),
+            "--ready-file",
+            str(ready),
+        ]
+    )
+    deadline = time.monotonic() + 5.0
+    while not ready.exists() and process.poll() is None:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    return process
+
+
+def stop_notify(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def load_plan(path: Path) -> dict:
@@ -596,6 +638,11 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-sweep", action="store_true")
     parser.add_argument("--skip-extra", action="store_true")
+    parser.add_argument(
+        "--notify",
+        action="store_true",
+        help="start the progress notifier even without SUPERINFER_NOTIFY_WEBHOOK",
+    )
     args = parser.parse_args()
 
     plan = load_plan(args.plan)
@@ -603,6 +650,9 @@ def main() -> int:
     out = args.out
     (out / "bench").mkdir(parents=True, exist_ok=True)
     cell_map = {cell["_benchmark_name"]: cell for cell in cells}
+    notifier = start_notify(out, plan, args.notify)
+    if notifier is not None:
+        atexit.register(stop_notify, notifier)
 
     serve_json = out / "serve-params.json"
     bench_json = out / "bench-params.json"
@@ -686,6 +736,7 @@ def main() -> int:
             print(f"EXTRA: step={step['name']} {state} log=extra-{step['name']}.log")
 
     print(f"PLAN-DONE: elapsed_min={(time.monotonic() - started) / 60:.1f}")
+    stop_notify(notifier)
     if plan.get("self_destruct") and not args.dry_run:
         self_destruct(out)
     return 0
