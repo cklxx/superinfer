@@ -406,3 +406,13 @@ def test_main_reads_the_sweep_runs_not_only_the_last(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "runs=2" in proc.stdout
     assert "MEASURED(aa-1k-c1 x2)" in proc.stdout
+
+
+def test_start_notify_waits_for_the_start_post(tmp_path, monkeypatch):
+    monkeypatch.delenv("SUPERINFER_NOTIFY_WEBHOOK", raising=False)
+    process = rp.start_notify(tmp_path, {"budget_min": 5}, True)
+    try:
+        assert process is not None
+        assert (tmp_path / "notify.ready").exists()
+    finally:
+        rp.stop_notify(process)
