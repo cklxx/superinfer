@@ -124,6 +124,8 @@ if value("--max-error-rate") != "0.01":
     problems.append("--max-error-rate")
 if value("--mode") != "closed-loop":
     problems.append("--mode")
+if value("--encoder") is None or not os.path.isfile(value("--encoder")):
+    problems.append(f"--encoder={value('--encoder')}")
 for flag in ("--tokenizer", "--deadline-min", "--concurrency"):
     if flag not in argv:
         problems.append(f"missing {flag}")
@@ -210,6 +212,15 @@ def flag(name, needs_superinfer=False, default_on=True):
 UV_FAKE = """\
 #!/usr/bin/env bash
 echo "uv $*" >> /data/venv.log
+case "$*" in
+  *"vastai stop instance "*)
+    if [ "${AA_FAKE_STOP_REJECT:-0}" = 1 ]; then
+      echo "rejected (fixture)"
+    else
+      echo "stopping instance ${!#}."
+    fi
+    ;;
+esac
 exit 0
 """
 
@@ -392,9 +403,12 @@ def work(tmp_path, rehearsal_image):
     repo = root / "repo"
     (repo / "superinfer/align").mkdir(parents=True)
     (repo / "superinfer/reports/data/real-load").mkdir(parents=True)
-    (repo / "tools/benchsuite").mkdir(parents=True)
+    (repo / "tools/benchsuite/vendor").mkdir(parents=True)
     (repo / "tools/sweep").mkdir(parents=True)
     (repo / "vllm").mkdir()
+    (repo / "tools/benchsuite/vendor/deepseek_v41_encoding.py").write_bytes(
+        (REPO / "tools/benchsuite/vendor/deepseek_v41_encoding.py").read_bytes()
+    )
     (repo / "superinfer/__init__.py").write_text("")
     (repo / "vllm/__init__.py").write_text("")
     (repo / "vllm/superinfer_flags.py").write_text(FLAGS)
@@ -839,7 +853,40 @@ def test_the_deadman_self_stops_with_the_instance_key(work, rehearsal_image):
     log = (work.data / "deadman.log").read_text()
     assert "DEADMAN: PASS instance=abc" in log
     calls = (work.data / "venv.log").read_text()
-    assert "tool run vastai stop instance abc" in calls
+    assert "vastai==1.11.0 vastai stop instance abc" in calls
+
+
+def test_the_deadman_reports_fail_when_the_api_rejects_the_stop(work, rehearsal_image):
+    # vastai exits 0 on a success:false response; only its success line is
+    # evidence of a stop, so a rejected stop must not print DEADMAN: PASS.
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{work.root}:/w",
+            "-v",
+            f"{work.data}:/data",
+            "-e",
+            "CONTAINER_ID=abc",
+            "-e",
+            "CONTAINER_API_KEY=secret",
+            "-e",
+            "AA_FAKE_STOP_REJECT=1",
+            IMAGE,
+            "bash",
+            "/data/deadman.sh",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    log = (work.data / "deadman.log").read_text()
+    assert "DEADMAN: PASS" not in log
+    assert "DEADMAN: FAIL instance=abc" in log
 
 
 def test_the_deadman_finds_the_container_id_and_key_without_ssh_env(
@@ -871,7 +918,7 @@ def test_the_deadman_finds_the_container_id_and_key_without_ssh_env(
     log = (work.data / "deadman.log").read_text()
     assert "DEADMAN: PASS instance=abc" in log
     calls = (work.data / "venv.log").read_text()
-    assert "tool run vastai stop instance abc" in calls
+    assert "vastai==1.11.0 vastai stop instance abc" in calls
 
 
 def test_a_committed_task_subset_is_passed_to_the_suite(work, rehearsal_image):

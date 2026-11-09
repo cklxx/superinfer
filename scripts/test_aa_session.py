@@ -103,7 +103,7 @@ case "$cmd" in
     exit 1
     ;;
   *"touch /data/PULLED"*) touch "$R/PULLED"; exit 0 ;;
-  *"pgrep -f"*)
+  *"run-remote.pid"*)
     if [ "${AA_FAKE_REMOTE_DIES:-0}" = 1 ]; then echo gone; else echo alive; fi
     exit 0
     ;;
@@ -199,6 +199,20 @@ print("SCORECARD: FAIL fixture")
 sys.exit(1)
 """
 
+# The scorecard's exit 3 means a primary input is missing: the session must
+# report NO-DATA, not PASS (its stdout still says "SCORECARD: out=...").
+SCORECARD_NO_DATA = r"""#!/usr/bin/env python3
+import os
+import sys
+
+remote = os.environ["AA_FAKE_REMOTE"]
+if os.path.exists(os.path.join(remote, "instance")):
+    print("SCORECARD: FAIL instance still exists")
+    sys.exit(2)
+print("SCORECARD: out=fixture status=NO-DATA")
+sys.exit(3)
+"""
+
 
 def _write(path: Path, text: str, mode: int = 0o755) -> None:
     path.write_text(text)
@@ -253,6 +267,7 @@ def harness(tmp_path):
     _write(bin_dir / "scp", SCP)
     _write(bin_dir / "aa_scorecard.py", SCORECARD_PASS)
     _write(bin_dir / "aa_scorecard_fail.py", SCORECARD_FAIL)
+    _write(bin_dir / "aa_scorecard_no_data.py", SCORECARD_NO_DATA)
 
     evidence = remote / "evidence/suite"
     evidence.mkdir(parents=True)
@@ -420,7 +435,8 @@ def test_print_deadman_emits_the_on_box_stop_script(harness):
     result = run_launcher(harness, "--print-deadman", env=launcher_env(harness))
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("#!/usr/bin/env bash")
-    assert "vastai stop instance" in result.stdout
+    assert "vastai" in result.stdout and "stop instance" in result.stdout
+    assert "vastai==1.11.0" in result.stdout
     assert "DEADMAN: PASS" in result.stdout
     assert calls(harness, "vastai") == []
 
@@ -595,6 +611,13 @@ def test_success_destroys_exactly_once(harness):
     assert result.returncode == 0, result.stdout + result.stderr
     destroys = [line for line in calls(harness, "vastai") if "destroy instance" in line]
     assert destroys == ["vastai destroy instance 123456 -y"], destroys
+    # One destroy, one CLEANUP line: cleanup must not repeat check_gone's line.
+    said = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("CLEANUP: DESTROYED")
+    ]
+    assert said == ["CLEANUP: DESTROYED instance=123456"], said
 
 
 def test_the_deadman_starts_before_any_payload_upload(harness):
@@ -693,6 +716,21 @@ def test_a_dead_remote_fails_fast_and_destroys(harness):
     assert result.returncode != 0
     assert "REMOTE: died without STATUS" in result.stdout
     assert any("destroy instance" in line for line in calls(harness, "vastai"))
+
+
+def test_the_liveness_probe_reads_the_remote_pid_file(harness):
+    # pgrep -f '/data/run-remote.sh' matches the ssh command running it, so it
+    # reported a dead remote as alive; the pid file plus /proc does not.
+    env = launcher_env(
+        harness,
+        AA_POLL_SECONDS="0",
+        AA_DEADLINE_SECONDS="10",
+        AA_FAKE_STATUS="hold",
+    )
+    run_launcher(harness, "--yes", env=env, timeout=60)
+    ssh_calls = calls(harness, "ssh")
+    assert any("run-remote.pid" in line for line in ssh_calls)
+    assert not any("pgrep" in line for line in ssh_calls)
 
 
 def test_missing_tokenizer_refuses_before_renting(harness):
@@ -933,6 +971,18 @@ def test_a_failing_scorecard_fails_the_session_after_destroy(harness):
     assert destroy_ids(harness) == ["123456"]
 
 
+def test_a_no_data_scorecard_is_not_reported_as_pass(harness):
+    env = launcher_env(
+        harness,
+        AA_SCORECARD_PY=str(harness.bin / "aa_scorecard_no_data.py"),
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "SCORECARD: PASS" not in result.stdout
+    assert "SCORECARD: NO-DATA out=" in result.stdout
+    assert destroy_ids(harness) == ["123456"]
+
+
 def test_a_missing_scorecard_tool_is_reported_and_fails(harness):
     env = launcher_env(harness, AA_SCORECARD_PY=str(harness.tmp / "no-scorer.py"))
     result = run_launcher(harness, "--yes", env=env)
@@ -1039,3 +1089,18 @@ def test_the_default_subset_is_passed_by_default(harness):
         "AA_TASK_SUBSET='tools/benchsuite/data/task-subset-aa-session.json'"
         in (launches[0])
     )
+
+
+def test_the_vendored_encoder_is_the_manifest_encoder():
+    # node_check rejects vllm/ files the overlay does not list, so tools.tgz
+    # ships the replay encoder at tools/benchsuite/vendor/; it must stay
+    # byte-identical to the canonical file and to the trace manifest's pin.
+    import json
+
+    vendor = (REPO / "tools/benchsuite/vendor/deepseek_v41_encoding.py").read_bytes()
+    canonical = (REPO / "vllm/tokenizers/deepseek_v41_encoding.py").read_bytes()
+    manifest = json.loads(
+        (REPO / "tools/benchsuite/data/agentic-traces.manifest.json").read_text()
+    )
+    assert vendor == canonical
+    assert hashlib.sha256(vendor).hexdigest() == manifest["inputs"]["encoder"]["sha256"]

@@ -549,6 +549,27 @@ def test_cli_exit_codes_and_no_data_for_missing_inputs(tmp_path, capsys):
     capsys.readouterr()
 
 
+def test_a_c10_only_suite_still_measures_api_cost_at_c1(tmp_path, reference):
+    # The session runs the suite at c=10 only. The API-price formula uses AA's
+    # published per-eval cost and the token ratio, not suite rows at each
+    # concurrency, so a single-concurrency suite must not make c=1 NO-DATA.
+    run_dir = make_run(tmp_path, "c10suite")
+    path = run_dir / "suite/tasks.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line]
+    path.write_text(
+        "\n".join(json.dumps(row) for row in rows if row["c"] == 10) + "\n",
+        encoding="utf-8",
+    )
+    result = scorecard.score_run(run_dir, reference, samples=20, seed=0)
+    block = result["per_concurrency"]["1"]
+    api = block["primary"]["cost_per_index_task_usd"]["api_price"]
+    assert api["status"] == "MEASURED"
+    assert api["value"] == pytest.approx(0.602105, rel=0.01)
+    assert block["constraints"]["accuracy"]["status"] == "NO-DATA"
+    out = tmp_path / "c10suite-out"
+    assert scorecard.main(["score", "--run-dir", str(run_dir), "--out", str(out)]) == 0
+
+
 def test_cli_exit_4_for_worse_compare(tmp_path):
     baseline = make_run(tmp_path, "exit_base")
     candidate = make_run(tmp_path, "exit_cand", speed_scale=0.5, correct_scale=0.5)

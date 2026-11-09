@@ -10,8 +10,9 @@
 #   0. offer: 4x H200 SXM, SM90, driver >= 580, not CN, disk >= --disk, and
 #      max_min x dph <= --max-usd
 #   1. setup: base packages, runtime_venv.sh, node_check.sh --overlay -> ALIGN-NODE
-#      PASS, pandas added without changing the runtime freeze, a separate
-#      hash-locked numpy==2.2.6 grader venv, weight download + sha256 check
+#      PASS, pandas resolved from the runtime lock (the freeze must not change), a
+#      separate hash-locked numpy==2.2.6 + pytest grader venv, a pinned vastai CLI
+#      for the on-box stop, weight download + sha256 check
 #   2. serve check (production recipe: standard rejection; flags verified ON)
 #   3. sweep: tools/sweep/run_plan.py (it starts its own servers on port 8000)
 #   4. replay: tools/benchsuite/replay_traces.py at c=1 and c=10, closed-loop
@@ -67,6 +68,9 @@ TASK_SUBSET=""
 FULL_SUITE=0
 DEFAULT_TASK_SUBSET="tools/benchsuite/data/task-subset-aa-session.json"
 ALLOW_UNVERIFIED=0
+# The on-box stop path (deadman, SELF-STOP) runs this exact CLI; a floating
+# version made the stop semantics untestable.
+VASTAI_VERSION=${AA_VASTAI_VERSION:-1.11.0}
 
 usage() {
   cat <<'EOF'
@@ -187,6 +191,7 @@ FILTER_PY="$TMP/filter-offers.py"
 
 CREATED=0
 DESTROYED=0
+DESTROYED_SAID=0
 CLEANUP_DONE=0
 CREATE_ATTEMPTED=0
 ORPHANS_DESTROYED=0
@@ -197,6 +202,7 @@ INSTANCE_ID=""
 HOST=""
 PORT=""
 MACHINE_ID=""
+REMOTE_LAUNCHED_AT=0
 EVIDENCE_PULLED=0
 EVIDENCE_PRESENT=0
 EVIDENCE_OK=1
@@ -217,6 +223,9 @@ SSH_URL_WAIT=${AA_SSH_URL_WAIT:-10}
 # ~5 minutes from "running" to a usable ssh, then this host is bad (exit 6).
 SSH_READY_RETRIES=${AA_SSH_READY_RETRIES:-30}
 SSH_READY_WAIT=${AA_SSH_READY_WAIT:-10}
+# The remote writes its pid file as soon as it starts; before that, a young
+# launch is alive, not dead.
+REMOTE_START_GRACE=${AA_REMOTE_START_GRACE:-120}
 BAD_HOSTS="$OUT_ROOT/bad-hosts.txt"
 
 still_listed() {
@@ -238,6 +247,7 @@ check_gone() {
     listed=$(still_listed || true)
     if [ "$listed" = "no" ]; then
       DESTROYED=1
+      DESTROYED_SAID=1
       echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
       return 0
     fi
@@ -374,7 +384,8 @@ cleanup() {
       # The create-error path already issued the destroy; only verify it.
       check_gone || rc=5
     elif [ "$CREATED" = 1 ]; then
-      echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
+      # check_gone already printed the single CLEANUP: DESTROYED line.
+      [ "$DESTROYED_SAID" = 1 ] || echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
     else
       echo "CLEANUP: NO-INSTANCE"
     fi
@@ -469,13 +480,31 @@ if [ ! -x "$UV" ]; then
   curl -LsSf https://astral.sh/uv/install.sh |
     env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
 fi
-if VAST_API_KEY=$ckey "$UV" tool run vastai stop instance "$cid"; then
+# vastai exits 0 even when the API answers success:false, so the exit code is
+# not evidence. The CLI prints "stopping instance <id>." only when the stop was
+# accepted; anything else is retried and then reported as FAIL.
+export VASTAI_NO_UPDATE_CHECK=1
+attempt=0
+ok=0
+while [ "$attempt" -lt 2 ] && [ "$ok" -eq 0 ]; do
+  attempt=$((attempt + 1))
+  out=$(VAST_API_KEY=$ckey "$UV" tool run --from "vastai==@VASTAI_VERSION@" vastai \
+    stop instance "$cid" 2>&1) || true
+  case "$out" in
+    *"stopping instance $cid."*) ok=1 ;;
+    *) echo "DEADMAN: attempt=$attempt rejected: $(printf '%s' "$out" | tail -1)" ;;
+  esac
+  [ "$ok" -eq 1 ] || sleep 5
+done
+if [ "$ok" -eq 1 ]; then
   echo "DEADMAN: PASS instance=$cid"
 else
   echo "DEADMAN: FAIL instance=$cid"
   exit 1
 fi
 DEADMAN
+sed "s/@VASTAI_VERSION@/$VASTAI_VERSION/g" "$TMP/deadman.sh" >"$TMP/deadman.sh.new"
+mv "$TMP/deadman.sh.new" "$TMP/deadman.sh"
 chmod +x "$TMP/deadman.sh"
 if [ "$PRINT_DEADMAN" = 1 ]; then
   cat "$TMP/deadman.sh"
@@ -562,6 +591,7 @@ HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCIES=\${AA_REPLAY_CONCURRENCIES:-1,10}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
+VASTAI_VERSION=$VASTAI_VERSION
 RENTED_DPH=\${AA_RENTED_DPH:-}
 TASK_SUBSET=\${AA_TASK_SUBSET-tools/benchsuite/data/task-subset-aa-session.json}
 case "\$TASK_SUBSET" in
@@ -576,6 +606,10 @@ export DEBIAN_FRONTEND=noninteractive
 export HF_HOME="\$HF_HOME_DIR"
 mkdir -p "\$TMPDIR" "\$OUTROOT" "\$EVIDENCE"
 cd "\$REPO"
+# Liveness contract for the launcher's poll: this pid, and only a live process
+# whose cmdline is this script, means the remote is still running. A pgrep from
+# the polling ssh command matches itself, which made a dead remote look alive.
+printf '%s\n' "\$\$" >/data/run-remote.pid
 
 # The on-box backstop uses Vast's instance-scoped key, never the account key.
 stop_onbox() {
@@ -598,7 +632,22 @@ stop_onbox() {
     echo "SELF-STOP: SKIP no uv"
     return
   fi
-  if VAST_API_KEY=\$ckey /data/venv.dl/uv/uv tool run vastai stop instance "\$cid"; then
+  # vastai exits 0 even when the API answers success:false. It prints
+  # "stopping instance <id>." only when the stop was accepted; retry once, then
+  # report FAIL rather than claim a stop that did not happen.
+  export VASTAI_NO_UPDATE_CHECK=1
+  local attempt=0 out ok=0
+  while [ "\$attempt" -lt 2 ] && [ "\$ok" -eq 0 ]; do
+    attempt=\$((attempt + 1))
+    out=\$(VAST_API_KEY=\$ckey /data/venv.dl/uv/uv tool run \\
+      --from "vastai==\$VASTAI_VERSION" vastai stop instance "\$cid" 2>&1) || true
+    case "\$out" in
+      *"stopping instance \$cid."*) ok=1 ;;
+      *) echo "SELF-STOP: attempt=\$attempt rejected: \$(printf '%s' "\$out" | tail -1)" ;;
+    esac
+    [ "\$ok" -eq 1 ] || sleep 5
+  done
+  if [ "\$ok" -eq 1 ]; then
     echo "SELF-STOP: PASS instance=\$cid (compute billing stops; storage continues)"
   else
     echo "SELF-STOP: FAIL instance=\$cid"
@@ -793,6 +842,11 @@ meta = {
         "sha256": hashlib.sha256(plan_bytes).hexdigest(),
     },
     "plan_hash": plan_hash or None,
+    "vastai_cli_version": (
+        Path("/data/vastai-cli-version.txt").read_text().strip()
+        if Path("/data/vastai-cli-version.txt").is_file()
+        else None
+    ),
     "serving": {
         "mode": (plan.get("serving") or {}).get("mode"),
         "name": (plan.get("serving") or {}).get("name"),
@@ -859,35 +913,73 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     curl -LsSf https://astral.sh/uv/install.sh |
       env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
   fi
-  superinfer/align/runtime_venv.sh /data/venv 2>&1 | tee "\$EVIDENCE/runtime_venv.log"
-  grep -q '^RUNTIME-VENV PASS' "\$EVIDENCE/runtime_venv.log" ||
-    { echo "STEP: runtime_venv FAIL reason=no-RUNTIME-VENV-PASS"; exit 1; }
+  # Every tee below captures its command's rc explicitly: with pipefail, a
+  # failing command would otherwise abort before the STEP FAIL line is printed.
+  rc=0
+  superinfer/align/runtime_venv.sh /data/venv 2>&1 |
+    tee "\$EVIDENCE/runtime_venv.log" || rc=\$?
+  if [ "\$rc" -ne 0 ] ||
+    ! grep -q '^RUNTIME-VENV PASS' "\$EVIDENCE/runtime_venv.log"; then
+    echo "STEP: runtime_venv FAIL rc=\$rc reason=no-RUNTIME-VENV-PASS"
+    exit 1
+  fi
   # The benchmark client needs pandas in the serving venv (vllm bench's custom
-  # loader imports it there). Install it with --no-deps and its pure-python
-  # dependencies only, then prove that no pre-existing package changed: a plain
-  # pandas install resolves numpy upward and silently replaces the pinned one.
+  # loader imports it there). Resolve its closure against the runtime lock's
+  # pins (six included) so no pre-existing package moves, then prove it with the
+  # freeze diff: a hand-pinned six==1.16.0 silently downgraded the locked 1.17.0.
   UVBIN=/data/venv.dl/uv/uv
+  LOCK="\$REPO/superinfer/align/runtime.lock.txt"
   "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.before
-  printf 'pandas==2.2.3\npython-dateutil==2.9.0.post0\npytz==2024.2\ntzdata==2024.2\nsix==1.16.0\n' |
-    "\$UVBIN" pip compile --no-deps --generate-hashes -o /data/pandas.lock -
-  "\$UVBIN" pip install -q --python /data/venv/bin/python --no-deps \
-    --require-hashes -r /data/pandas.lock
+  grep -oE '^[A-Za-z0-9_.-]+==[^ ]+' "\$LOCK" >/data/runtime-constraints.txt
+  [ -s /data/runtime-constraints.txt ] ||
+    { echo "STEP: pandas FAIL reason=no-runtime-lock-constraints"; exit 1; }
+  rc=0
+  printf 'pandas==2.2.3\n' |
+    "\$UVBIN" pip compile --python /data/venv/bin/python \
+      --constraint /data/runtime-constraints.txt --generate-hashes \
+      -o /data/pandas.lock - || rc=\$?
+  [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=compile rc=\$rc"; exit 1; }
+  rc=0
+  "\$UVBIN" pip install -q --python /data/venv/bin/python --require-hashes \
+    -r /data/pandas.lock || rc=\$?
+  [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=install rc=\$rc"; exit 1; }
   "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
+  rc=0
   /data/venv/bin/python /data/freeze_check.py /data/runtime-freeze.before \
-    /data/runtime-freeze.after | tee "\$EVIDENCE/venv-freeze.log"
-  grep -q '^FREEZE-DIFF: changed=0 ' "\$EVIDENCE/venv-freeze.log" ||
-    { echo "STEP: venv_freeze FAIL reason=runtime-package-changed"; exit 1; }
+    /data/runtime-freeze.after | tee "\$EVIDENCE/venv-freeze.log" || rc=\$?
+  if [ "\$rc" -ne 0 ] ||
+    ! grep -q '^FREEZE-DIFF: changed=0 ' "\$EVIDENCE/venv-freeze.log"; then
+    echo "STEP: venv_freeze FAIL rc=\$rc reason=runtime-package-changed"
+    exit 1
+  fi
   # Grading runs in its own hash-locked venv so its numpy cannot influence (or
-  # be influenced by) the serving runtime.
+  # be influenced by) the serving runtime. run_suite's grader needs pytest too;
+  # its pins come from the runtime lock, never hand-pinned.
   "\$UVBIN" venv --python 3.12 /data/grader-venv
-  printf 'numpy==2.2.6\n' |
-    "\$UVBIN" pip compile --generate-hashes -o /data/grader.lock -
+  grep -oE '^(pytest|iniconfig|pluggy|packaging|pygments)==[^ ]+' "\$LOCK" \
+    >/data/grader-constraints.txt
+  grep -q '^pytest==' /data/grader-constraints.txt ||
+    { echo "STEP: grader FAIL reason=pytest-not-in-runtime-lock"; exit 1; }
+  rc=0
+  printf 'numpy==2.2.6\npytest\n' |
+    "\$UVBIN" pip compile --python /data/grader-venv/bin/python \
+      --constraint /data/grader-constraints.txt --generate-hashes \
+      -o /data/grader.lock - || rc=\$?
+  [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=compile rc=\$rc"; exit 1; }
+  rc=0
   "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
-    --require-hashes -r /data/grader.lock
-  if "\$UVBIN" tool install --quiet vastai 2>/dev/null; then
-    :
+    --require-hashes -r /data/grader.lock || rc=\$?
+  [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=install rc=\$rc"; exit 1; }
+  # The on-box stop path runs this exact CLI; a floating version made its
+  # success:false handling untestable.
+  export VASTAI_NO_UPDATE_CHECK=1
+  if "\$UVBIN" tool install --quiet "vastai==\$VASTAI_VERSION" 2>/dev/null; then
+    VASTAI_ACTUAL=\$("\$UVBIN" tool run vastai --version 2>/dev/null | head -1 || true)
+    [ -n "\$VASTAI_ACTUAL" ] || VASTAI_ACTUAL="vastai==\$VASTAI_VERSION"
+    printf '%s\n' "\$VASTAI_ACTUAL" >/data/vastai-cli-version.txt
+    echo "VASTAI-CLI: PASS pin=\$VASTAI_VERSION version=\$VASTAI_ACTUAL"
   else
-    echo "SELF-STOP: vastai install failed (local destroy remains)"
+    echo "VASTAI-CLI: FAIL pin=\$VASTAI_VERSION (on-box stop unavailable; local destroy remains)"
   fi
 fi
 VENV_PY=\${VENV_PY:-/data/venv/bin/python}
@@ -902,14 +994,23 @@ python3 --version
 [ -x "\$GRADER_PY" ] ||
   { echo "STEP: grader FAIL reason=missing-grader-python path=\$GRADER_PY"; exit 1; }
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
+  rc=0
   "\$VENV_PY" -c 'import pandas; print("PANDAS: PASS version=" + pandas.__version__)' |
-    tee "\$EVIDENCE/pandas.log"
-  grep -q '^PANDAS: PASS' "\$EVIDENCE/pandas.log" ||
-    { echo "STEP: pandas FAIL"; exit 1; }
-  "\$GRADER_PY" -c 'import numpy; print("GRADER: PASS numpy=" + numpy.__version__)' |
-    tee "\$EVIDENCE/grader.log"
-  grep -q '^GRADER: PASS numpy=2.2.6' "\$EVIDENCE/grader.log" ||
-    { echo "STEP: grader FAIL reason=not-numpy-2.2.6"; exit 1; }
+    tee "\$EVIDENCE/pandas.log" || rc=\$?
+  if [ "\$rc" -ne 0 ] || ! grep -q '^PANDAS: PASS' "\$EVIDENCE/pandas.log"; then
+    echo "STEP: pandas FAIL rc=\$rc"
+    exit 1
+  fi
+  # run_suite --grader-python imports pytest from this venv; prove both imports
+  # before any GPU time is spent.
+  rc=0
+  "\$GRADER_PY" -c 'import numpy, pytest; print("GRADER: PASS numpy=" + numpy.__version__ + " pytest=" + pytest.__version__)' |
+    tee "\$EVIDENCE/grader.log" || rc=\$?
+  if [ "\$rc" -ne 0 ] ||
+    ! grep -q '^GRADER: PASS numpy=2.2.6 pytest=' "\$EVIDENCE/grader.log"; then
+    echo "STEP: grader FAIL rc=\$rc reason=not-numpy-2.2.6-and-pytest"
+    exit 1
+  fi
 fi
 
 run_step() {
@@ -1223,6 +1324,7 @@ for REPLAY_C in \$(printf '%s' "\$REPLAY_CONCURRENCIES" | tr ',' ' '); do
     --max-error-rate 0.01 --price-profile deepseek-v4.1-flash-1017 \\
     --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
     --out "\$REPLAY_OUT" --concurrency "\$REPLAY_C" \\
+    --encoder "\$REPO/tools/benchsuite/vendor/deepseek_v41_encoding.py" \\
     \$REPLAY_VERIFY_ARGS
   grep -Eq '^(AA-SHAPED|AA-V3): ' "\$EVIDENCE/\$REPLAY_NAME.log" ||
     gate_fail "\$REPLAY_NAME" no-AA-SHAPED-line
@@ -1380,7 +1482,7 @@ print_plan() {
 + (notifier) SUPERINFER_RUN_STARTED_AT=$RUN_STARTED_AT python3 $ROOT/tools/notify/run_notify.py --run-dir $OUT --price-per-hour \$OFFER_DPH --budget-min $MAX_MIN --ready-file $OUT/notify.ready &
 + (background) sleep $MAX_MIN*60; vastai destroy instance "\$INSTANCE_ID" -y   # local watchdog
 + bash $ROOT/superinfer/align/pack_overlay.sh HEAD $TMP/pack.tgz   # or --pack
-+ git archive HEAD tools/benchsuite tools/sweep tools/notify vllm/tokenizers/deepseek_v41_encoding.py -> $TMP/tools.tgz
++ git archive HEAD tools/benchsuite tools/sweep tools/notify -> $TMP/tools.tgz   # encoder ships at tools/benchsuite/vendor/, outside the vllm/ tree node_check scans
 + unpack both and check the replay inputs + tokenizer sha256 against the trace manifest   # PACK-PREFLIGHT PASS or no rental
 + ssh -p \$PORT root@\$HOST 'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
 + scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh $HARD_DEADLINE   # on-box stop if this host dies
@@ -1471,7 +1573,7 @@ note "pack sha=$PACK_SHA rev=$PACK_REV_FULL"
 # the recorded histories, none of which the overlay necessarily ships. Put them
 # in tools.tgz so the remote tree needs nothing from the repo outside the packs.
 git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
-  tools/benchsuite tools/sweep tools/notify vllm/tokenizers/deepseek_v41_encoding.py
+  tools/benchsuite tools/sweep tools/notify
 
 # Unpack the two tarballs the way the node will and check the replay's inputs
 # and the tokenizer before renting. The replay imports the encoder and reads the
@@ -1509,7 +1611,7 @@ required = [
     "tools/benchsuite/data/agentic-traces.manifest.json",
     "tools/sweep/plan.json",
     "tools/sweep/run_plan.py",
-    "vllm/tokenizers/deepseek_v41_encoding.py",
+    "tools/benchsuite/vendor/deepseek_v41_encoding.py",
 ]
 missing = [rel for rel in required if not (root / rel).is_file()]
 if missing:
@@ -1529,7 +1631,7 @@ manifest = json.loads(
     (root / "tools/benchsuite/data/agentic-traces.manifest.json").read_text()
 )
 checks = {
-    "encoder": ("vllm/tokenizers/deepseek_v41_encoding.py",
+    "encoder": ("tools/benchsuite/vendor/deepseek_v41_encoding.py",
                 manifest["inputs"]["encoder"]["sha256"]),
     "traces": (manifest["output"]["path"], manifest["output"]["sha256"]),
     "histories": (manifest["inputs"]["histories"]["path"],
@@ -1561,7 +1663,7 @@ if bad:
     sys.exit(1)
 spec = importlib.util.spec_from_file_location(
     "deepseek_v41_encoding_preflight",
-    root / "vllm/tokenizers/deepseek_v41_encoding.py",
+    root / "tools/benchsuite/vendor/deepseek_v41_encoding.py",
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -1823,6 +1925,7 @@ ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
 printf '+ ssh launch (nohup, timeout %sm)\n' "$((MAX_MIN - 5))"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_DEADLINE_EPOCH='$HARD_DEADLINE' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout $((MAX_MIN - 5))m bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched"
 
 DEADLINE=$(($(date +%s) + DEADLINE_SECONDS))
@@ -1831,9 +1934,19 @@ DEAD=0
 UNREACHABLE=0
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   ALIVE_RC=0
-  ALIVE=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-    "pgrep -f '/data/run-remote.sh' >/dev/null 2>&1 && echo alive || echo gone" \
-    2>/dev/null) || ALIVE_RC=$?
+  # The pid file, not pgrep: the ssh command that runs pgrep would match itself
+  # and report a dead remote as alive. A stale pid only counts if /proc says it
+  # is a live process whose cmdline is this script.
+  ALIVE=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" '
+    pid=$(cat /data/run-remote.pid 2>/dev/null)
+    if [ -z "$pid" ]; then
+      echo nostart
+    elif [ -r "/proc/$pid/cmdline" ] &&
+      tr "\0" " " <"/proc/$pid/cmdline" | grep -q "run-remote\.sh"; then
+      echo alive
+    else
+      echo gone
+    fi' 2>/dev/null) || ALIVE_RC=$?
   STATUS=$(ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
     'cat /data/STATUS 2>/dev/null || true' 2>/dev/null || true)
   ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
@@ -1849,6 +1962,13 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     fi
   else
     SSH_FAILS=0
+  fi
+  if [ "$ALIVE" = "nostart" ]; then
+    if [ $(($(date +%s) - REMOTE_LAUNCHED_AT)) -lt "$REMOTE_START_GRACE" ]; then
+      ALIVE=alive
+    else
+      ALIVE=gone
+    fi
   fi
   if [ "$ALIVE" = "gone" ]; then
     # The remote may have finished between the two ssh calls; check once more.
@@ -1923,18 +2043,32 @@ SCORECARD_PY=${AA_SCORECARD_PY:-$ROOT/tools/benchsuite/aa_scorecard.py}
 SCORECARD_OK=1
 if [ -f "$SCORECARD_PY" ]; then
   mkdir -p "$OUT/evidence/scorecard"
-  if python3 "$SCORECARD_PY" score \
+  # Exit contract: 0 = every primary metric MEASURED at c=1 and c=10; 3 = a
+  # primary input is missing (NO-DATA); 2 = usage; anything else = failure.
+  # The scorecard's stdout line is not a verdict; its exit code is.
+  SCORECARD_RC=0
+  python3 "$SCORECARD_PY" score \
       --run-dir "$OUT/evidence" \
       --sweep-dir "$OUT/evidence/sweep" \
       --replay-dir "$OUT/evidence" \
       --suite "$OUT/evidence/suite/tasks.jsonl" \
       --manifest "$OUT/evidence/run-metadata.json" \
       --node-usd-per-hour "$OFFER_DPH" \
-      --out "$OUT/evidence/scorecard" 2>&1 | tee "$OUT/scorecard.log"; then
-    echo "SCORECARD: PASS out=$OUT/evidence/scorecard"
-  else
-    SCORECARD_OK=0
-  fi
+      --out "$OUT/evidence/scorecard" 2>&1 | tee "$OUT/scorecard.log" ||
+    SCORECARD_RC=$?
+  case "$SCORECARD_RC" in
+    0)
+      echo "SCORECARD: PASS out=$OUT/evidence/scorecard"
+      ;;
+    3)
+      SCORECARD_OK=0
+      echo "SCORECARD: NO-DATA out=$OUT/evidence/scorecard (primary input missing; exit 3)"
+      ;;
+    *)
+      SCORECARD_OK=0
+      echo "SCORECARD: FAIL rc=$SCORECARD_RC out=$OUT/evidence/scorecard"
+      ;;
+  esac
 else
   SCORECARD_OK=0
   echo "SCORECARD: NOT-RUN reason=missing $SCORECARD_PY"

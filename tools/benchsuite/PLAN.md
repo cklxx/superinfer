@@ -456,13 +456,13 @@ compute at the hard deadline with the instance-scoped key.
 | Step | What runs | Minutes | $ at 29.39/h | Basis | PASS | FAIL |
 | ---: | --- | ---: | ---: | --- | --- | --- |
 | 0 | Offer, cost-cap and credit checks, create, ssh (state polled; bad-host exit 6), deadman started | ~3 | 1.5 | ASSUMPTION; billed only after create | 4× H200 SXM; driver ≥ 580; SM90; not CN; disk ≥ 700; `max_min × dph ≤ --max-usd`; credit covers the cap; state stays running; ssh within ~5 min | stop before create; `exited`/`stopped`/non-running state or refused ssh → bad host, exit 6 |
-| 1 | Base packages, `runtime_venv.sh`, `node_check.sh --overlay`, pandas added without changing the runtime freeze, hash-locked `numpy==2.2.6` grader venv, weights download + sha256 check | 30 | 14.7 | MODEL (30-min boot ASSUMPTION; the 2026-11-08 sweep reached its first cell ~35 min after start) | `RUNTIME-VENV PASS`; `ALIGN-NODE PASS`; `FREEZE-DIFF: changed=0`; `GRADER: PASS numpy=2.2.6`; `WEIGHTS-HASH: PASS` with `bad=0` | non-zero step, no `ALIGN-NODE PASS`, a changed pre-existing package, or any hash mismatch |
+| 1 | Base packages, `runtime_venv.sh`, `node_check.sh --overlay`, pandas resolved from the runtime lock's constraints without changing the freeze, hash-locked `numpy==2.2.6` + `pytest` grader venv, pinned `vastai==1.11.0` CLI, weights download + sha256 check | 30 | 14.7 | MODEL (30-min boot ASSUMPTION; the 2026-11-08 sweep reached its first cell ~35 min after start) | `RUNTIME-VENV PASS`; `ALIGN-NODE PASS`; `FREEZE-DIFF: changed=0`; `GRADER: PASS numpy=2.2.6 pytest=`; `VASTAI-CLI: PASS pin=1.11.0`; `WEIGHTS-HASH: PASS` with `bad=0` | non-zero step, no `ALIGN-NODE PASS`, a changed pre-existing package, a missing grader import, or any hash mismatch |
 | 2 | Serve check, production recipe from `plan.json` (standard rejection), then a startup probe | 7.6 | 3.7 | MEASURED, run 43 launch → ready | `/health` 200; the server process env has every required `SUPERINFER_*` flag = 1 and the superinfer shim on `PYTHONPATH`; `FLAG-PROBE: PASS` | the process exits, no health before the timeout, or any required flag resolves off |
 | 3 | AA sweep, 6 cells (1k/10k/100k × c=1,10) × 1 run (**256 requests**: 32×1k, 16×10k, 16×100k per level; outputs 1,000/1,500/2,000); the driver's own preflight (overlay `ALIGN-NODE PASS`, pandas, gzipped prompt sets, serving block, sampling 0.6/1.0, pinned `--additional-config`); the launcher's plan copy drops the optional extras (real160-p95, gsm8k-c1; `real-al` no longer exists) | 26–29 | 12.7–14.2 | MODEL: 17 min of token work (3.35 prefill + 13.7 decode at 159.6 tok/s c=1 and the measured c-scaling) + 7.6 boot + ~2 cell overhead; the driver's own stop is `budget_min=165`, and it kills the server process group on timeout; its exit code is the gate | exit 0; `SWEEP-RUN: PASS` and at least one `AA-CELL` as secondary evidence; every cell `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; input P50 within `max(50, 10%)` and output exact | any nonzero exit (FAIL/NOT-AA cell, timeout, budget stop, stale dir, self-destruct); or no `SWEEP-RUN: PASS` / `AA-CELL` (secondary); a cell whose requests differ (review gate) |
 | 4 | Restart serve + agentic replay at **c=1 and c=10**, **closed-loop** (`replay_max_tokens`, `ignore_eos`), `--deadline-min 45` per arm, price profile `deepseek-v4.1-flash-1017` (cost NOT-AA; pricing assumes the 1017 release, unverified) | 34.6 | 16.9 | MODEL (7.6 serve + 16.1 c=1 + 10.9 c=10) | exit 0 per arm (3 = FAILED, 1 = ABORTED); `endpoint_error_rate ≤ 0.01`, `client_invalid_rate = 0`; `AA-SHAPED` lines; 0 shape misses / missing usage; turn 1 prompt tokens match the pinned hash; the cache fraction from usage is reported or `NOT-AA` with a reason | any nonzero exit in either arm, endpoint error rate > 1%, or a client-invalid session |
 | 5 | Task suite, **aa profile at c=10 only**, on the **committed ~70% seeded stratified subset** (`--task-subset` default; `--full-suite` opts out); temperature 0.6 / top_p 1 / reasoning max / max_tokens 65,536; price profile 1017, unverified; `--grader-python` (numpy 2.2.6 venv); `--deadline-min` = remaining budget − 10 min | 48.4 at the plan model (69.1 × 0.70); bounded by the window | 23.7 at the plan model | MODEL: full c=10 69.14 from the measured 10K-c8 aggregate ratio (2.04× decode) and the 100K/10K prefill ratios, ×0.70 for the subset; see the measured-rate table below | a `SUITE:` line for every workload at **c=10**; `accuracy_all` and the token ratio reported; no `NOT-RUN`; **no `INVALID` row**; endpoint error rate ≤ 1% | non-zero step (exit 3 above `--max-error-rate`, exit 4 `TRUNCATED-BY-DEADLINE`), a `NOT-RUN`/`INVALID` row, or a missing workload line (the launcher's SUITE-GATE fails) |
 | 6 | Stop, pull evidence, destroy | ~5 | 2.4 | ASSUMPTION | evidence sha256 OK; `CLEANUP: DESTROYED`; exit 0 | missing evidence exits nonzero; `CLEANUP: LEAKED` exits 5 |
-| 7 | Local `aa_scorecard.py score` on the pulled evidence (time/cost per Index task) | 0 (local) | 0 | after destroy; a failure costs no GPU time | `SCORECARD: PASS`, `scorecard.md`/`scorecard.json` in evidence | missing tool or nonzero scorecard → session exits nonzero, instance already destroyed |
+| 7 | Local `aa_scorecard.py score` on the pulled evidence (time/cost per Index task) | 0 (local) | 0 | after destroy; a failure costs no GPU time | `SCORECARD: PASS` (exit 0), `scorecard.md`/`scorecard.json` in evidence | missing tool, `SCORECARD: NO-DATA` (exit 3) or any other nonzero exit → session exits nonzero, instance already destroyed |
 | | **Total (plan model, ~827 tok/s implied)** | **154.6–157.6** | **75.7–77.2** | MODEL | | |
 
 The 154.6–157.6-min total is the **plan-model** figure: its 48.4-min suite assumes the
@@ -534,7 +534,10 @@ suite's `tasks.jsonl` (correct, status, completion/reasoning/prompt/cached token
 spans) and `run-metadata.json`. The suite is also passed `--model-revision <pinned>`,
 `--plan-hash <sha256 of the executed plan copy>` (the same value the sweep manifest and
 `run-metadata.json` record) and, by default, the committed seeded `--task-subset` file
-(`--full-suite` opts out), so every session runs the same task set.
+(`--full-suite` opts out), so every session runs the same task set. Because the suite
+runs at c=10 only, the scorecard uses its token ratio for the API-price metric at both
+concurrencies; that formula is AA's published per-eval cost × r and does not depend on
+suite rows at c=1. A run with no suite token data at all is still NO-DATA.
 
 The launcher also records, in evidence:
 
@@ -548,10 +551,12 @@ The launcher also records, in evidence:
   window. **Diagnostic only**, never a headline, and labelled as such in the metadata.
 Both are evidence, not gates (except the metadata write, which is reported).
 
-A missing scorecard tool or a nonzero scorecard exits the session nonzero *after* the
-destroy; the evidence and any partial output remain in `$OUT`. A NOT-COMPARABLE verdict
-inside a successful scorecard is reported in `scorecard.md` and does not change the
-exit code.
+The scorecard's exit code is the gate: 0 (every primary metric MEASURED at c=1 and
+c=10) prints `SCORECARD: PASS`; 3 (a primary input is missing) prints
+`SCORECARD: NO-DATA`; anything else prints `SCORECARD: FAIL`. NO-DATA, FAIL and a
+missing scorecard tool all exit the session nonzero *after* the destroy; the evidence
+and any partial output remain in `$OUT`. A NOT-COMPARABLE diagnostic inside a
+successful scorecard is reported in `scorecard.md` and does not change the exit code.
 
 **Suite profile.** The step is wired to superinfer-45's contract:
 `run_suite.py --suite … --root … --url … --model … --out … --profile aa --concurrency
@@ -621,8 +626,8 @@ pulled evidence.
 | sweep evidence shape | `SWEEP-RUN: PASS` and `AA-CELL` greps, gate failure |
 | replay exit (each arm) | measurement step exit code per arm (3 above `--max-error-rate`); one arm failing does not skip the other |
 | replay verdict (each arm) | prefix grep for `AA-SHAPED`, gate failure; `summary.json` endpoint_error_rate ≤ 0.01 and client_invalid_rate = 0, gate failure |
-| primary scorecard | local `aa_scorecard.py --evidence --out` after destroy: missing tool or nonzero exit fails the session (exit 1), with no instance left |
-| run metadata | `run-metadata.json` written from the plan + rented $/h; reported if the write fails |
+| primary scorecard | local `aa_scorecard.py score` after destroy: exit 0 → `SCORECARD: PASS`; exit 3 → `SCORECARD: NO-DATA`; anything else → `SCORECARD: FAIL`; missing tool or a non-PASS outcome fails the session (exit 1), with no instance left |
+| run metadata | `run-metadata.json` written from the plan + rented $/h + the pinned vastai CLI version; reported if the write fails |
 | GPU utilisation | `gpu-util.csv` sampled every second; diagnostic only, never a gate |
 | unreachable host | 5 consecutive ssh poll failures → status `unreachable`, pull, destroy |
 | evidence integrity | missing evidence with any status exits nonzero; sha256 comparison, exit nonzero |
@@ -658,10 +663,16 @@ guard (NOT-RUN).
   and stops the instance with the **instance-scoped** `CONTAINER_API_KEY` from
   `/proc/1/environ` (id from `CONTAINER_ID` or `/root/.vast_containerlabel`), so a
   killed launcher (kill -9, laptop sleep) still ends GPU billing. `uv tool install
-  vastai` runs during setup so the stop does not depend on PyPI at deadline time; the
-  remote's own stop after the pull or a 5-minute grace remains the second backstop.
-- A host that stops answering for 5 consecutive ssh polls is reported as
-  `unreachable`: the launcher pulls what it can and destroys.
+  vastai==1.11.0` runs during setup so the stop does not depend on PyPI at deadline
+  time; the remote's own stop after the pull or a 5-minute grace remains the second
+  backstop. `vastai stop` exits 0 even when the API answers `success:false`, so the
+  stop is confirmed only by the CLI's `stopping instance <id>.` line; a rejected stop
+  is retried once and then reported FAIL, never PASS.
+- The remote writes `/data/run-remote.pid` at start; the poll treats it as alive only
+  while that pid exists and its `/proc/<pid>/cmdline` is the remote script (a `pgrep`
+  from the polling ssh matches itself). A dead remote is reported promptly as
+  `died without STATUS`. A host that stops answering for 5 consecutive ssh polls is
+  reported as `unreachable`: the launcher pulls what it can and destroys.
 - The final lines are `CLEANUP: DESTROYED` (exit 0) or `CLEANUP: LEAKED` (exit 5).
   Missing evidence exits nonzero even when `/data/STATUS` is 0.
 - Residual risk: if the local host dies **and** the box cannot reach Vast or loses its

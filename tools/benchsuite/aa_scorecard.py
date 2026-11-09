@@ -1157,10 +1157,14 @@ def score_run(
                 f"missing workload speeds: {','.join(missing)}", LABEL_TIME
             )
             s_ours = None
+        # The API-price formula uses AA's published per-eval cost and the token
+        # ratio r, not suite rows at this concurrency; a suite measured at one
+        # concurrency (the session runs it at c=10 only) still supplies r. Only
+        # a run with no suite token data at all leaves this NO-DATA.
         if (
             r_value is not None
-            and suite is not None
             and current_r.get("status") == "MEASURED"
+            and (suite is not None or suite_rows)
         ):
             try:
                 api_cost, api_basis, api_label = reference_api_cost(reference, r_value)
@@ -1178,7 +1182,7 @@ def score_run(
                 )
             except MissingInput as exc:
                 api_metric = no_data(str(exc), LABEL_API_COST)
-        elif suite is None:
+        elif not suite_rows:
             api_metric = no_data("no suite token data for r", LABEL_API_COST)
         else:
             api_metric = no_data("r is unavailable", LABEL_API_COST)
