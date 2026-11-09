@@ -12,7 +12,10 @@ go wrong:
 2. **Time per task is measured, not derived.** Wall clock per task from request send to
    final token, so it includes TTFT and reasoning tokens, the same way a user
    experiences the wait. An Artificial-Analysis-v3-style derived time is reported next
-   to it, labelled `DERIVED(AA-v3)`.
+   to it, labelled `DERIVED(AA-v3)`; that speed covers the whole request (including
+   TTFT), while `decode_tok_s` is kept separately as a decode-only diagnostic.
+   Token counts are never guessed: a response without usage is counted as
+   `usage_missing` and excluded from derived time and cost.
 3. **Cost per task needs a price.** With no price in the suite, cost prints `UNPRICED`.
    It never falls back to a plausible per-token rate.
 
@@ -26,22 +29,33 @@ result.
         --out /data/tmp/suite
 
 Missing datasets are reported as `NOT-RUN`, never as zero accuracy.
+
+Code-edit answers run on the client. The workspace gets a guard conftest that blocks
+sockets, process creation and writes outside the temporary directory, and gives each
+test a five-second deadline. This is a guardrail, not a sandbox: a determined answer can
+still escape it, so untrusted models should be run in a container.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
+import os
 import re
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple
+
+from packaging.requirements import InvalidRequirement, Requirement
 
 
 # ---------------------------------------------------------------- scoring
@@ -89,6 +103,26 @@ def strip_code_fence(text: str) -> str:
     return match.group(1) if match else (text or "")
 
 
+@cache
+def requirement_problem(spec: str) -> str | None:
+    """Return why `spec` is not satisfied by this interpreter, or None when it is."""
+    try:
+        requirement = Requirement(spec)
+    except InvalidRequirement as exc:
+        return f"invalid requirement: {exc}"
+    try:
+        installed = importlib.metadata.version(requirement.name)
+    except importlib.metadata.PackageNotFoundError:
+        return "not installed"
+    if requirement.specifier and installed not in requirement.specifier:
+        return f"installed {installed}"
+    return None
+
+
+def workload_requirements(tasks: list[dict]) -> list[str]:
+    return sorted({spec for task in tasks for spec in task.get("requires") or []})
+
+
 def _write_relative(workspace: Path, relpath: str, content: str) -> Path:
     """Write `content` under the workspace, refusing paths that escape it."""
     root = workspace.resolve()
@@ -100,14 +134,90 @@ def _write_relative(workspace: Path, relpath: str, content: str) -> Path:
     return target
 
 
+# Loaded by pytest before collection, including the import of solution.py. The same
+# guard shape as tools/benchsuite/build/build_code.py, shared here so the runner applies
+# it to every code-edit task rather than trusting the dataset to provide it.
+WORKSPACE_GUARD = '''"""Guard: no network, no processes, workspace-only writes."""
+
+import os
+import signal
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent
+
+
+def _inside(path):
+    if isinstance(path, int):
+        return False
+    try:
+        return Path(os.fsdecode(path)).resolve().is_relative_to(ROOT)
+    except (TypeError, ValueError):
+        return False
+
+
+def _audit(event, args):
+    if event.startswith("socket.") or event in {
+        "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn",
+        "os.fork", "os.forkpty", "os.link", "os.symlink",
+    }:
+        raise PermissionError("network/process/escape operations are disabled")
+    paths = ()
+    if event == "open":
+        _, mode, flags = args
+        if (mode and any(c in mode for c in "wax+")) or (
+            flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
+        ):
+            paths = args[:1]
+    elif event in {"os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.utime"}:
+        paths = args[:1]
+    elif event == "os.rename":
+        paths = args[:2]
+    if any(not _inside(path) for path in paths):
+        raise PermissionError("writes outside the task workspace are disabled")
+
+
+def pytest_sessionstart(session):
+    sys.addaudithook(_audit)
+
+
+@pytest.fixture(autouse=True)
+def _bounded_test():
+    def expired(signum, frame):
+        raise TimeoutError("coding test exceeded five seconds")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, 5)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+'''
+
+# -I keeps the workspace out of the import path until dependencies are loaded; only
+# the workspace is inserted, deliberately, after pytest itself has been imported.
+PYTEST_BOOTSTRAP = """import sys
+import pytest
+sys.path.insert(0, sys.argv[1])
+raise SystemExit(pytest.main([
+    '-q', '-p', 'no:cacheprovider', '--confcutdir=' + sys.argv[1],
+    sys.argv[1] + '/' + sys.argv[2],
+]))
+"""
+
+
 def score_test_pass(
     workspace: Path, test_path: str, timeout_s: int = 120
 ) -> tuple[bool, bool, str]:
-    """Run the task's test file. Returns (ran, passed, detail).
+    """Run the task's test file in a guarded, bounded subprocess.
 
-    `ran` is False when pytest could not run the check at all (missing file,
-    collection or usage error, timeout); that makes the task INVALID rather than
-    failed. A normal test failure (exit code 1) is `ran=True, passed=False`.
+    Returns (ran, passed, detail). `ran` is False when pytest could not run the check
+    at all (missing file, collection or usage error, timeout); that makes the task
+    INVALID rather than failed. A normal test failure (exit code 1) is
+    `ran=True, passed=False`.
     """
     root = workspace.resolve()
     test = (root / test_path).resolve()
@@ -115,17 +225,33 @@ def score_test_pass(
         return False, False, f"test path escapes workspace: {test_path}"
     if not test.exists():
         return False, False, f"missing test file {test_path}"
+    env = {
+        **os.environ,
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONHASHSEED": "0",
+        "HOME": str(root),
+        "TMPDIR": str(root),
+        "TMP": str(root),
+        "TEMP": str(root),
+    }
+    env.pop("PYTEST_ADDOPTS", None)
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", PYTEST_BOOTSTRAP, str(root), test_path],
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
     try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", str(test)],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            cwd=workspace,
-        )
+        output, _ = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
         return False, False, "timeout"
-    detail = (proc.stdout or "")[-400:]
+    detail = (output or "")[-400:]
     if proc.returncode < 0 or proc.returncode in (2, 3, 4, 5):
         return False, False, f"pytest rc={proc.returncode}: {detail}"
     return True, proc.returncode == 0, detail
@@ -135,9 +261,15 @@ def check_test_pass(task: dict, answer: str) -> tuple[bool, bool, str]:
     """Build a temporary workspace from the task's files and run its reference test."""
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp)
+        task_files = dict(task.get("files") or {})
+        existing_conftest = task_files.pop("conftest.py", None)
         try:
-            for relpath, content in (task.get("files") or {}).items():
+            for relpath, content in task_files.items():
                 _write_relative(workspace, relpath, content)
+            guard = WORKSPACE_GUARD
+            if existing_conftest:
+                guard = f"{existing_conftest}\n\n{WORKSPACE_GUARD}"
+            _write_relative(workspace, "conftest.py", guard)
             _write_relative(workspace, "solution.py", strip_code_fence(answer))
         except (ValueError, OSError) as exc:
             return False, False, f"workspace error: {exc}"
@@ -185,19 +317,34 @@ def aggregate(
         ]
         attempted = len(items)
         times = [r["wall_s"] for r in valid]
+        with_usage = [
+            r
+            for r in valid
+            if r.get("tokens_in") is not None and r.get("tokens_out") is not None
+        ]
+        usage_missing = len(valid) - len(with_usage)
+        truncated = sum(1 for r in valid if r.get("finish_reason") == "length")
 
-        tokens_out = [r["tokens_out"] for r in valid]
-        speeds = []
-        for row in valid:
+        # AA v3 output speed covers the whole request, including the TTFT wait.
+        aa_speeds = [
+            r["tokens_out"] / r["wall_s"]
+            for r in with_usage
+            if r["tokens_out"] > 0 and r["wall_s"] > 0
+        ]
+        derived = None
+        if aa_speeds:
+            speed = statistics.median(aa_speeds)
+            if speed > 0:
+                tokens = [r["tokens_out"] for r in with_usage]
+                derived = statistics.median(tokens) / speed
+
+        decode_speeds = []
+        for row in with_usage:
             ttft = row.get("ttft_s")
             decode_s = row["wall_s"] - ttft if ttft is not None else 0.0
             if decode_s > 0 and row["tokens_out"] > 0:
-                speeds.append(row["tokens_out"] / decode_s)
-        derived = None
-        if speeds and tokens_out:
-            speed = statistics.median(speeds)
-            if speed > 0:
-                derived = statistics.median(tokens_out) / speed
+                decode_speeds.append(row["tokens_out"] / decode_s)
+        decode_tok_s = statistics.median(decode_speeds) if decode_speeds else None
 
         by_repeat_acc: dict[int, float | None] = {}
         by_repeat_time: dict[int, float | None] = {}
@@ -213,8 +360,12 @@ def aggregate(
         repeats_seen = {r.get("repeat") for r in items}
         observed_repeats = repeats if None in repeats_seen else len(repeats_seen)
         task_ids = {r["task"] for r in items if "task" in r}
+        priced = price_in + price_out > 0
         cost = (
-            sum(r["tokens_in"] * price_in + r["tokens_out"] * price_out for r in valid)
+            sum(
+                r["tokens_in"] * price_in + r["tokens_out"] * price_out
+                for r in with_usage
+            )
             / 1e6
         )
 
@@ -233,14 +384,18 @@ def aggregate(
                 "derived_time_per_task_s": round(derived, 3)
                 if derived is not None
                 else None,
+                "decode_tok_s": round(decode_tok_s, 3)
+                if decode_tok_s is not None
+                else None,
                 "endpoint_error_rate": round(len(endpoint_errors) / attempted, 4)
                 if attempted
                 else None,
                 "cost_per_task_usd": (
-                    round(cost / len(valid), 6)
-                    if valid and price_in + price_out > 0
-                    else None
+                    round(cost / len(with_usage), 6) if priced and with_usage else None
                 ),
+                "priced": priced,
+                "usage_missing": usage_missing,
+                "truncated": truncated,
                 "repeats": observed_repeats,
             }
         )
@@ -270,17 +425,21 @@ def verdict_lines(summary: dict) -> list[str]:
         t_spread_text = "n/a" if t_spread is None else f"{t_spread:.3f}s"
         d = row.get("derived_time_per_task_s")
         d_text = "n/a" if d is None else f"{d:.3f}s"
-        c = (
-            "UNPRICED"
-            if row["cost_per_task_usd"] is None
-            else f"${row['cost_per_task_usd']:.6f}"
-        )
+        decode = row.get("decode_tok_s")
+        decode_text = "n/a" if decode is None else f"{decode:.1f}tok/s"
+        if not row.get("priced"):
+            c = "UNPRICED"
+        elif row["cost_per_task_usd"] is None:
+            c = "NO-USAGE"
+        else:
+            c = f"${row['cost_per_task_usd']:.6f}"
         lines.append(
             f"SUITE: workload={row['workload']} accuracy={acc} "
             f"acc_spread={acc_spread_text} time_per_task={t} MEASURED(wall-clock) "
             f"derived_time_per_task={d_text} DERIVED(AA-v3) "
-            f"time_spread={t_spread_text} "
-            f"error_rate={rate_text} cost_per_task={c} "
+            f"decode_tok_s={decode_text} time_spread={t_spread_text} "
+            f"error_rate={rate_text} usage_missing={row.get('usage_missing', 0)} "
+            f"truncated={row.get('truncated', 0)} cost_per_task={c} "
             f"valid={row['valid']}/{row['attempts']} tasks={row['tasks']} "
             f"repeats={row['repeats']}"
         )
@@ -307,12 +466,20 @@ def load_workload(workload: dict, root: Path) -> list[dict]:
     return tasks[: workload.get("tasks", len(tasks))]
 
 
+def _token_count(usage: dict | None, key: str) -> int | None:
+    """Return the reported count, or None when usage left it out rather than guess."""
+    if usage is None or usage.get(key) is None:
+        return None
+    return int(usage[key])
+
+
 class Completion(NamedTuple):
     text: str
-    tokens_in: int
-    tokens_out: int
+    tokens_in: int | None
+    tokens_out: int | None
     wall_s: float
     ttft_s: float | None
+    finish_reason: str | None
 
 
 def chat_completion(
@@ -337,9 +504,9 @@ def chat_completion(
     started = time.monotonic()
     parts: list[str] = []
     raw: list[str] = []
-    usage: dict = {}
+    usage: dict | None = None
     ttft = None
-    content_chunks = 0
+    finish_reason = None
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
         for raw_line in response:
             line = raw_line.decode("utf-8", "replace").strip()
@@ -355,9 +522,11 @@ def chat_completion(
                 payload = json.loads(data)
             except ValueError:
                 continue
-            if payload.get("usage"):
+            if payload.get("usage") is not None:
                 usage = payload["usage"]
             for choice in payload.get("choices") or []:
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
                 delta = choice.get("delta") or {}
                 if (
                     delta.get("content") or delta.get("reasoning_content")
@@ -365,22 +534,24 @@ def chat_completion(
                     ttft = time.monotonic() - started
                 if delta.get("content"):
                     parts.append(delta["content"])
-                    content_chunks += 1
     wall = time.monotonic() - started
 
     if not parts and raw:
         payload = json.loads("".join(raw))
         choice = (payload.get("choices") or [{}])[0]
-        usage = payload.get("usage") or usage
+        if payload.get("usage") is not None:
+            usage = payload["usage"]
+        finish_reason = choice.get("finish_reason") or finish_reason
         parts = [(choice.get("message") or {}).get("content") or ""]
         ttft = None
 
     return Completion(
         text="".join(parts),
-        tokens_in=int(usage.get("prompt_tokens", 0)),
-        tokens_out=int(usage.get("completion_tokens", content_chunks)),
+        tokens_in=_token_count(usage, "prompt_tokens"),
+        tokens_out=_token_count(usage, "completion_tokens"),
         wall_s=wall,
         ttft_s=ttft,
+        finish_reason=finish_reason,
     )
 
 
@@ -414,9 +585,23 @@ def run_workload(
                 "passed": False,
                 "wall_s": 0.0,
                 "ttft_s": None,
-                "tokens_in": 0,
-                "tokens_out": 0,
+                "tokens_in": None,
+                "tokens_out": None,
+                "finish_reason": None,
             }
+            problems = [
+                f"{spec}: {problem}"
+                for spec in task.get("requires") or []
+                if (problem := requirement_problem(spec)) is not None
+            ]
+            if problems:
+                row.update(
+                    status="INVALID",
+                    invalid_reason="check",
+                    detail="requires: " + "; ".join(problems),
+                )
+                rows.append(row)
+                continue
             try:
                 completion = chat_completion(
                     url, model, _messages(task), max_tokens, timeout_s
@@ -432,6 +617,7 @@ def run_workload(
                 ttft_s=completion.ttft_s,
                 tokens_in=completion.tokens_in,
                 tokens_out=completion.tokens_out,
+                finish_reason=completion.finish_reason,
             )
 
             if scorer_name == "test-pass":
@@ -478,6 +664,18 @@ def main() -> int:
                 f"dataset missing at {workload['dataset']}"
             )
             continue
+        requires = workload_requirements(tasks)
+        problems = {spec: requirement_problem(spec) for spec in requires}
+        missing = {spec: problem for spec, problem in problems.items() if problem}
+        if requires:
+            status = f"ok={len(requires) - len(missing)}/{len(requires)}"
+            if missing:
+                status += " missing=" + "; ".join(
+                    f"{spec} ({problem})" for spec, problem in missing.items()
+                )
+        else:
+            status = "none"
+        print(f"SUITE-REQUIRES: workload={workload['name']} {status}")
         repeats = max(1, int(workload.get("repeats", suite_repeats)))
         max_tokens = int(workload.get("max_tokens", args.max_tokens))
         dataset = args.root / workload["dataset"]
