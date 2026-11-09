@@ -14,7 +14,7 @@ start the notifier next to the script and stop it on exit:
 
 ```bash
 export SUPERINFER_NOTIFY_WEBHOOK=...              # optional; stdout when unset
-export SUPERINFER_RUN_STARTED_AT=$(date -u +%s)   # actual instance start
+export SUPERINFER_RUN_STARTED_AT=$(date -u +%s)   # set at instance boot, or now if launched at boot
 python tools/notify/run_notify.py --run-dir /data/tmp/run --price-per-hour 0.30 &
 trap 'kill %1' EXIT
 ```
