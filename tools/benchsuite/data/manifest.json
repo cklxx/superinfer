@@ -2,11 +2,11 @@
   "generator": "tools/benchsuite/build/build_numeric.py",
   "outputs": {
     "math.jsonl": {
-      "sha256": "2369c79a50516a47a131c8760d728e0626225970a91426fbe95940f429ce23d4",
+      "sha256": "314671784d68582e824f0d3a3f46cc34b4c90723e26fc87273ec5ab537afb9ea",
       "tasks": 100
     },
     "science.jsonl": {
-      "sha256": "801f2830dc69db1cc02bab688508da91e978929196a0810670ecd56309a4923f",
+      "sha256": "0c7a7cec2bc13908709f160e1f6d8c96ddd29d704b4be85c27ba43d050db0493",
       "tasks": 100
     }
   },
@@ -15,6 +15,50 @@
     "science_rel_tol": 0.05
   },
   "schema_version": 1,
+  "selection": {
+    "dropped_science": [
+      "atkins:e2.12(a)(a)",
+      "atkins:p1.31",
+      "atkins:p2.45(b)",
+      "chemmc:1-13",
+      "chemmc:1-28",
+      "class:2.18 B.",
+      "class:2.54 B.",
+      "fund:Question 21.67",
+      "matter:2.7(a)",
+      "matter:56.1",
+      "quan:15.57",
+      "stat:5.6-9"
+    ],
+    "fixed_math": [
+      "2022_AMC_12B_Problems/Problem_22",
+      "2023_AMC_12B_Problems/Problem_2"
+    ],
+    "fixed_science": [
+      "atkins:e2.12(a)(b)",
+      "chemmc:1-37",
+      "chemmc:1-51",
+      "fund:4.06",
+      "stat:5.3-3",
+      "thermo:18.14"
+    ],
+    "math_sources": {
+      "project-numina/aimo-validation-aime": 54,
+      "project-numina/aimo-validation-amc": 46
+    },
+    "science_subjects": {
+      "atkins": 15,
+      "calculus": 8,
+      "chemmc": 7,
+      "class": 9,
+      "diff": 9,
+      "fund": 13,
+      "matter": 8,
+      "quan": 6,
+      "stat": 13,
+      "thermo": 12
+    }
+  },
   "sources": [
     {
       "files": [

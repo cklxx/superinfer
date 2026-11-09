@@ -48,18 +48,25 @@ def test_shipped_sets_are_well_formed_and_every_reference_is_scorable():
             assert "max_tokens" not in task
             assert "ANSWER:" in task["prompt"]
             assert rs.score_numeric(task["reference"], task["reference"])
+            assert task["source_id"]
+            assert task["prompt"].count("?") <= 1
+            assert not build.BLOCKED_PROMPT_RE.search(task["prompt"])
             if category == "science":
                 assert task["rel_tol"] == 0.05
                 assert float(task["reference"]) != 0
+                assert "unit" in task
+                if task["unit"]:
+                    assert build.prompt_contains(task["prompt"], task["unit"])
             else:
                 assert "rel_tol" not in task
+                assert "unit" not in task
 
 
 def test_math_uses_both_competition_sources_and_science_covers_every_subject():
     math_sources = Counter(task["source"] for task in _read("math.jsonl"))
     assert math_sources == {
-        "project-numina/aimo-validation-amc": 48,
-        "project-numina/aimo-validation-aime": 52,
+        "project-numina/aimo-validation-amc": 46,
+        "project-numina/aimo-validation-aime": 54,
     }
     subjects = {task["id"].split("-")[1] for task in _read("science.jsonl")}
     assert subjects == {
@@ -135,6 +142,57 @@ def test_proportional_quotas_sum_to_the_requested_total():
 def test_stable_ranking_does_not_depend_on_input_order():
     items = [{"problem": text} for text in ("c", "a", "b", "d")]
     assert build.stable_rank(items, "rev") == build.stable_rank(items[::-1], "rev")
+
+
+def test_units_render_and_are_kept_in_the_asked_unit():
+    assert build.render_unit(" $10^{13} \\mathrm{C}$") == "10^13 C"
+    assert build.render_unit("$\\mathrm{kJ} \\mathrm{~mol}^{-1}$") == "kJ mol^-1"
+    assert build.render_unit("$\\mu \\mathrm{m}$") == "μm"
+    assert build.render_unit("$^\\circ$") == "°"
+    assert build.render_unit("$10^{10} \\text { electrons; }$") == "10^10 electrons"
+    assert build.render_unit(" ") == ""
+
+
+def test_latex_cross_check_catches_the_known_bad_references():
+    assert build.latex_matches_number(" 1.43", "1.43")
+    assert build.latex_matches_number(" $\\frac{36}{125}$", "0.288")
+    assert not build.latex_matches_number(" $\\frac{36}{125}$", "1.44")
+    assert not build.latex_matches_number(" 1.69", "4.59")
+    assert build.parse_latex_value("15 \\frac{5}{8}") == 15.625
+
+
+def test_near_duplicates_are_rejected():
+    assert build.jaccard("a b c d", "a b c d") > 0.8
+    assert build.jaccard("alpha beta gamma", "delta epsilon zeta") < 0.2
+
+
+def test_no_near_duplicate_prompts_survive_in_either_set():
+    for filename in ("math.jsonl", "science.jsonl"):
+        prompts = [task["prompt"] for task in _read(filename)]
+        for left in range(len(prompts)):
+            for right in range(left + 1, len(prompts)):
+                assert build.jaccard(prompts[left], prompts[right]) <= 0.8
+
+
+def test_manual_corrections_are_shipped():
+    science = {task["source_id"]: task for task in _read("science.jsonl")}
+    assert science["e2.12(a)(b)"]["reference"] == "30"
+    assert science["1-37"]["reference"] == "4.59"
+    assert science["4.06"]["reference"] == "8.55"
+    assert science["4.06"]["unit"] == "g"
+    assert science["5.3-3"]["reference"] == "0.288"
+    assert science["18.14"]["reference"] == "7410"
+    assert science["18.14"]["unit"] == "disintegrations per minute"
+    math = {task["source_id"]: task for task in _read("math.jsonl")}
+    assert "$$43$" not in math["2023_AMC_12B_Problems/Problem_2"]["prompt"]
+    assert "thethe" not in math["2022_AMC_12B_Problems/Problem_22"]["prompt"]
+    assert "2022_AMC_12B_Problems/Problem_13" not in math
+
+
+def test_tasks_that_cannot_be_answered_from_the_prompt_are_dropped():
+    shipped = {task["source_id"] for task in _read("science.jsonl")}
+    for subject, problem_id in build.SCIENCE_DROPS:
+        assert problem_id not in shipped, f"{subject}:{problem_id} still shipped"
 
 
 def test_manifest_pins_the_shipped_files_and_check_only_mode_passes():
