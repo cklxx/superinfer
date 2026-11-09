@@ -54,7 +54,7 @@ the paired closed-book questions per bucket and question kind: public vLLM facts
 may have been memorized, so raw retrieval accuracy alone is not a context-use
 claim. The 1K bucket includes only one default-value question; use the larger
 buckets for per-kind comparisons. See the
-[repo-QA specification](../../tools/benchsuite/DATASETS.md#current-repo-qa-set).
+[repo-QA specification](../../tools/benchsuite/DATASETS.md#long-context-repo-qa-set).
 
 Category labels group proxies only; there is no equal-category weighting or
 aggregate intelligence score. The `code-edit` name denotes function generation,
