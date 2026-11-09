@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "why": "An LLM benchmark we can defend: open task definitions, deterministic checks where possible, time and cost per completed task, variance across repeats.",
   "price_input_per_mtok": 0.0,
   "price_output_per_mtok": 0.0,
@@ -31,10 +31,11 @@
       "kind": "multi-step",
       "question": "Does a multi-turn tool workflow end in the required state?",
       "dataset": "tools/benchsuite/data/tool-use.jsonl",
-      "fields": {"prompt": "prompt", "reference": "expected_state", "check": "state"},
+      "fields": {"prompt": "prompt", "tools": "tools", "environment": "environment", "reference": "expected_state", "max_turns": "max_turns", "check": "state"},
       "scorer": "state-match",
       "max_tokens": 32768,
-      "tasks": 25
+      "max_turns": 16,
+      "tasks": 50
     },
     {
       "name": "math",
