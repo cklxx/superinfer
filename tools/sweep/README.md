@@ -148,7 +148,9 @@ The config is explicit and recorded, never inherited by accident. `plan.json` ca
   fallback when the overlay fails. Before labelling a stock run the driver hashes the
   venv's vLLM files against the wheel's `RECORD`; if overlaid files are present the
   config becomes `<name>-stock-env-on-overlaid-venv@<wheel>` and a `SERVING: WARNING`
-  says it is not a stock wheel. An unverifiable venv is labelled `could not verify`.
+  says it is not a stock wheel. A venv whose check cannot run is labelled
+  `<name>-stock-unverified@<wheel>` with a `could not verify` warning, never plain
+  `stock`.
 - `venv_py` is the runtime venv (`{VENV_PY}` takes the env var). The `vllm` executable is
   `<venv>/bin/vllm`; the driver no longer runs whatever `vllm` is first on `PATH`.
 - `env` is an explicit map and `_source` records where every value comes from. A value
@@ -199,9 +201,12 @@ lines, writes `out/serving.json`, and names the configuration on every `AA-CELL`
   from the sweep. On a timeout the driver discovers the sweep's descendant process
   groups and sends `SIGTERM` to all of them, waits a grace period, then `SIGKILL`s
   survivors. A client timeout can no longer leave a `vllm serve` holding the GPUs.
-- A `SIGTERM`/`SIGINT` is reported as `SWEEP-RUN: FAIL SIGNAL <n>`, not as a timeout or
-  a bare `rc=-9`; the same process-group termination runs. A signal that arrives after
-  the last extra is still recorded as a failure.
+- A `SIGTERM`/`SIGINT` is reported as `SWEEP-RUN: FAIL SIGNAL <n>` and the driver exits
+  `128 + n` (143/130), not as a timeout or a bare `rc=-9`; the same process-group
+  termination runs. A signal that arrives after the last extra is still recorded as a
+  failure. The session launcher gates on the exit code, so both interrupts count as a
+  failed step (it prints `STEP: sweep FAIL rc=143`) while remaining distinguishable from
+  an ordinary failure (`rc=1`).
 - When the sweep fails or times out, the extras are skipped (`EXTRA: SKIP all …`) so a
   broken sweep does not burn the remaining budget.
 - Budget is checked between extras. A stop prints `BUDGET: STOP` and exits nonzero.
@@ -223,7 +228,8 @@ files can never print as `MEASURED`.
 ## Exit codes
 
 `main()` returns 0 only when every runnable cell is `AA-CELL` and every extra passes.
-It returns 1 on any of:
+It returns `128 + signum` (143 for SIGTERM, 130 for SIGINT) when it was interrupted,
+and 1 on any of:
 
 - `SWEEP FAIL` or `SWEEP TIMEOUT`;
 - a runnable cell that is `SWEEP-FAIL` (requests below `num_prompts × runs`, an error
