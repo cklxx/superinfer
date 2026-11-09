@@ -158,8 +158,8 @@ def make_task(record: dict) -> tuple[dict, str, str]:
     ast.parse(upstream_test)
     test = (
         "# Derived from EvalPlus MBPP+; Apache-2.0. See data/NOTICE-code-edit.\n"
-        f"from solution import {name} as _candidate\n\ndef test_upstream_cases():\n"
-        f"    {name} = _candidate\n"
+        "def test_upstream_cases():\n"
+        f"    from solution import {name}\n"
         + "\n".join(f"    {line}" for line in upstream_test.splitlines())
         + "\n"
     )
@@ -253,17 +253,25 @@ def build(
                 }
             )
             continue
-        wrong_code, _ = run_check(task, wrong, timeout_s)
-        if wrong_code != 1:
-            dropped.append(
-                {
-                    "id": record["task_id"],
-                    "reason": "wrong-answer-not-rejected-by-tests",
-                    "returncode": wrong_code,
-                }
-            )
-            continue
-        tasks.append(task)
+        rejected = False
+        for label, answer in {
+            "wrong-answer": wrong,
+            "missing-function": "def _wrong_function(*args):\n    return None\n",
+            "syntax-error": "def broken(:\n    pass\n",
+        }.items():
+            wrong_code, _ = run_check(task, answer, timeout_s)
+            if wrong_code != 1:
+                dropped.append(
+                    {
+                        "id": record["task_id"],
+                        "reason": f"{label}-not-rejected-by-tests",
+                        "returncode": wrong_code,
+                    }
+                )
+                rejected = True
+                break
+        if not rejected:
+            tasks.append(task)
     report = {
         "source": SOURCE,
         "source_revision": REVISION,
