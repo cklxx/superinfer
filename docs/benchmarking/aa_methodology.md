@@ -121,10 +121,24 @@ task, and the 5.769% endpoint error rate. Every value carries a `VERIFIED` or
 ```
 
 `score` writes `scorecard.json` and `scorecard.md`; `compare` writes
-`compare.json` and `compare.md`. The table below is the audit trail for that
-code: the AA rule as verified, what we implement, and how the result deviates.
-Every number in the scorecard carries one of the labels below, so a reader can
-tell an AA formula from an AA measurement from our own efficiency metric.
+`compare.json` and `compare.md`; `aa` writes `aa-calibration.json`. Exit codes
+are stable for launchers:
+
+- `0`: score has every primary metric MEASURED at both concurrency levels, or
+  compare has `BETTER` at both; `aa` is MEASURED at both.
+- `2`: usage error.
+- `3`: score or A/A has a missing or invalid primary input (for example no
+  `S_ours`, no API-price data or no self-hosted cost at either concurrency).
+- `4`: compare has `WORSE(...)` or `NOT-COMPARABLE` at either concurrency.
+
+A value with no measured input is `NO-DATA`, never `MEASURED`; the JSON leaves
+its `value` null and gives the reason. `NOT-COMPARABLE` is reserved for a
+comparison that the inputs cannot support.
+
+The table below is the audit trail for that code: the AA rule as verified, what
+we implement, and how the result deviates. Every number in the scorecard carries
+one of the labels below, so a reader can tell an AA formula from an AA
+measurement from our own efficiency metric.
 
 | Axis | AA rule (VERIFIED, URL) | Our implementation | Deviation and label |
 | --- | --- | --- | --- |
