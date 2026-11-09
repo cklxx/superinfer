@@ -98,8 +98,9 @@ Per AA v3, a failed turn contributes **zero output tokens**, and a multi-turn se
 counts as one request: if any turn fails, the session's output speed is **zero** and it
 stays in the aggregate denominator as a zero. Failures are split:
 
-- `endpoint_error_rate` covers endpoint-side failures: HTTP 5xx, 429, timeout, network
-  errors and broken/malformed streams. It is endpoint-failed sessions / all sessions.
+- `endpoint_error_rate` covers endpoint-side failures: HTTP 5xx, 408 and 429,
+  timeouts, connection resets, network errors and broken/malformed streams. It is
+  endpoint-failed sessions / all sessions.
 - `client_invalid_rate` covers the rest: shape miss, prompt mismatch, missing usage or
   TTFT, cache inconsistency and HTTP 4xx. It is client-invalid sessions / all sessions.
 - `error_rate` remains the diagnostic failed turns / attempted turns.
