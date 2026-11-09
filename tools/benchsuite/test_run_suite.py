@@ -2376,7 +2376,7 @@ def test_cli_all_429_is_failed_even_when_the_error_threshold_is_one(
 ):
     argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
     endpoint.push({"status": 429})
-    argv += ["--concurrency", "1"]
+    argv += ["--concurrency", "1", "--price-profile", "deepseek-v4.1-flash-1017"]
     if threshold is not None:
         argv += ["--max-error-rate", str(threshold)]
     monkeypatch.setattr(rs.sys, "argv", argv)
@@ -2386,11 +2386,16 @@ def test_cli_all_429_is_failed_even_when_the_error_threshold_is_one(
     cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
     assert cell["status"] == "FAILED"
     assert cell["accuracy_all"] == 0 and cell["http_429"] == 1
+    assert cell["cost_per_task_usd"] is None
+    assert cell["cost_status"] == "NO-COMPLETED-TASKS"
+    assert cell["priced"] is False
+    assert "cost_per_task=NO-COMPLETED-TASKS" in output
+    assert "MEASURED" not in output
 
 
 @pytest.mark.parametrize("threshold, expected", [(None, 3), (0.5, 0)])
 def test_cli_error_threshold_gates_a_mixed_cell(
-    endpoint, tmp_path, monkeypatch, threshold, expected
+    endpoint, tmp_path, monkeypatch, capsys, threshold, expected
 ):
     argv = _http_suite_cli(
         tmp_path,
@@ -2403,6 +2408,13 @@ def test_cli_error_threshold_gates_a_mixed_cell(
         argv += ["--max-error-rate", str(threshold)]
     monkeypatch.setattr(rs.sys, "argv", argv)
     assert rs.main() == expected
+    output = capsys.readouterr().out
+    suite_line = next(line for line in output.splitlines() if line.startswith("SUITE:"))
+    assert ("MEASURED" in suite_line) == (expected == 0)
+    assert suite_line.startswith(
+        "SUITE: workload=math status=" + ("FAILED" if expected else "PASSED")
+    )
+    assert suite_line.endswith("concurrency=1")
 
 
 @pytest.mark.parametrize("missing", [True, False])
@@ -2500,6 +2512,7 @@ def test_continuously_streaming_endpoint_obeys_the_whole_request_deadline(
         1,
     )[0]
     assert row["endpoint_failure"] is True and row["timed_out"] is True
+    assert row["client_timed_out"] is True
     assert 0.15 <= row["wall_s"] < 0.6
     assert row["wall_s"] >= row["observed_wall_s"]
 
@@ -2515,3 +2528,63 @@ def test_completed_latency_is_not_diluted_by_429_or_requirement_failures():
     assert cell["time_per_task_s"] == cell["time_per_task_mean_s"] == 3
     assert cell["completed"] == 2 and cell["failed"] == 2
     assert cell["failed_attempt_time_mean_s"] == 0.001
+
+
+@pytest.mark.parametrize("tool_task", [False, True])
+def test_fast_http_408_keeps_observed_duration_without_client_timeout_padding(
+    endpoint, tool_task
+):
+    endpoint.push({"status": 408})
+    workload = _tool_workload() if tool_task else {"name": "math"}
+    task = _tool_task({}, {}) if tool_task else {"prompt": "q", "reference": "7"}
+    workload.setdefault("scorer", "numeric-match")
+    row = rs.run_workload(workload, [task], endpoint.url, "m", Path("."), 128, 600, 1)[
+        0
+    ]
+    assert row["http_status"] == 408
+    assert row["endpoint_failure"] is row["timed_out"] is True
+    assert row["client_timed_out"] is False
+    assert 0 < row["request_wall_s"] <= row["wall_s"] < 2
+    assert rs.aggregate([row])["rows"][0]["censored"] == 1
+
+
+@pytest.mark.parametrize("status", [400, 413])
+def test_client_4xx_preserves_attempted_cost_denominator_and_labels_aa_uncertainty(
+    endpoint, tmp_path, monkeypatch, capsys, status
+):
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [{"prompt": "a", "reference": "7"}, {"prompt": "b", "reference": "7"}],
+    )
+    endpoint.push(
+        _text_script("7", usage={"prompt_tokens": 10, "completion_tokens": 5}),
+        {
+            "status": status,
+            "body": {"usage": {"prompt_tokens": 20, "completion_tokens": 0}},
+        },
+    )
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv + ["--concurrency", "1", "--price-profile", "deepseek-v4.1-flash-1017"],
+    )
+    assert rs.main() == 0
+    cell = json.loads((tmp_path / "out/summary.json").read_text())["rows"][0]
+    assert cell["accuracy_all"] == 0.5
+    assert cell["endpoint_failures"] == cell["error_rate"] == 0
+    assert cell["speed_excluded"] == 1
+    assert cell["cost_per_task_usd"] == pytest.approx(0.0000075)
+    assert cell["known_cost_per_task_usd"] == pytest.approx(0.0000075)
+    assert cell["cost_denominator"] == "attempted (AA unspecified)"
+    assert "cost_denominator=attempted (AA unspecified)" in capsys.readouterr().out
+
+
+def test_all_failed_cost_is_unavailable_but_reported_usage_subtotal_survives():
+    row = _row("math", False, 0.1, status="INVALID", invalid_reason="endpoint")
+    cell = rs.aggregate([row], price_in=0.3, price_out=1.2)["rows"][0]
+    assert cell["cost_status"] == "NO-COMPLETED-TASKS"
+    assert cell["cost_per_task_usd"] is None
+    assert cell["priced"] is False
+    assert cell["known_cost_per_task_usd"] > 0
+    assert "cost_per_task=NO-COMPLETED-TASKS" in rs.verdict_lines({"rows": [cell]})[0]
