@@ -41,6 +41,7 @@ DISK_GB=40
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
 OUT_ROOT=${SUPERINFER_LOGS:-$HOME/superinfer-logs}
 NOTIFY=0
+PACK=
 RUN_ID=""
 
 usage() {
@@ -60,6 +61,8 @@ usage: scripts/markov-retime-h200.sh [options]
   --disk GB          instance disk (default 40)
   --ssh-key PATH     public key to attach (default ~/.ssh/id_ed25519.pub)
   --notify           start the progress notifier even without a webhook (stdout)
+  --pack PATH        upload a prebuilt pack_overlay.sh tarball instead of packing here
+                     (pack_overlay.sh needs GNU tools; build it in Linux before renting)
 EOF
 }
 
@@ -82,11 +85,13 @@ while (($#)); do
     --disk) DISK_GB=${2:?}; shift ;;
     --ssh-key) SSH_KEY=${2:?}; shift ;;
     --notify) NOTIFY=1 ;;
+    --pack) PACK=${2:?}; shift ;;
     -h | --help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
+[ -z "$PACK" ] || [ -f "$PACK" ] || { echo "no such pack: $PACK" >&2; exit 2; }
 
 case $MAX_MIN in '' | *[!0-9]*) die "--max-min must be a positive integer" ;; esac
 [ "$MAX_MIN" -ge 20 ] || die "--max-min must be at least 20"
@@ -125,8 +130,7 @@ print("yes" if any(str(row.get("id")) == sys.argv[1] for row in rows) else "no")
 }
 
 cleanup() {
-  local rc listed
-  rc=$?
+  local rc=$? listed
   trap - EXIT INT TERM
   set +e
   if [ -n "$NOTIFY_PID" ]; then
@@ -487,7 +491,11 @@ done
 
 # The box uses Vast's own instance-scoped CONTAINER_API_KEY/CONTAINER_ID; the
 # account key never leaves this machine.
-bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
+if [ -n "$PACK" ]; then
+  cp "$PACK" "$TMP/pack.tgz"
+else
+  bash "$ROOT/superinfer/align/pack_overlay.sh" HEAD "$TMP/pack.tgz"
+fi
 printf '+ scp pack and remote script\n'
 scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" root@"$HOST":/data/pack.tgz
 scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" root@"$HOST":/data/run-remote.sh
