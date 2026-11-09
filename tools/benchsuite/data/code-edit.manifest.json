@@ -1,0 +1,16 @@
+{
+  "candidates": 80,
+  "dataset_sha256": "d80a87fafabf6c9262932d48484eae035db85fbca4b2c2edf5ac49d26f3caee1",
+  "dropped": [],
+  "kept": 80,
+  "license": "Apache-2.0",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "requires": [
+    "pytest>=8,<10",
+    "numpy==2.2.6"
+  ],
+  "selection": "first 80 task IDs in numeric ascending order; no replacement",
+  "source": "https://github.com/evalplus/mbppplus_release",
+  "source_revision": "dadf43da556a00f7bacd71cb154f2932757d9144",
+  "source_sha256": "7a5aec547b134fa297ee6c45f829298aa3f58de02547b8d8a5c3d85d9cb10efc"
+}
