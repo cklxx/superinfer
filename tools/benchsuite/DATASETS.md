@@ -71,7 +71,9 @@ row. Math answers are exact integers and do not carry `rel_tol`.
 
 Per-task `max_tokens` is optional and omitted from the numeric sets: they inherit
 the workload default (32768), so reasoning models are not cut off on AIME.
-Coding rows explicitly use 2048; see the coding guide linked above.
+Coding rows explicitly use 2048; their prompts add the pinned upstream input
+preconditions to stock MBPP, and a whole-task semantic audit excludes oracle
+quirks rather than rewriting them. See the coding guide linked above.
 
 ## Licence policy
 

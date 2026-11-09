@@ -35,7 +35,7 @@ cost; zero prices mean `UNPRICED`, not zero cost.
 
 | Workload | Tasks | AA v5 category proxy | Check |
 | --- | ---: | --- | --- |
-| `code-edit` | 80 | coding | Expanded MBPP+ pytest checks |
+| `code-edit` | 69 | coding | Contract-audited expanded MBPP+ pytest checks |
 | `math` | 100 | science | Exact numeric competition answers |
 | `science` | 100 | science | SciBench numerical answers, `rel_tol=0.05` |
 | `tool-use` | 50 | agentic | Multi-step tool workflow reaches expected state |
