@@ -47,6 +47,8 @@ still escape it, so untrusted models should be run in a container.
 from __future__ import annotations
 
 import argparse
+import atexit
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -1296,6 +1298,43 @@ def run_workload(
         return [future.result() for future in futures]
 
 
+def start_notify(out: Path, enabled: bool) -> subprocess.Popen | None:
+    """Start the progress poster and wait briefly for its start post."""
+    if not enabled and not os.environ.get("SUPERINFER_NOTIFY_WEBHOOK"):
+        return None
+    script = Path(__file__).resolve().parents[1] / "notify/run_notify.py"
+    ready = out / "notify.ready"
+    with contextlib.suppress(OSError):
+        ready.unlink()
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            str(script),
+            "--run-dir",
+            str(out),
+            "--ready-file",
+            str(ready),
+        ]
+    )
+    deadline = time.monotonic() + 5.0
+    while not ready.exists() and process.poll() is None:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    return process
+
+
+def stop_notify(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1324,6 +1363,11 @@ def main() -> int:
         default=1,
         help="concurrent task attempts per workload",
     )
+    parser.add_argument(
+        "--notify",
+        action="store_true",
+        help="start the progress notifier even without SUPERINFER_NOTIFY_WEBHOOK",
+    )
     args = parser.parse_args()
     if args.concurrency < 1:
         parser.error("--concurrency must be at least 1")
@@ -1331,6 +1375,9 @@ def main() -> int:
     suite = json.loads(args.suite.read_text())
     suite_repeats = int(suite.get("repeats", 1))
     args.out.mkdir(parents=True, exist_ok=True)
+    notifier = start_notify(args.out, args.notify)
+    if notifier is not None:
+        atexit.register(stop_notify, notifier)
     results: list[dict] = []
     for workload in suite["workloads"]:
         tasks = load_workload(workload, args.root)
@@ -1388,6 +1435,7 @@ def main() -> int:
     for line in verdict_lines(summary):
         print(line)
     print(f"SUITE-DONE: tasks={len(results)} out={args.out}")
+    stop_notify(notifier)
     return 0
 
 
