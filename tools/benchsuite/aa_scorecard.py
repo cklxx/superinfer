@@ -1139,7 +1139,10 @@ def score_run(
                     workload_speeds[workload] = cells[workload]["median_speed_tok_s"]
         if session_stats is not None:
             workload_speeds["agentic"] = session_stats["median_speed_tok_s"]
-        if set(workload_speeds) == set(WORKLOADS):
+        if r_value is None:
+            time_metric = no_data("r is unavailable", LABEL_TIME)
+            s_ours = None
+        elif set(workload_speeds) == set(WORKLOADS):
             s_ours = statistics.mean(workload_speeds.values())
             time_metric = metric(
                 reference_time_per_task(reference, r_value, s_ours),
@@ -1608,6 +1611,29 @@ def compare_runs(
                     fallback["applied_at_concurrency"] = concurrency
                     r_by_c[concurrency] = fallback
                     break
+        # Accuracy is a property of the serving numerics, not the load level.
+        # Measure it at every concurrency that has suite rows; the per-c loop
+        # carries a measured result to a level that has none.
+        accuracy_by_c: dict[int, dict] = {}
+        accuracy_reason = "suite has no rows at any concurrency"
+        saw_suite = False
+        for concurrency in CONCURRENCIES:
+            try:
+                first = suite_stats(cand_suite_rows, concurrency)
+                second = suite_stats(base_suite_rows, concurrency)
+            except MissingInput:
+                continue
+            saw_suite = True
+            paired_accuracy = bootstrap_accuracy_delta(
+                first["correct_by_key"],
+                second["correct_by_key"],
+                samples,
+                seed,
+            )
+            if paired_accuracy["status"] == "MEASURED":
+                accuracy_by_c[concurrency] = paired_accuracy
+        if saw_suite and not accuracy_by_c:
+            accuracy_reason = "no paired suite accuracy at any concurrency"
         r_info = r_by_c.get(1, r_info)
     candidate = score_run(
         candidate_dir,
@@ -1688,21 +1714,18 @@ def compare_runs(
                 "gates": gate_results,
             }
             continue
-        cand_suite = None
-        base_suite = None
-        suite_missing = None
-        try:
-            cand_suite = suite_stats(cand_suite_rows, concurrency)
-            base_suite = suite_stats(base_suite_rows, concurrency)
-        except MissingInput as exc:
-            suite_missing = str(exc)
-        accuracy = None
-        if cand_suite is not None and base_suite is not None:
-            accuracy = bootstrap_accuracy_delta(
-                cand_suite["correct_by_key"],
-                base_suite["correct_by_key"],
-                samples,
-                seed,
+        accuracy = accuracy_by_c.get(concurrency)
+        accuracy_source = concurrency if accuracy is not None else None
+        if accuracy is None:
+            for source in CONCURRENCIES:
+                if source in accuracy_by_c:
+                    accuracy = accuracy_by_c[source]
+                    accuracy_source = source
+                    break
+        accuracy_label = LABEL_NOT_AA_INDEX
+        if accuracy_source is not None and accuracy_source != concurrency:
+            accuracy_label = (
+                f"{LABEL_NOT_AA_INDEX} (accuracy measured at c={accuracy_source})"
             )
         margin = 0.02
         margin_label = "margin uncalibrated (no A/A)"
@@ -1712,6 +1735,11 @@ def compare_runs(
                 str(concurrency), {}
             )
             p95 = calibrated.get("p95_abs_delta")
+            if p95 is None and accuracy_source not in (None, concurrency):
+                calibrated = aa_calibration_data.get("per_concurrency", {}).get(
+                    str(accuracy_source), {}
+                )
+                p95 = calibrated.get("p95_abs_delta")
             if p95 is None:
                 p95 = aa_calibration_data.get("p95_abs_delta")
             if p95 is None:
@@ -1739,17 +1767,19 @@ def compare_runs(
         if accuracy is None:
             gate_results["accuracy"] = _gate(
                 "NOT-COMPARABLE",
-                suite_missing,
+                accuracy_reason,
                 margin=margin,
                 margin_label=margin_label,
-                label=LABEL_NOT_AA_INDEX,
+                source_concurrency=None,
+                label=accuracy_label,
             )
         elif margin_problem is not None:
             gate_results["accuracy"] = _gate(
                 "NOT-COMPARABLE",
                 margin_problem,
                 margin_label=margin_label,
-                label=LABEL_NOT_AA_INDEX,
+                source_concurrency=accuracy_source,
+                label=accuracy_label,
             )
         elif accuracy["status"] == "MEASURED":
             passed = accuracy["lower"] >= -margin
@@ -1761,7 +1791,8 @@ def compare_runs(
                 pairs=accuracy["pairs"],
                 margin=margin,
                 margin_label=margin_label,
-                label=LABEL_NOT_AA_INDEX,
+                source_concurrency=accuracy_source,
+                label=accuracy_label,
             )
         else:
             gate_results["accuracy"] = _gate(
@@ -1769,7 +1800,8 @@ def compare_runs(
                 accuracy.get("reason"),
                 margin=margin,
                 margin_label=margin_label,
-                label=LABEL_NOT_AA_INDEX,
+                source_concurrency=accuracy_source,
+                label=accuracy_label,
             )
         token_info = r_by_c.get(concurrency, r_info)
         cap_candidate = token_info.get("cap_hit_rate_candidate")
