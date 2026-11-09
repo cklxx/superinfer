@@ -68,16 +68,17 @@ quotations.
 | `ttft_ms` | Send → first output token | TTFT | AA-shaped (one boot, not 5 days) |
 | `total_response_100_ms` | `TTFT + 100 / inclusive_speed` | Same definition | AA-shaped |
 | `e2e_ms` | `TTFT + Σ ITL` | Same definition | AA-shaped |
-| `time_per_task_s` | Measured send → final token; for multi-step workloads it includes client-side tool execution | Derived: mean(answer+reasoning tokens) ÷ external output speed; tool time is excluded from the multi-turn speed | **NOT-AA** for the derived comparison; our measured wall includes tool time and is AA-shaped only in units |
-| `cost_per_task` | Token-priced from the suite price profile (`deepseek-v4.1-flash-1017`, input/cached/output per Mtok); a separate `SUITE-COMPUTE` line is node_$/h × elapsed / tasks | Input, cached-input, cache-write and output token prices × tokens, Index-weighted | Token-priced cost is AA-shaped but **not AA** (our prompts/weights; pricing assumes the pinned revision is 1017, unverified; cache-write price unknown). `SUITE-COMPUTE` is **NOT-AA** |
+| `time_per_task_s` | Measured send → final token; for multi-step workloads it includes client-side tool execution | Derived: mean(answer+reasoning tokens) ÷ external output speed; tool time is excluded from the multi-turn speed | **Diagnostic, NOT-AA.** This is **not** the AA time per task; the primary time per Index task is computed by `aa_scorecard.py` from the AA token profile and `S_ours(c)` |
+| `cost_per_task` | Token-priced from the suite price profile (`deepseek-v4.1-flash-1017`, input/cached/output per Mtok); a separate `SUITE-COMPUTE` line is node_$/h × elapsed / tasks | Input, cached-input, cache-write and output token prices × tokens, Index-weighted | **Diagnostic.** The primary cost per Index task is the scorecard's `api_price` (AA formula) and `self_hosted` (ours: actual node $/h ÷ aggregate throughput); the suite's token-priced cost is not that number and `SUITE-COMPUTE` is **NOT-AA** |
 | `endpoint_error_rate` | Endpoint-invalid attempts / attempts; the replay excludes client-invalid failures after the fix and counts a session as one unit; the suite counts requests | Endpoint-side failures; an agentic session is one request; excludes truncation/invalid/safety | AA-shaped with the stated counting-unit deviation; we report truncation separately |
 | Accuracy | Task checks and the token-level numerics guard | Intelligence Index, a multi-benchmark leaderboard | **NOT-AA**; different purpose and scale |
 
 The performance runner reports a derived time as `DERIVED(AA-v3)` only when
-`--aa-output-speed` is supplied; without it the line is `NOT-AA`. The sweep driver prints
-`AA-CELL:` only for cells whose measured input P50 is within `max(50 tokens, 10%)` of
-the AA shape and whose output length is exact; everything else prints `NOT-AA` with the
-reason. There is no answer-minimum gate.
+`--aa-output-speed` is supplied; without it the line is `NOT-AA`. That line is a
+**diagnostic**: it is not the AA time per Index task, which only the scorecard below
+computes. The sweep driver prints `AA-CELL:` only for cells whose measured input P50 is
+within `max(50 tokens, 10%)` of the AA shape and whose output length is exact;
+everything else prints `NOT-AA` with the reason. There is no answer-minimum gate.
 
 ## Primary metrics: Time and Cost per Index task
 
@@ -133,7 +134,7 @@ tell an AA formula from an AA measurement from our own efficiency metric.
 | Network and location | One rented 4×H200 SXM node; client on the same host (loopback) | Provider endpoints over the network; location and network path are part of the measurement |
 | Prompts | The integration task suite's real prompts, the real-text `aa-prompts-*` sweep sets, and the SWE-smith agentic traces | Published workload shapes (1K/10K/100K + multi-turn agentic); prompt content is not published |
 | Window | One boot per session; one median per run | 5-day median of 6-hourly runs |
-| Concurrency | Sweep cells at c=1, 4, 8, 10, 16 (one run each); replay sessions at c=8 (one arm; the c=1 comparison is not run); suite at c=1 and c=10 | Concurrent sustained load at an unpublished level |
+| Concurrency | Headline sweep cells at c=1,10 (one run each; c=4/8/16 are optional diagnostics kept only when the session budget allows); replay at c=1 and c=10; suite at c=10 only | Concurrent sustained load at an unpublished level |
 | Cache hit rate | We report the server's cached prompt tokens when available; the replay runs closed-loop by default so later turns reuse the prefixes the server actually saw (the open-loop mode is the lower bound) | AA prices a 7:2:1 cache-hit blend and does not publish a run's cache hit rate |
 | Token caps | Suite `aa` profile caps at 65,536 (default profile 32,768); replay uses the recorded output length; sweep cells use fixed output lengths | Perf caps at 65,536 (128,000 for long reasoners); evals at 16,384 for non-reasoning |
 | Reasoning effort and temperature | Suite `aa` profile sends temperature 0.6, top_p 1, `reasoning_effort=max`; the sweep sends 0.6 / top_p 1; the traces pin `high`; the replay sends 0. AA's reasoning rule is matched in form, but the lab-recommended temperature and the server's `max` mapping are unverified | "max" effort (undefined); temperature 0 or 0.6 by model type |
@@ -143,7 +144,27 @@ tell an AA formula from an AA measurement from our own efficiency metric.
 A suite pass that the session's hard cap truncates is **truncated**: the runner exits
 with `TRUNCATED-BY-DEADLINE`, the workloads that did not finish have no `SUITE:` line,
 and the session is a measurement failure. A truncated pass is evidence of the completed
-rows, not an AA-shaped sample of the whole suite.
+rows, not an AA-shaped sample of the whole suite. If the budget cannot hold the single
+c=10 pass, the replacement is a **stratified, seeded, committed task subset** that is
+identical across sessions (so paired comparison stays valid), not a deadline that cuts
+whichever tasks are last.
+
+### Accuracy guard and A/A noise
+
+The suite's role is the accuracy guard plus the token ratio `r`; its wall time is
+diagnostic and is never reported as the AA time per task. It runs **one c=10 pass**;
+the scorecard's c=1 block therefore has no suite accuracy at that concurrency and says
+so rather than reusing the c=10 rows. If the budget cannot hold the full pass, the
+replacement is a committed, seeded, stratified `--task-subset` that is identical across
+sessions.
+
+With temperature 0.6 and one repeat, the paired accuracy gate (one-sided 95% bound on
+Δaccuracy ≥ −2.0 points) is sensitive to same-config flips: `SE ≈ sqrt(d/n)`, so at Δ=0
+it passes only if the discordance `d` is at most about 7.4% of tasks at n=499. A first
+paid session is a baseline, not a comparison; a candidate-vs-baseline verdict needs
+either a second same-config session (A/A) or a gate calibrated to the measured flip
+rate. Until one of those exists, the scorecard reports NOT-COMPARABLE rather than a
+silent pass.
 
 ### Model identity: cannot tell from the repository
 
