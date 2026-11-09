@@ -56,10 +56,14 @@
       10,
       16
     ],
+    "headline_concurrency": [
+      1,
+      10
+    ],
     "single_concurrency": 1,
     "parallel_concurrency": 10,
     "parallel_workload": "1k",
-    "parallel_note": "c=10 is ours (requested), not AA-published; AA does not publish the parallel concurrency level"
+    "parallel_note": "c=10 is ours (requested), not AA-published; AA does not publish the parallel concurrency level; the scorecard reports c=1 and c=10 because AA's level is unknown, and 4/8/16 are optional diagnostics that do not gate the run"
   },
   "serving": {
     "name": "dspark-tp4",
