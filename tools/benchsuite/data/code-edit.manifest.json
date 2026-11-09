@@ -1,0 +1,76 @@
+{
+  "candidates": 80,
+  "contract_checked_tasks": 80,
+  "contract_source_sha256": "af43697e8791c4c149bdfd6b489d8b5412507551ac20e28a439f650b8225db63",
+  "contract_validation": "every hidden input, whole-task rejection on violation",
+  "dataset_sha256": "1d77f88aa5d8a1e00a73c5d08c5039bba77df76e8ee41f6f57dbb5d61d10b3bd",
+  "dropped": [
+    {
+      "detail": "underscore-free strings accepted despite joined-with-underscore wording",
+      "id": 16,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "equal sort keys require an unspecified stable tie order",
+      "id": 64,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "pattern oracle allows many symbols to map to one color",
+      "id": 74,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "two-digit numbers accepted as undulating without defining that convention",
+      "id": 92,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "tied minima require an unspecified first-occurrence tie break",
+      "id": 94,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "malformed snake case requires unexplained underscore preservation/creation",
+      "id": 102,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "Eulerian number oracle incorrectly returns zero for (0, 0)",
+      "id": 103,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "partial binary rotations require an unspecified rotation direction",
+      "id": 109,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "empty or whitespace-only strings return None rather than Boolean False",
+      "id": 113,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "XOR oracle fails when other elements have odd multiplicity",
+      "id": 119,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    },
+    {
+      "detail": "magic-square oracle accepts repeated entries under an unstated convention",
+      "id": 129,
+      "reason": "unspecified-or-incorrect-oracle-behavior"
+    }
+  ],
+  "kept": 69,
+  "license": "Apache-2.0",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "requires": [
+    "pytest>=8,<10",
+    "numpy==2.2.6"
+  ],
+  "selection": "first 80 task IDs in numeric ascending order; no replacement",
+  "semantic_audit": "data/code-edit-audit.md",
+  "source": "https://github.com/evalplus/mbppplus_release",
+  "source_revision": "dadf43da556a00f7bacd71cb154f2932757d9144",
+  "source_sha256": "7a5aec547b134fa297ee6c45f829298aa3f58de02547b8d8a5c3d85d9cb10efc"
+}

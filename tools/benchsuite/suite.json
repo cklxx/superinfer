@@ -1,46 +1,108 @@
 {
-  "version": "0.1.0",
-  "why": "An LLM benchmark we can defend: open task definitions, deterministic checks where possible, time and cost per completed task, variance across repeats.",
+  "version": "0.5.0",
+  "why": "Open task definitions and deterministic checks for paired serving regressions, with measured per-task time and cost. Category labels are AA v5 proxies, not the AA benchmark or an equally weighted intelligence index.",
+  "price_node_per_hour": 0.0,
   "price_input_per_mtok": 0.0,
   "price_output_per_mtok": 0.0,
-  "price_note": "Set from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number.",
+  "price_note": "Set price_node_per_hour from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number. Cost per task is workload wall time x $/h / attempted tasks, so it stays correct under concurrency and is labelled NOT-AA(compute cost). Token prices only add the separately labelled $/Mtok line.",
   "repeats": 3,
   "workloads": [
     {
       "name": "code-edit",
+      "category": "coding",
       "kind": "single-turn",
-      "question": "Can it change one function so a hidden test passes?",
+      "question": "Can it implement one function so the expanded hidden tests pass?",
       "dataset": "tools/benchsuite/data/code-edit.jsonl",
-      "fields": {"prompt": "prompt", "reference": "test_file", "check": "pytest"},
+      "fields": {"prompt": "prompt", "files": "files", "reference": "reference", "requires": "requires", "check": "check"},
       "scorer": "test-pass",
-      "tasks": 40
+      "repeats": 1,
+      "max_tokens": 32768,
+      "tasks": 69
     },
     {
-      "name": "repo-qa",
+      "name": "math",
+      "category": "science",
       "kind": "single-turn",
-      "question": "Can it answer a question whose answer is in the repo?",
-      "dataset": "tools/benchsuite/data/repo-qa.jsonl",
-      "fields": {"prompt": "prompt", "reference": "answers", "check": "any-of"},
-      "scorer": "exact-match",
+      "question": "Does the final number equal the exact competition reference?",
+      "dataset": "tools/benchsuite/data/math.jsonl",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "numeric-match",
+      "repeats": 1,
+      "max_tokens": 32768,
+      "tasks": 100
+    },
+    {
+      "name": "science",
+      "category": "science",
+      "kind": "single-turn",
+      "question": "Is the final numeric answer within the upstream relative tolerance?",
+      "dataset": "tools/benchsuite/data/science.jsonl",
+      "fields": {"prompt": "prompt", "reference": "reference", "rel_tol": "rel_tol", "check": "check"},
+      "scorer": "numeric-match",
+      "repeats": 1,
+      "max_tokens": 32768,
       "tasks": 100
     },
     {
       "name": "tool-use",
+      "category": "agentic",
       "kind": "multi-step",
       "question": "Does a multi-turn tool workflow end in the required state?",
       "dataset": "tools/benchsuite/data/tool-use.jsonl",
-      "fields": {"prompt": "prompt", "reference": "expected_state", "check": "state"},
+      "fields": {"prompt": "prompt", "tools": "tools", "environment": "environment", "reference": "expected_state", "max_turns": "max_turns"},
       "scorer": "state-match",
-      "tasks": 25
+      "repeats": 1,
+      "max_tokens": 32768,
+      "max_turns": 16,
+      "tasks": 50
     },
     {
-      "name": "math",
+      "name": "repo-qa-1k",
+      "category": "knowledge",
       "kind": "single-turn",
-      "question": "Does the final number equal the reference?",
-      "dataset": "tools/benchsuite/data/math.jsonl",
-      "fields": {"prompt": "prompt", "reference": "answer", "check": "numeric"},
-      "scorer": "numeric-match",
-      "tasks": 100
+      "question": "Can it retrieve a pinned repository fact from a 1K-token context?",
+      "dataset": "tools/benchsuite/data/repo-qa-1k.jsonl.gz",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "exact-match",
+      "repeats": 1,
+      "max_tokens": 32768,
+      "tasks": 30
+    },
+    {
+      "name": "repo-qa-10k",
+      "category": "knowledge",
+      "kind": "single-turn",
+      "question": "Can it retrieve a pinned repository fact from a 10K-token context?",
+      "dataset": "tools/benchsuite/data/repo-qa-10k.jsonl.gz",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "exact-match",
+      "repeats": 1,
+      "max_tokens": 32768,
+      "tasks": 30
+    },
+    {
+      "name": "repo-qa-100k",
+      "category": "knowledge",
+      "kind": "single-turn",
+      "question": "Can it retrieve a pinned repository fact from a 100K-token context?",
+      "dataset": "tools/benchsuite/data/repo-qa-100k.jsonl.gz",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "exact-match",
+      "repeats": 1,
+      "max_tokens": 32768,
+      "tasks": 30
+    },
+    {
+      "name": "repo-qa-closed",
+      "category": "knowledge",
+      "kind": "single-turn",
+      "question": "Can it answer the same repository questions without supplied context?",
+      "dataset": "tools/benchsuite/data/repo-qa-closed.jsonl.gz",
+      "fields": {"prompt": "prompt", "reference": "reference", "check": "check"},
+      "scorer": "exact-match",
+      "repeats": 1,
+      "max_tokens": 32768,
+      "tasks": 90
     }
   ]
 }
