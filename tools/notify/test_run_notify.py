@@ -304,6 +304,37 @@ def test_scan_run_finds_the_current_step_tags_and_error_counts(tmp_path):
     assert "NOT-AA: workload=vision" in joined
 
 
+def test_error_counts_cover_the_whole_log_and_never_go_down(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    log = run_dir / "suite.log"
+    log.write_text("FAIL one\n" + "noise\n" * 20000 + "INVALID row\n")
+    counter = rn.ErrorCounter()
+    first = rn.scan_run(run_dir, counter)["errors"]
+    assert first["fail"] == 1 and first["invalid"] == 1
+    assert rn.scan_run(run_dir, counter)["errors"] == first  # no double count
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write("FAIL two\nNOT-RUN workload=repo-qa\n")
+    second = rn.scan_run(run_dir, counter)["errors"]
+    assert second["fail"] == 2
+    assert second["not_run"] == 1
+    assert second["invalid"] == 1
+    # The first FAIL is well outside the 64 KB tail, yet it is still counted.
+    assert "FAIL one" not in "\n".join(rn.tail_lines(run_dir))
+
+
+def test_a_truncated_log_restarts_that_files_count(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    log = run_dir / "suite.log"
+    log.write_text("FAIL one\n")
+    counter = rn.ErrorCounter()
+    assert rn.scan_run(run_dir, counter)["errors"]["fail"] == 1
+    log.write_text("NOT-RUN only\n")
+    errors = rn.scan_run(run_dir, counter)["errors"]
+    assert errors["fail"] == 0 and errors["not_run"] == 1
+
+
 def test_scan_run_with_a_missing_directory_is_empty(tmp_path):
     status = rn.scan_run(tmp_path / "nope")
     assert status["current"] == ""

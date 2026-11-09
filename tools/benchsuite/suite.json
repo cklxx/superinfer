@@ -1,9 +1,10 @@
 {
   "version": "0.5.0",
   "why": "Open task definitions and deterministic checks for paired serving regressions, with measured per-task time and cost. Category labels are AA v5 proxies, not the AA benchmark or an equally weighted intelligence index.",
+  "price_node_per_hour": 0.0,
   "price_input_per_mtok": 0.0,
   "price_output_per_mtok": 0.0,
-  "price_note": "Set from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number.",
+  "price_note": "Set price_node_per_hour from the actual invoice of the node that served the run; 0 means unpriced, and the report then prints cost as UNPRICED instead of a number. Cost per task is workload wall time x $/h / attempted tasks, so it stays correct under concurrency and is labelled NOT-AA(compute cost). Token prices only add the separately labelled $/Mtok line.",
   "repeats": 3,
   "workloads": [
     {
