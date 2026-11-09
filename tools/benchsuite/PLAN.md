@@ -1,9 +1,10 @@
 # Benchmark plan: the task suite, the AA cells, and the agentic replay
 
-Status: revision 2 for review, 2026-11-09, after the independent methodology review.
-CPU-only plan; no GPU has been rented for it. The rule this plan follows: **no GPU
-spend without a named decision.** Every experiment below names the decision it changes,
-its gate, its cost, and what is dropped first if credit is short.
+Status: revision 3 for review, 2026-11-09, after the independent methodology review and
+the final integration (`benchsuite/integration` @ `f0fbde59b`). CPU-only plan; no GPU has
+been rented for it. The rule this plan follows: **no GPU spend without a named
+decision.** Every experiment below names the decision it changes, its gate, its cost,
+and what is dropped first if credit is short.
 
 Labels used throughout:
 
@@ -13,13 +14,13 @@ Labels used throughout:
   serving measurement.
 - **ASSUMPTION** — a planning input with no measurement behind it.
 
-Inputs read for this plan: `benchsuite/data-numeric` at `bfcdbe3a7`
-(`tools/benchsuite/DATASETS.md`), `benchsuite/data-code` (`docs/benchmarking/coding_task_dataset.md`,
-`data/code-edit.manifest.json`), the tool-use branch at `308ed8aed`
-(`data/tool-use.manifest.json`, `suite.json` v0.4.0), `benchsuite/runner-fixes` at
-`5dba3506e` (`run_suite.py`), this plan's agentic traces
-(`data/agentic-traces.md`, `data/agentic-traces-replay.md`), `tools/sweep/README.md`
-and `plan.json`, `docs/reports/sweep-1k-10k-100k.md`, `docs/reports/scorecard.md`,
+Inputs read for this plan: the final integration `benchsuite/integration` @
+`f0fbde59b` (`tools/benchsuite/DATASETS.md`, `suite.json` v0.5.0,
+`data/code-edit.manifest.json`, `data/tool-use.manifest.json`,
+`data/repo-qa.manifest.json`), `benchsuite/runner-fixes` at `5dba3506e`
+(`run_suite.py`), this plan's agentic traces (`data/agentic-traces.md`,
+`data/agentic-traces-replay.md`), `tools/sweep/README.md` and `plan.json`,
+`docs/reports/sweep-1k-10k-100k.md`, `docs/reports/scorecard.md`,
 `superinfer/kernels/draft_markov/CLAIMS.md` plus `time_markov_shard.py`, and the
 reviewer's power scripts (`power.py`, `n.py`, 2026-11-09).
 
@@ -28,10 +29,10 @@ reviewer's power scripts (`power.py`, `n.py`, 2026-11-09).
 | # | Experiment | Decision it changes | Node-min | $ at $29.39/h | $ at $17–21/h (if available) |
 | --- | --- | --- | ---: | ---: | ---: |
 | p | 1×H200 Markov re-time (pre-gate) | include the sharded-Markov flag in the SXM session at all | ~60 (1×H200) | ~3–4 | ~3–4 |
-| a | Baseline + A/A numerics churn | is this stack a valid reference; what is the churn floor | 175.1 | 85.8 | 49.6–61.3 |
-| b | Sharded-Markov serving A/B | keep `SUPERINFER_DSPARK_SHARDED_MARKOV=1` on by default, or close it | 165.4 | 81.0 | 46.8–57.9 |
+| a | Baseline + A/A numerics churn | is this stack a valid reference; what is the churn floor | 224.8 | 110.1 | 63.7–78.7 |
+| b | Sharded-Markov serving A/B | keep `SUPERINFER_DSPARK_SHARDED_MARKOV=1` on by default, or close it | 165.4 | 81.0 | 46.9–57.9 |
 | c | Agentic replay, c=1 and c=8 (inside A) | c=1 or c=8 in the SXM session budget; is prefix reuse real | 27.0 | 13.2 | 7.7–9.5 |
-| d | AA sweep cells | which AA-shaped cells we can publish, and cost at c>1 | 68.6 (boot included) | 33.6 | 19.4–24.0 |
+| d | AA sweep cells (on A's server) | which AA-shaped cells we can publish, and cost at c>1 | 40.1 | 19.6 | 11.4–14.0 |
 
 **$29.39/h is the rate the only offer that met our filters actually billed**
 (`docs/reports/sweep-1k-10k-100k.md` §1). The $17–21/h column is the rate from earlier
@@ -39,21 +40,22 @@ runs (run 58 $17.40/h, run 56 $21/h) and is shown only as an "if available" alte
 All node-min and $ are MODEL from the rates in §1 and the 30-min boot ASSUMPTION; the AA
 sweep block is MEASURED.
 
-Base SXM schedule (A+B+C, agentic and the A/A numerics sharing A's boot):
-**436.1 min = 7.27 node-hours = 29.1 GPU-hours, $213.6 at $29.39/h** (or $123.6–152.6
+Base SXM schedule (A+B+C, agentic and the A/A numerics sharing A's boot, the AA sweep
+sharing A's server):
+**457.3 min = 7.62 node-hours = 30.5 GPU-hours, $224.0 at $29.39/h** (or $129.6–160.1
 if a $17–21/h offer exists). Add the 1×H200 pre-gate (~$3–4). The minimum viable SXM
-session (A+B, no Markov) is **270.7 min = 4.51 node-hours, $132.6 at $29.39/h**
-($76.7–94.7 at $17–21/h).
+session (A+B, no Markov) is **291.9 min = 4.87 node-hours, $143.0 at $29.39/h**
+($82.7–102.2 at $17–21/h).
 
 **Funding.** The last recorded Vast credit was **~$15 (2026-11-07)**. The 1×H200 pre-gate
-(~$3–4) is fundable now. Neither the minimum viable SXM session ($132.6 at $29.39/h) nor
-the full SXM session ($213.6, or $216.6–217.6 including the pre-gate) is fundable
-without a top-up: at least **$117.6** for the minimum viable session and **$198.6** for
-the full SXM session at $29.39/h (**$201.6–202.6** including the pre-gate). If a
-$17–21/h offer is available, the top-ups are **$61.7–79.7** for the minimum and
-**$108.6–137.6** for the full SXM session (**$111.6–141.6** including the pre-gate). If
-the pre-gate closes the Markov lever, the SXM total falls to the minimum viable and the
-top-up is unchanged at the primary rate (the minimum already excludes the Markov A/B).
+(~$3–4) is fundable now. Neither the minimum viable SXM session ($143.0 at $29.39/h) nor
+the full SXM session ($224.0, or $227.0–228.0 including the pre-gate) is fundable
+without a top-up: at least **$128.0** for the minimum viable session and **$209.0** for
+the full SXM session at $29.39/h (**$212.0–213.0** including the pre-gate). If a
+$17–21/h offer is available, the top-ups are **$67.7–87.2** for the minimum and
+**$114.6–145.1** for the full SXM session (**$117.6–149.1** including the pre-gate). If
+the pre-gate closes the Markov lever, the SXM session falls to the minimum viable
+(291.9 min, $143.0) and the top-up falls to $128.0 at the primary rate.
 
 The served stack is the pinned DSpark config in `tools/sweep/plan.json`: TP4,
 `max_model_len 1048576`, `max_num_seqs 16`, DSpark k5, standard rejection. The 1M
@@ -68,9 +70,9 @@ comparator is <https://artificialanalysis.ai/hardware-inference-stack/datacenter
 
 | Metric | AA v3/v5 | Ours | Label |
 | --- | --- | --- | --- |
-| **Time per task** | Derived: tokens per task ÷ output speed. AA v3 covers 1K/10K/100K plus a multi-turn agentic session under sustained load, uses 5-day medians, and fails a session if any request fails | Measured: `time_per_task_s` from request send to final token (completion wall only), MEASURED(wall-clock), plus `derived_time_per_task_s` = median(tokens) ÷ median(tokens/wall), DERIVED(AA-v3) | **AA-shaped, not AA** — same metric and units; our tasks are one boot, not 5 days, and a failed request does not fail the cell (we report the error rate) |
-| **Cost per task** | Provider price × tokens | `cost_per_task = node_$/h × suite_elapsed / tasks` (the runner is being switched to this), where `suite_elapsed` includes the client-side checks; `GPU-h/task = time_per_task_s / 3600 × 4`. The `price_*_per_mtok` fields are the alternative $/token view and print `UNPRICED` when unset | **NOT-AA** — rented-node compute, not a provider price; c=1 unless the AA sweep supplies a c>1 point |
-| **Accuracy** | AA Intelligence Index: a multi-benchmark leaderboard score | Primary: token-level numerics guard (greedy output identity + teacher-forced logprobs), §3a. Secondary: task accuracy, Cochran–Mantel–Haenszel stratified by category, interpreted against an A/A churn floor | **NOT-AA** — different purpose and scale; task accuracy is deliberately not the decision |
+| **Time per task** | Derived: tokens per task ÷ output speed. AA v3 covers 1K/10K/100K plus a multi-turn agentic session under sustained load, uses 5-day medians, and fails a session if any request fails | Measured: `time_per_task_s` from request send to final token (completion wall only), MEASURED(wall-clock), plus `derived_time_per_task_s` = median(tokens) ÷ median(tokens/wall), printed as DERIVED(AA-v3) only when `--aa-output-speed` is supplied; without it the derived time prints NOT-AA | **AA-shaped, not AA** — same metric and units; our tasks are one boot, not 5 days, and a failed request does not fail the cell (we report the error rate) |
+| **Cost per task** | Provider price × tokens | `cost_per_task = node_$/h × suite_elapsed / tasks` (implemented in the integrated runner from `price_node_per_hour`), where `suite_elapsed` includes the client-side checks; `GPU-h/task = time_per_task_s / 3600 × 4`. The `price_*_per_mtok` fields are the alternative $/token view and print `UNPRICED` when unset | **NOT-AA** — rented-node compute, not a provider price; c=1 unless the AA sweep supplies a c>1 point |
+| **Accuracy** | AA Intelligence Index: a multi-benchmark leaderboard score | Primary: token-level numerics guard (greedy output identity + teacher-forced logprobs), §3a. Secondary: task accuracy from `accuracy_all` (endpoint failures in the denominator, AA-shaped) and `accuracy_valid` (excludes them), pooled with Cochran–Mantel–Haenszel stratified by category and interpreted against an A/A churn floor | **NOT-AA** — different purpose and scale; task accuracy is deliberately not the decision |
 | **Endpoint error rate** | AA publishes an Endpoint Error Rate | `endpoint_error_rate = endpoint-invalid attempts / attempts`, plus `usage_missing` and `truncated`, per workload | **AA-shaped** — same definition over one boot; our window is not AA's 5 days |
 
 Supporting AA metrics, for the sweep cells only:
@@ -125,8 +127,9 @@ real160 corpus) at fixed 1K/10K shapes. The AA sweep's random-token cells are ke
 for the AA shape mapping and are labelled a **DSpark lower bound**.
 
 **Cost examples at $29.39/h (MODEL).** A math/science task at ~900 ms is $0.0074; a
-code-edit task at ~1.75 s is $0.0143; a five-turn tool-use task at ~1.96 s is $0.0160.
-At $17–21/h the same tasks are $0.0043–0.0053, $0.0082–0.0102 and $0.0092–0.0114.
+code-edit task at ~1.75 s is $0.0143; a five-turn tool-use task at ~1.96 s is $0.0160; a
+repo-qa-100k task at ~6.5 s (mostly prefill) is $0.0531. At $17–21/h the same tasks are
+$0.0043–0.0053, $0.0082–0.0102, $0.0092–0.0114 and $0.0307–0.0380.
 
 Rates shared with `agentic-traces-replay.md`:
 
@@ -140,43 +143,51 @@ Rates shared with `agentic-traces-replay.md`:
 
 ## 2. Per-workload tasks, repeats and tokens
 
-Dataset facts are CPU-COUNTED. Input tokens are the native V4.1 framing of the user
-prompt with the pinned tokenizer; tool-use adds the first-turn tool schemas and a MODEL
-150 input tokens for each of the next four turns. Output tokens are **not measured**; the
-table shows a MODEL guess and the hard cap. The table is the **full suite at
-`repeats=3`**; the recommended accuracy run uses `repeats=1` and the sensitivity table
-below sets the plan total.
+Dataset facts are CPU-COUNTED against the final integration
+`benchsuite/integration` @ `f0fbde59b` (code-edit 69, math 100, science 100, tool-use
+50, repo-qa 1k/10k/100k 30 each plus the 90-task closed-book control; all repeats=1).
+Input tokens are the native V4.1 framing of the user prompt with the pinned tokenizer:
+the dataset token count plus exactly 30 framing tokens per single-turn chat request
+(checked: math 11,954 direct + 3,000 = 14,954). The repo-qa files record `tokens` for
+the complete context+question prompt, so their totals add the same 30 per request.
+Tool-use adds the first-turn tool schemas and a MODEL 150 input tokens for each next
+turn. Output tokens are **not measured**; the table shows a MODEL guess and the hard
+cap. `repeats=1` is the integration's `suite.json` value; the sensitivity table below
+sets the plan total.
 
-| Workload | Dataset (branch) | Tasks | Repeats | Requests/task | Input tokens (p50 / total per pass) | Output guess (MODEL) | Total input ×3 | Total output ×3 | Output cap ×3 | Node-min (MODEL) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| math | `math.jsonl` (data-numeric `bfcdbe3a7`) | 100 | 3 | 1 | 138 / 14,954 | 512 | 44,862 | 153,600 | 9,830,400 | 4.51 |
-| science | `science.jsonl` (wired by superinfer-45) | 100 | 3 | 1 | 153 / 16,394 | 512 | 49,182 | 153,600 | 9,830,400 | 4.52 |
-| code-edit | `code-edit.jsonl` (data-code; **80 tasks on the merged branch**) | 80 | 3 | 1 | 148 / 12,641 | 1,024 | 37,923 | 245,760 | 7,864,320 | 6.99 |
-| tool-use | `tool-use.jsonl` (tool-use branch `308ed8aed`) | 50 | 3 | ~5 (3–8 tool calls, median 4) | 1,018 / 51,388 (82 prompt + 336 schemas + 4×150 MODEL) | 1,000 | 154,164 | 150,000 | 24,576,000 | 4.89 |
-| repo-qa | `repo-qa.jsonl` — **pending, superinfer-95** | — | — | — | — | — | — | — | — | **pending** |
-| **Suite total** | | **330 tasks** | | **1,590** | | | **286,131** | **702,960** | **52,101,120** | **20.91** |
+| Workload | Dataset (integration `f0fbde59b`) | Tasks | Requests/task | Input tokens (p50 / total per pass) | Output guess (MODEL) | Total input | Total output | Output cap | Node-min (MODEL) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| math | `math.jsonl` | 100 | 1 | 140 / 14,954 | 512 | 14,954 | 51,200 | 3,276,800 | 1.51 |
+| science | `science.jsonl` (final; wired by superinfer-45) | 100 | 1 | 143 / 15,621 | 512 | 15,621 | 51,200 | 3,276,800 | 1.51 |
+| code-edit | `code-edit.jsonl` (69 kept of 80 candidates; 11 audit drops) | 69 | 1 | 184 / 13,692 | 1,024 | 13,692 | 70,656 | 2,260,992 | 2.01 |
+| tool-use | `tool-use.jsonl` | 50 | ~5 (3–8 tool calls, median 4) | 1,018 / 51,388 (82 prompt + 336 schemas + 4×150 MODEL) | 1,000 | 51,388 | 50,000 | 8,192,000 | 1.63 |
+| repo-qa-1k | `repo-qa-1k.jsonl.gz` | 30 | 1 | 1,030 / 30,903 | 512 | 30,903 | 15,360 | 983,040 | 0.48 |
+| repo-qa-10k | `repo-qa-10k.jsonl.gz` | 30 | 1 | 10,030 / 300,898 | 512 | 300,898 | 15,360 | 983,040 | 0.73 |
+| repo-qa-100k | `repo-qa-100k.jsonl.gz` (30 × 100k prefill) | 30 | 1 | 100,030 / 3,000,879 | 512 | 3,000,879 | 15,360 | 983,040 | 3.25 |
+| repo-qa-closed | `repo-qa-closed.jsonl.gz` (control) | 90 | 1 | 93 / 8,387 | 512 | 8,387 | 46,080 | 2,949,120 | 1.35 |
+| **Suite total** | | **499 tasks** | | **699 requests** | | **3,436,722** | **315,216** | **22,904,832** | **12.46** |
 
-At $29.39/h the central suite is **$10.24** of node time; at $17–21/h, $5.93–7.32. The
-cap bound is 23.9 node-hours, 95.6 GPU-hours, **$700 at $29.39/h** ($406–502 at
+At $29.39/h the central suite is **$6.10** of node time; at $17–21/h, $3.53–4.36. The
+cap bound is 10.6 node-hours, 42.2 GPU-hours, **$310 at $29.39/h** ($179–222 at
 $17–21/h). The cap is a stop-loss, not a budget.
 
 ### Output-token sensitivity at c=1 sequential
 
-The central 20.9 min assumes workload-specific output guesses (512/512/1,024/1,000).
-That is optimistic for a reasoning model on AIME and tool use. **The plan total uses the
-10,000-token row**, per the review; session A's measured output replaces it for the
-remaining budget.
+The central 12.5 min assumes workload-specific output guesses
+(512/512/1,024/1,000/512/512/512/512). That is optimistic for a reasoning model on AIME
+and tool use. **The plan total uses the 10,000-token row**, per the review; session A's
+measured output replaces it for the remaining budget. Repeats are fixed at 1.
 
-| Output tokens/task | `repeats=3` node-min | `repeats=3` $ at 29.39 | `repeats=1` node-min | `repeats=1` $ at 29.39 |
-| ---: | ---: | ---: | ---: | ---: |
-| central (512/512/1,024/1,000) | 20.91 | 10.24 | 6.97 | 3.41 |
-| 2,000 | 56.01 | 27.44 | 18.67 | 9.14 |
-| 5,000 | 137.64 | 67.42 | 45.88 | 22.47 |
-| 10,000 | 273.68 | 134.10 | 91.23 | 44.69 |
+| Output tokens/task | node-min | $ at 29.39 |
+| ---: | ---: | ---: |
+| central (512/512/1,024/1,000/512/512/512/512) | 12.46 | 6.10 |
+| 2,000 | 31.23 | 15.30 |
+| 5,000 | 72.37 | 35.45 |
+| 10,000 | 140.94 | 69.04 |
 
 **Recommendation:** `repeats=1` for the accuracy suite at temperature 0 (repeats there
-measure only nondeterminism); `repeats=3` for the timing cells, which are the AA sweep's
-fixed-shape cells, not the accuracy suite. The accuracy suite is secondary (§3a); the
+measure only nondeterminism); `repeats=3` stays only in the AA sweep's fixed-shape
+timing cells, not in the accuracy suite. The accuracy suite is secondary (§3a); the
 primary numerics guard is token-level and does not depend on task repeats.
 
 `run_suite.py` is sequential today (c=1). A `--concurrency N` option (to be added) would
@@ -185,23 +196,34 @@ AA sweep's measured concurrency point. These numbers are c=1 and conservative.
 
 **`wall_s` and cost.** `wall_s` in `run_suite.py` is the streamed completion wall only
 (send → final token); the client-side check (pytest for code-edit, the simulated
-environment for tool-use) runs after it and is **not** included. The cost definition
-being adopted is `cost_per_task = node_$/h × suite_elapsed / tasks`, where `suite_elapsed`
-is the whole suite wall including those checks. The node-min table above is the GPU-token
-work, a lower bound on the elapsed-based cost; the first run replaces it.
+environment for tool-use) runs after it and is **not** included. The integrated cost is
+`cost_per_task = price_node_per_hour × suite_elapsed / tasks`, where `suite_elapsed` is
+the whole suite wall including those checks; it prints UNPRICED when the price is 0. The
+node-min table above is the GPU-token work, a lower bound on the elapsed-based cost; the
+first run replaces it.
 
 Notes on the shape:
 
-- `science.jsonl` is wired by superinfer-45. If that slips, remove its 4.52 min.
-- `code-edit` is **80 tasks on the merged branch**; the integration must raise the
-  suite's `tasks: 40` cap to 80. Keeping 40 would save 3.5 min and halve the category's
-  power, which the numerics guard no longer relies on.
-- `repo-qa` is **pending** (superinfer-95), not absent. It is excluded until the dataset
-  lands; when it does, add 100 tasks × repeats at its measured lengths.
+- `science.jsonl` is final on the integration branch (superinfer-45 landed); the dataset
+  is now 15,621 framed input tokens over 100 tasks. If it is excluded, remove 1.51 min.
+- `code-edit` is **69 tasks**: 11 of the 80 candidates were dropped by the semantic
+  audit for unspecified-or-incorrect oracle behavior, with reasons in
+  `code-edit.manifest.json`. The suite's `tasks` is 69; there is no cap to raise.
+- `repo-qa` has landed (superinfer-95): 30 tasks each at ~1K/10K/100K, plus 90
+  closed-book rows. The 100K bucket is 30 × 100K prompt tokens: 3.0M prefill tokens, or
+  2.8 min at 17,820 computed tok/s, the largest single row in the table. All four
+  repo-QA workloads are single-turn exact-match checks with one accuracy repeat.
+- **Closed-book control.** The 90 closed rows repeat the same questions with no context;
+  vLLM source is likely in training data, so the headline is **with-context accuracy
+  minus closed-book accuracy**, per bucket and per kind, not raw with-context accuracy.
+  The closed prompts are short (median 63 tokens), so this row is cheap to include.
 - Tool-use's request count is `reference_calls + 1` (median 5); `max_turns` (median 6,
   max 10) is the hard stop. The cap column uses the median 5 requests.
-- All four sets are paired-regression probes, not absolute-accuracy sets
+- All sets are paired-regression probes, not absolute-accuracy sets
   (`tools/benchsuite/DATASETS.md`).
+- The runner reports `accuracy_all` (endpoint failures in the denominator; AA-shaped)
+  and `accuracy_valid` (excludes them); accuracy is read from those fields, never
+  recomputed by hand.
 
 **Agentic replay.** 93 sessions / 862 turns; 8,159,073 new input tokens after 88.2%
 prefix reuse (69,036,456 processed), 283,500 output tokens (CPU-COUNTED,
@@ -209,10 +231,12 @@ prefix reuse (69,036,456 processed), 283,500 output tokens (CPU-COUNTED,
 73.1/46.4 min. Real-text content, so the DSpark acceptance is the served one.
 
 **AA sweep.** 15 runnable cells (1K/10K/100K × c=1,2,4,8,16), 3 runs each, 1,680
-requests, **MEASURED 68.6 min end-to-end including its boot**, $33.6 at $29.39/h
-(`docs/reports/sweep-1k-10k-100k.md`). The 45 cell runs occupied a 40.1-min window; the
-rest was prep, the extras and cleanup. The random-token prompts are a DSpark lower bound
-(§1).
+requests. The 45 cell runs occupied a **40.1-min window** on the already-up baseline
+server; the MEASURED 68.6 min figure included its own boot, plus prep, extras and
+cleanup (`docs/reports/sweep-1k-10k-100k.md`). The default is now to run the sweep on
+session A's server, so the plan uses **40.1 min, $19.6 at $29.39/h** ($11.4–14.0 at
+$17–21/h); if A's node is torn down or the pin changes before the sweep, add the 30-min
+boot back. The random-token prompts are a DSpark lower bound (§1).
 
 ## 3. Experiments
 
@@ -221,8 +245,8 @@ rest was prep, the extras and cleanup. The random-token prompts are a DSpark low
 - **Decision:** is this stack a valid reference, and what is the run-to-run churn that
   the guards must beat? The primary evidence is token-level, because the task-accuracy
   guard is underpowered: exact McNemar power for a 2-point drop is 0.015 (0% churn),
-  0.048 (3% churn) and 0.039 (10% churn) at N=100; at N=330 pooled it is 0.648, 0.187
-  and 0.096. The required N for a 2-point drop is 390 / 1,567 / 4,315 tasks at 0 / 3 /
+  0.048 (3% churn) and 0.039 (10% churn) at N=100; at N=499 pooled it is 0.934, 0.297
+  and 0.135. The required N for a 2-point drop is 390 / 1,567 / 4,315 tasks at 0 / 3 /
   10% churn (reviewer's `power.py`, `n.py`). A serving change cannot wait for that, so
   task accuracy is secondary.
 - **Primary guard (a): greedy output identity.** A fixed set of 100 prompts (25 per
@@ -246,7 +270,7 @@ rest was prep, the extras and cleanup. The random-token prompts are a DSpark low
   A/A values fill the `aa_upper_95` fields.
 - **Secondary accuracy guard.** Task accuracy is reported per category and pooled with a
   Cochran–Mantel–Haenszel test stratified by category, interpreted against the A/A
-  churn; it never overrides the numerics guard. The full 330-task suite runs once as the
+  churn; it never overrides the numerics guard. The full 499-task suite runs once as the
   reference; the A/A subset is 50 tasks (stratified 15 math, 15 science, 10 code-edit,
   10 tool-use) run twice.
 - **Tool contract, to be built next.**
@@ -267,10 +291,10 @@ rest was prep, the extras and cleanup. The random-token prompts are a DSpark low
     gate=ci_lower>=0.5`.
     - Raw arrays are committed under the run's `numerics/` and `raw/` directories with
     sha256 in the run manifest (a compressed logprob file is allowed).
-- **Cost:** session A = 30-min boot + full suite at 10,000 output tokens/task (91.23) +
+- **Cost:** session A = 30-min boot + full suite at 10,000 output tokens/task (140.94) +
   numerics run 1 (greedy 5.63 + logprob 2.57 = 8.20) + 50-task churn subset (13.74) +
   restart (10) + numerics run 2 (8.20) + churn subset 2 (13.74) + agentic c=1 (16.1) +
-  c=8 (10.9) = **202.1 min, $99.0 at $29.39/h** ($57.3–70.7 at $17–21/h). The full
+  c=8 (10.9) = **251.8 min, $123.3 at $29.39/h** ($71.3–88.1 at $17–21/h). The full
   suite once is optional context if credit is short; the guard is the 100-prompt
   numerics set + 50-task churn subset. Without the full suite, session A is 110.9 min,
   $54.3 at $29.39/h.
@@ -359,8 +383,9 @@ rest was prep, the extras and cleanup. The random-token prompts are a DSpark low
   bound**. The real-text timing arms are the markov A/B cells and the agentic replay.
   If an AA-comparable speed is needed, add a real-text variant of the 1K/10K cells (50
   requests each, fixed output length); budget ~10 min per cell as a MODEL.
-- **Cost:** **68.6 min MEASURED, boot included; $33.6 at $29.39/h** ($19.4–24.0 at
-  $17–21/h).
+- **Cost:** **40.1 min MEASURED (the 45-cell window), $19.6 at $29.39/h** ($11.4–14.0
+  at $17–21/h) on session A's already-up server; the 68.6-min end-to-end figure included
+  a boot. Add 28.5 min and $14.0 only if A's server is not reused.
 - **If credit is short:** c=1 cells only (~15 min MODEL), or reuse the 2026-11-08 sweep
   and label the window.
 
@@ -374,34 +399,35 @@ sensitivity. The 1×H200 pre-gate is a separate session.
 | Order | Session | Node | Boot/restarts | Work | Minutes | $ at 29.39 | $ at 17–21 | GPU-h | Basis |
 | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
 | 0 | P | 1×H200 | included | `time_markov_shard.py --rows 1` fixed-kernel re-time | ~60 | 3–4 | 3–4 | 1.0 | MODEL |
-| 1 | A | 4×H200 | 30 + 10 restart | full suite at 10k (91.2) + numerics 2×(8.2) + 50-task churn 2×(13.7) + agentic c1+c8 (27.0) | 202.1 | 99.0 | 57.3–70.7 | 13.5 | MODEL |
-| 2 | B | 4×H200 | included | AA sweep, 15 cells × 3 runs | 68.6 | 33.6 | 19.4–24.0 | 4.6 | MEASURED |
-| 3 | C | 4×H200 | 30 + 5 restarts | Markov A/B, 6 alternating blocks (3/arm) + logprob guard | 165.4 | 81.0 | 46.8–57.9 | 11.0 | MODEL |
-| | **SXM total** | | | | **436.1** | **213.6** | **123.6–152.6** | **29.1** | MODEL |
-| | **Including P** | | | | | **216.6–217.6** | **126.6–156.6** | | |
+| 1 | A | 4×H200 | 30 + 10 restart | full suite at 10k (140.9) + numerics 2×(8.2) + 50-task churn 2×(13.7) + agentic c1+c8 (27.0) | 251.8 | 123.3 | 71.3–88.1 | 16.8 | MODEL |
+| 2 | B | 4×H200 | none (A's server) | AA sweep, 15 cells × 3 runs | 40.1 | 19.6 | 11.4–14.0 | 2.7 | MEASURED |
+| 3 | C | 4×H200 | 30 + 5 restarts | Markov A/B, 6 alternating blocks (3/arm) + logprob guard | 165.4 | 81.0 | 46.9–57.9 | 11.0 | MODEL |
+| | **SXM total** | | | | **457.3** | **224.0** | **129.6–160.1** | **30.5** | MODEL |
+| | **Including P** | | | | | **227.0–228.0** | **132.6–164.1** | | |
 
-436.1 min = **7.27 node-hours**; at four GPUs that is **29.1 GPU-hours**. The dollar
+457.3 min = **7.62 node-hours**; at four GPUs that is **30.5 GPU-hours**. The dollar
 figure is node rent at $29.39/h, not GPU-hour rent; the $17–21 column is the
 if-available alternative.
 
 Variants:
 
-- **Pre-gate fails (<90 µs/step):** skip C. SXM drops to A+B = **270.7 min = 4.51
-  node-hours, $132.6 at $29.39/h** ($76.7–94.7 at $17–21); add the ~$3–4 pre-gate.
+- **Pre-gate fails (<90 µs/step):** skip C. SXM drops to A+B = **291.9 min = 4.87
+  node-hours, $143.0 at $29.39/h** ($82.7–102.2 at $17–21); add the ~$3–4 pre-gate.
 - **Markov pilot needs `CV_d=3%` (4 blocks/arm):** C is ~212.1 min instead of 165.4;
-  SXM total ~482.8 min, $236.5.
-- **Markov pilot needs `CV_d=5%` (11 blocks/arm):** C ~539.3 min; SXM total ~810.0 min,
-  $396.8. This is the stop point: above it, close the lever as unmeasurable in budget.
-- **Full suite measures 2,000 output tokens/task instead of 10,000:** A drops by 72.6
-  min (91.2 → 18.7), SXM 363.5 min, $178.1 at $29.39/h. This is why session A's measured
+  SXM total ~504.0 min, $246.9.
+- **Markov pilot needs `CV_d=5%` (11 blocks/arm):** C ~539.3 min; SXM total ~831.2 min,
+  $407.2. This is the stop point: above it, close the lever as unmeasurable in budget.
+- **Full suite measures 2,000 output tokens/task instead of 10,000:** A drops by 109.7
+  min (140.9 → 31.2), SXM 347.6 min, $170.3 at $29.39/h. This is why session A's measured
   output replaces the 10k planning row before B and C are bought.
 - Agentic c=8 only: −16.1 min.
 - Agentic no-reuse c=8: +35.5 min; both concurrencies no-reuse: +92.5 min.
-- AA sweep cells on the already-up baseline server (same pinned config): use the 40.1-min
-  cell window instead of 68.6, −28.5 min.
-- **Minimum viable:** A+B = **270.7 min = 4.51 node-hours, $132.6 at $29.39/h**; no C.
+- **AA sweep on its own boot:** the default is A's server (above); if the node must be
+  torn down or the pin changes, add 28.5 min and $14.0 and return to the MEASURED
+  68.6-min end-to-end window.
+- **Minimum viable:** A+B = **291.9 min = 4.87 node-hours, $143.0 at $29.39/h**; no C.
 - Boot sensitivity: every extra 30 min of boot across A and C adds 60 min and
-  $29.4 at $29.39/h; if boot is 90 min, the SXM total is ~556.1 min, $272.4.
+  $29.4 at $29.39/h; if boot is 90 min, the SXM total is ~517.3 min, $253.3.
 
 **Skip order if credit is short:** (0) the 1×H200 pre-gate decides whether the Markov A/B
 exists; (1) the SXM Markov A/B (165.4 min, $81.0) — first cut; (2) the full suite (keep
@@ -426,14 +452,15 @@ AA c>1 cells (keep the c=1 cells). The last things cut are the numerics guard, t
   <https://artificialanalysis.ai/hardware-inference-stack/datacenter>, both accessed
   2026-11-09. The v3 workload/5-day/fail-on-any-request facts and the AgentPerf shape
   are from that review; external numbers are labelled "as reported by AA."
-- The accuracy power numbers (0.015–0.048 at N=100; 0.648 at N=330 zero-churn; 0.187 at
-  3% churn; required N 390/1,567/4,315) are from the reviewer's `power.py` and `n.py`,
-  2026-11-09. They are why task accuracy is secondary.
+- The accuracy power numbers (0.015–0.048 at N=100; 0.997 at N=499 zero-churn; 0.562 at
+  3% churn and 0.256 at 10% churn; required N 390/1,567/4,315) are from the reviewer's
+  `power.py` and `n.py`, 2026-11-09, re-run at the integration's 499 tasks. They are why
+  task accuracy is secondary.
 
 ## 6. What would change this plan
 
 - Session A measures the actual output tokens. If the p50 is near 2,000 rather than
-  10,000, the SXM total drops to ~$178 at $29.39/h; if it is above 10,000, re-budget
+  10,000, the SXM total drops to ~$170 at $29.39/h; if it is above 10,000, re-budget
   before buying B and C.
 - The Markov pilot's `CV_d` sets the block count: 2% → 88/arm (base), 3% → 197/arm
   (+47 min), 5% → 546/arm (+374 min, likely a close).
