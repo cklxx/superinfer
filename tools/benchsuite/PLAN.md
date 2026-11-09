@@ -410,9 +410,9 @@ The credit check is `credit ≥ dph × --max-min`.
 | 0 | Offer, credit check, create, ssh | ~3 | 1.5 | ASSUMPTION; billed only after create | 4× H200 SXM; driver ≥ 580; SM90; not CN; disk ≥ 700; credit covers the cap | stop before create |
 | 1 | Base packages, `runtime_venv.sh`, `node_check.sh --overlay`, pandas, weights download + sha256 check | 30 | 14.7 | MODEL (30-min boot ASSUMPTION; the 2026-11-08 sweep reached its first cell ~35 min after start) | `RUNTIME-VENV PASS`; `ALIGN-NODE PASS`; `WEIGHTS-HASH: PASS` with `bad=0` | non-zero step, no `ALIGN-NODE PASS`, or any hash mismatch |
 | 2 | Serve, production recipe (standard rejection) | 7.6 | 3.7 | MEASURED, run 43 launch → ready | `/health` returns 200 | the process exits or no health before the timeout |
-| 3 | Task suite, full, at the 10k planning row | 140.9 | 69.0 | MODEL (140.94; central 12.5; the 2k row would be 31.2) | a `SUITE:` line per workload; `accuracy_all` reported; endpoint error rate ≤ 1% (review gate); no `NOT-RUN` for landed workloads | non-zero step or no `SUITE:` line (the launcher fails); error rate > 1% or a missing workload (review gate) |
-| 4 | AA sweep, 15 cells × 3 runs | 40.1 | 19.6 | MEASURED cell window (2026-11-08); the driver's own stop is `budget_min=165` | `SWEEP-RUN: PASS`; at least one `AA-CELL`; every runnable cell has `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; every line labelled `MEASURED` or `NOT-AA` | any `SWEEP-RUN: FAIL` or no `AA-CELL` (the launcher fails); a cell whose requests differ from `num_prompts` (review gate) |
-| 5 | Restart serve + agentic replay at c=8 | 18.5 | 9.1 | MODEL (7.6 serve + 10.9 replay; both concurrencies are 27.0) | `AA-V3` verdict lines; 0 shape misses, 0 endpoint errors, 0 missing usage; prompt tokens match the pinned hashes; the cache fraction is reported or `NOT-AA` with a reason | any shape miss, missing usage, prompt mismatch or endpoint error (review gate); non-zero step or no `AA-V3:` line (the launcher fails) |
+| 3 | Task suite, full, at the 10k planning row; current single-concurrency interface (see the TODO below) | 140.9 | 69.0 | MODEL (140.94; central 12.5; the 2k row would be 31.2) | a `SUITE:` line per workload; `accuracy_all` reported; endpoint error rate ≤ 1% (review gate); no `NOT-RUN` for landed workloads | non-zero step or no `SUITE:` line (the launcher fails); error rate > 1% or a missing workload (review gate) |
+| 4 | AA sweep, 15 cells × 3 runs; the driver's own preflight (overlay `ALIGN-NODE PASS`, pandas, gzipped prompt sets, serving block, sampling 0.6/1.0) | 40.1 | 19.6 | MEASURED cell window (2026-11-08); the driver's own stop is `budget_min=165`; its exit code is the gate | exit 0; `SWEEP-RUN: PASS` and at least one `AA-CELL` as secondary evidence; every cell `requests == num_prompts` and no FAIL; vision `NOT-AA` with a reason; every line labelled `MEASURED` or `NOT-AA` | any nonzero exit (FAIL/NOT-AA cell, timeout, budget stop, stale dir, self-destruct); or no `SWEEP-RUN: PASS` / `AA-CELL` (secondary); a cell whose requests differ (review gate) |
+| 5 | Restart serve + agentic replay at c=8, **closed-loop** (`replay_max_tokens`, `ignore_eos`), `--deadline-min 45`, price profile `deepseek-v4.1-flash-1017` (cost NOT-AA) | 18.5 | 9.1 | MODEL (7.6 serve + 10.9 replay; both concurrencies are 27.0) | exit 0; `endpoint_error_rate ≤ 0.01` and `failed_sessions=0`; `AA-V3` lines; 0 shape misses / missing usage; turn 1 prompt tokens match the pinned hash; the cache fraction from usage is reported or `NOT-AA` with a reason | any nonzero exit, endpoint error rate > 1%, or a failed session (the launcher fails on the first two) |
 | 6 | Stop, pull evidence, destroy | ~5 | 2.4 | ASSUMPTION | evidence sha256 OK; `CLEANUP: DESTROYED`; exit 0 | `CLEANUP: LEAKED` exits 5 |
 | | **Total** | **245.1** | **120.1** | MODEL | | |
 
@@ -422,6 +422,18 @@ timeout. The launcher measures suite + sweep + replay(c=8); it does not run the 
 numerics guard or the 50-task churn subset. Those stay in the **291.9-min A + B session
 budget** (§0) as separate tooling, so the launcher leaves ~46.8 min of that budget
 unspent.
+
+**NOT-RUN gate: the §3a token-level numerics guard.** The guard is not built yet, so
+this session's only accuracy evidence is the suite's `accuracy_all` (plus the replay's
+failure rate). The guard is not silently omitted: it is a separate run (~16.4 min) in
+the A + B budget, and a session without it must not be reported as having passed the
+token-level accuracy gate.
+
+**TODO: the suite profile.** When superinfer-45's `aa/metrics` lands, the suite step
+becomes `run_suite.py --profile aa --concurrency 1,10 --price-profile
+deepseek-v4.1-flash-1017` (the launcher marks this block in its remote script). The suite
+minutes above are the 10k row at one concurrency and are updated for concurrency 1 and 10
+at that point.
 
 The suite's task counts are the `benchsuite/integration` @ `f0fbde59b` snapshot (499
 tasks). If superinfer-45 or superinfer-95 add or change workloads, their task counts and
@@ -443,7 +455,10 @@ Sensitivities (MODEL):
   `/data/STATUS` carries the failing rc.
 - The sweep starts and stops its own servers on port 8000, so the launcher's server is
   stopped before it and restarted for the replay. A port that does not free aborts the
-  next serve instead of measuring the wrong process.
+  next serve instead of measuring the wrong process. **Teardown ownership:** the
+  launcher owns `destroy`; the sweep's instance-scoped `self_destruct` is switched off
+  in a generated plan copy (`sweep-plan.json`) for launcher runs, so the sweep can never
+  stop the instance before the replay.
 - Cleanup on success, failure, timeout or interruption: a local watchdog destroys the
   instance at `--max-min`; `EXIT`/`INT`/`TERM` destroy it and then check
   `vastai show instances`; the box bounds the run with `timeout --max-min − 5` and stops

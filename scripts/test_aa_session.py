@@ -196,7 +196,7 @@ def test_print_remote_emits_only_the_remote_script(harness):
     assert result.stdout.startswith("#!/usr/bin/env bash\n")
     assert result.stdout.rstrip().endswith('echo "REMOTE: DONE $(date -u +%FT%TZ)"')
     assert "CLEANUP:" not in result.stdout
-    assert "PLAN:" not in result.stdout
+    assert "\nPLAN: " not in result.stdout
     script = harness.tmp / "remote.sh"
     script.write_text(result.stdout)
     assert subprocess.run(["bash", "-n", str(script)]).returncode == 0

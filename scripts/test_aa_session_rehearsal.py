@@ -41,7 +41,9 @@ import os, sys, time
 out = sys.argv[sys.argv.index("--out") + 1]
 os.makedirs(out, exist_ok=True)
 name = os.path.basename(os.path.dirname(os.path.abspath(__file__)))
-open(os.path.join(out, "summary.json"), "w").write('{{"ok": true}}\\n')
+open(os.path.join(out, "summary.json"), "w").write(
+    '{{"ok": true, "endpoint_error_rate": 0.0, "failed_sessions": 0}}\\n'
+)
 print("{tag}: rehearsal")
 if os.environ.get("AA_STEP_SLEEP"):
     time.sleep(float(os.environ["AA_STEP_SLEEP"]))
@@ -53,7 +55,9 @@ import os, sys, time
 
 out = sys.argv[sys.argv.index("--out") + 1]
 os.makedirs(out, exist_ok=True)
-open(os.path.join(out, "summary.json"), "w").write('{{"ok": true}}\\n')
+open(os.path.join(out, "summary.json"), "w").write(
+    '{{"ok": true, "endpoint_error_rate": 0.0, "failed_sessions": 0}}\\n'
+)
 print("SWEEP-RUN: PASS")
 print("AA-CELL: workload=1k cell=aa-1k-c1 concurrency=1 requests=32")
 if os.environ.get("AA_STEP_SLEEP"):
@@ -143,6 +147,7 @@ def work(tmp_path, rehearsal_image):
         STEP.format(tag="AA-V3: replay", fail="replay")
     )
     (repo / "tools/sweep/run_plan.py").write_text(SWEEP)
+    (repo / "tools/sweep/plan.json").write_text('{"self_destruct": true}\n')
     venv_bin = root / "venv/bin"
     venv_bin.mkdir(parents=True)
     (venv_bin / "python").symlink_to("/usr/bin/python3")
