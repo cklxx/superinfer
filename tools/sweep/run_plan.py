@@ -33,6 +33,7 @@ import argparse
 import atexit
 import contextlib
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -78,6 +79,23 @@ TIMEOUT_RE = re.compile(
     r"(?i)\b(?:TimeoutError|ReadTimeout|ConnectTimeout|ServerTimeoutError|"
     r"asyncio\.TimeoutError)\b|timed out"
 )
+HTTP_408_RE = re.compile(
+    r"(?i)http(?: error)?[ :=]*408|status(?: code)?[ :=]*408|"
+    r"\b408\b\s*request timeout"
+)
+HTTP_5XX_RE = re.compile(
+    r"(?i)http(?: error)?[ :=]*5\d\d|status(?: code)?[ :=]*5\d\d|"
+    r"\b5\d\d\b\s*(?:internal|server|bad gateway|service unavailable|"
+    r"gateway timeout)|internal server error|bad gateway|service unavailable|"
+    r"gateway timeout"
+)
+NETWORK_RE = re.compile(
+    r"(?i)connection (?:reset|refused|aborted|closed)|broken pipe|incomplete read|"
+    r"remote end closed|never received a valid chunk|server (?:error|disconnected)|"
+    r"clientconnector|aiohttp|connect error|cannot connect"
+)
+HTTP_4XX_RE = re.compile(r"(?i)http(?: error)?[ :=]*4\d\d|status(?: code)?[ :=]*4\d\d")
+ENDPOINT_KINDS = {"timeout", "http_408", "http_429", "http_5xx", "network"}
 OVERLAY_CHECK = r"""
 import hashlib
 import importlib.metadata as metadata
@@ -217,6 +235,23 @@ def load_plan(path: Path) -> dict:
     for key in ("single_concurrency", "parallel_concurrency"):
         if aa[key] not in concurrency:
             _fail(f"aa.{key}={aa[key]} is not in aa.concurrency={concurrency}")
+    headline = aa.get("headline_concurrency")
+    if headline is not None:
+        if (
+            not headline
+            or any(not isinstance(level, int) or level < 1 for level in headline)
+            or len(set(headline)) != len(headline)
+        ):
+            _fail("aa.headline_concurrency must be a non-empty list of unique levels")
+        missing = sorted(set(headline) - set(concurrency))
+        if missing:
+            _fail(f"aa.headline_concurrency levels {missing} are not in concurrency")
+        for key in ("single_concurrency", "parallel_concurrency"):
+            if aa[key] not in headline:
+                _fail(
+                    f"aa.headline_concurrency must include aa.{key}={aa[key]} "
+                    "(the scorecard reports both)"
+                )
     if aa["parallel_workload"] not in ids:
         _fail(f"parallel_workload {aa['parallel_workload']!r} is not a workload")
     runnable = [w for w in workloads if not w.get("not_aa")]
@@ -269,8 +304,13 @@ def load_plan(path: Path) -> dict:
 
 
 def bench_cells(plan: dict) -> tuple[list[dict], list[dict]]:
-    """The workload x concurrency cells, plus the workloads that cannot be issued."""
+    """The workload x concurrency cells, plus the workloads that cannot be issued.
+
+    Only `aa.headline_concurrency` cells feed the scorecard; other levels are
+    diagnostics and do not fail the run.
+    """
     aa = plan["aa"]
+    headline = set(headline_concurrency(plan))
     cells: list[dict] = []
     skipped: list[dict] = []
     for workload in aa["workloads"]:
@@ -285,9 +325,19 @@ def bench_cells(plan: dict) -> tuple[list[dict], list[dict]]:
                     "num_prompts": workload["num_prompts"],
                     "_workload": workload,
                     "_concurrency": concurrency,
+                    "_diagnostic": concurrency not in headline,
                 }
             )
     return cells, skipped
+
+
+def headline_concurrency(plan: dict) -> list[int]:
+    """The concurrency levels the scorecard consumes (AA's own level is unknown)."""
+    aa = plan["aa"]
+    return list(
+        aa.get("headline_concurrency")
+        or [aa["single_concurrency"], aa["parallel_concurrency"]]
+    )
 
 
 def experiment_name(plan: dict) -> str:
@@ -805,6 +855,10 @@ def read_cell(path: Path) -> dict:
         "ttfts": data.get("ttfts"),
         "itls": data.get("itls"),
         "errors": data.get("errors"),
+        "latencies": data.get("latencies"),
+        "duration": data.get("duration"),
+        "total_output_tokens": data.get("total_output_tokens"),
+        "total_input_tokens": data.get("total_input_tokens"),
         "file": path.name,
     }
 
@@ -818,10 +872,20 @@ def _median_of(values) -> float | None:
     return statistics.median(measured) if measured else None
 
 
+def _array_count(run: dict) -> int:
+    keys = ("ttfts", "itls", "output_lens", "input_lens", "errors", "latencies")
+    return max((len(run.get(key) or []) for key in keys), default=0)
+
+
 def merge_runs(runs: list[dict]) -> dict:
     """Pool the per-request arrays and take the median of the per-run summary fields."""
     if len(runs) == 1:
-        return runs[0]
+        merged = dict(runs[0])
+        number = int(merged.get("_run_number", 0))
+        merged["request_ids"] = [
+            f"run{number}-p{index}" for index in range(_array_count(merged))
+        ]
+        return merged
     merged = {
         "file": f"{len(runs)} runs",
         "runs": len(runs),
@@ -834,30 +898,51 @@ def merge_runs(runs: list[dict]) -> dict:
         "completed": sum(run.get("completed") or 0 for run in runs),
         "num_prompts": sum(run.get("num_prompts") or 0 for run in runs),
     }
-    for key in ("ttfts", "itls", "output_lens", "input_lens", "errors"):
+    for key in ("ttfts", "itls", "output_lens", "input_lens", "errors", "latencies"):
         merged[key] = []
         for run in runs:
             merged[key].extend(run.get(key) or [])
+    merged["request_ids"] = []
+    for run in runs:
+        number = int(run.get("_run_number", 0))
+        merged["request_ids"].extend(
+            f"run{number}-p{index}" for index in range(_array_count(run))
+        )
+    durations = [run.get("duration") for run in runs]
+    if all(isinstance(value, (int, float)) for value in durations):
+        merged["duration"] = sum(float(value) for value in durations)
+    merged["total_output_tokens"] = sum(
+        run.get("total_output_tokens")
+        if isinstance(run.get("total_output_tokens"), int)
+        else sum(run.get("output_lens") or [])
+        for run in runs
+    )
+    merged["total_input_tokens"] = sum(
+        run.get("total_input_tokens")
+        if isinstance(run.get("total_input_tokens"), int)
+        else sum(run.get("input_lens") or [])
+        for run in runs
+    )
+    if isinstance(merged.get("duration"), float) and merged["duration"] > 0:
+        merged["output_throughput"] = merged["total_output_tokens"] / merged["duration"]
     return merged
 
 
-def _error_kind(error) -> str | None:
-    if not error:
-        return None
-    text = str(error)
-    if RATE_LIMIT_RE.search(text):
+def _endpoint_bucket(kind: str) -> str:
+    if kind == "http_429":
         return "http_429"
-    if TIMEOUT_RE.search(text):
+    if kind in ("timeout", "http_408"):
         return "timeout"
     return "failed"
 
 
 def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | None:
-    """Per-request AA metrics from `--save-detailed` arrays.
+    """Per-request AA v3 metrics from `--save-detailed` arrays.
 
     Output speed is output tokens (including reasoning) over the full request duration,
-    TTFT included. A failed, 429 or timed-out request is 0 tok/s and stays in N, so a
-    column of fast successes cannot hide endpoint failures.
+    TTFT included. Endpoint failures (5xx, 429, timeout, network) are 0 tok/s and stay
+    in N; failures on our side (invalid request/response shape) are excluded from the
+    speed and reported separately.
     """
     ttfts = result.get("ttfts") or []
     itls = result.get("itls") or []
@@ -872,20 +957,23 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
     ttft_ms: list[float] = []
     e2e_ms: list[float] = []
     speed: list[float] = []
-    counts = {"failed": 0, "http_429": 0, "timeout": 0}
+    total_100_ms: list[float] = []
+    counts = {"failed": 0, "http_429": 0, "timeout": 0, "client_failed": 0}
     chunk_gap = 0
     output_mismatch = 0
     for index, (ttft, itl, tokens) in enumerate(zip(ttfts, itls, outputs)):
         error = errors[index] if index < len(errors) else None
-        kind = _error_kind(error)
         token_count = tokens if isinstance(tokens, int) else 0
-        if kind is None and token_count > 0:
+        kind = _request_error_kind(error, token_count, None)
+        if kind is None:
             span = sum(float(gap) for gap in (itl or []))
             duration = float(ttft or 0.0) + span
             if duration > 0:
-                speed.append(token_count / duration)
+                rate = token_count / duration
+                speed.append(rate)
                 ttft_ms.append(float(ttft or 0.0) * 1000.0)
                 e2e_ms.append(duration * 1000.0)
+                total_100_ms.append(float(ttft or 0.0) * 1000.0 + 100.0 / rate * 1000.0)
                 if len(itl or []) != token_count - 1:
                     chunk_gap += 1
                 if (
@@ -894,15 +982,12 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
                 ):
                     output_mismatch += 1
                 continue
-            kind = "failed"
-        if kind is None:
-            kind = "failed"
-        counts[kind] += 1
-        speed.append(0.0)
-
-    total_100_ms = [
-        first + 100.0 / rate * 1000.0 for first, rate in zip(ttft_ms, speed) if rate > 0
-    ]
+            kind = "missing_usage"
+        if kind in ENDPOINT_KINDS:
+            counts[_endpoint_bucket(kind)] += 1
+            speed.append(0.0)
+        else:
+            counts["client_failed"] += 1
     measured_inputs = [
         value for value in inputs if isinstance(value, int) and value > 0
     ]
@@ -910,13 +995,14 @@ def aa_metrics(result: dict, expected_output_len: int | None = None) -> dict | N
         value for value in outputs if isinstance(value, int) and value > 0
     ]
     return {
-        "requests": len(speed),
+        "requests": len(ttfts),
         "failed": counts["failed"],
         "http_429": counts["http_429"],
         "timeout": counts["timeout"],
+        "client_failed": counts["client_failed"],
         "ttft_p50_ms": statistics.median(ttft_ms) if ttft_ms else None,
-        "output_speed_p50": statistics.median(speed),
-        "output_speed_mean": statistics.mean(speed),
+        "output_speed_p50": statistics.median(speed) if speed else None,
+        "output_speed_mean": statistics.mean(speed) if speed else None,
         "total_response_100_ms": (
             statistics.median(total_100_ms) if total_100_ms else None
         ),
@@ -963,7 +1049,13 @@ def cell_problem(
         return (
             "FAIL",
             f"error_rate={error_rate:.4f} > max_error_rate={max_error_rate:.4f} "
-            f"({error_count}/{metrics['requests']} endpoint failures)",
+            f"({error_count}/{metrics['requests']} endpoint failures, "
+            f"{metrics['client_failed']} client-side)",
+        )
+    if metrics["output_speed_p50"] is None:
+        return (
+            "FAIL",
+            f"no measurable requests ({metrics['client_failed']} client-side failures)",
         )
     measured_input = metrics["input_tokens_p50"]
     if measured_input is None:
@@ -1047,9 +1139,10 @@ def aa_map_lines(plan: dict, serving: dict | None = None) -> list[str]:
             "status='shape match only; AA-shaped, not an AA headline'"
         ),
         (
-            "AA-MAP: failures='endpoint errors, 429 and timeouts count as 0 tok/s "
-            "and stay in N' source='errors[] strings' "
-            "status='AA rule; client-side failures are not distinguished'"
+            "AA-MAP: failures='endpoint errors (5xx, 429, timeout, network) count "
+            "as 0 tok/s and stay in N' source='errors[] strings' "
+            "status='AA rule; client-side failures are excluded from the speed and "
+            "reported separately as client_failed'"
         ),
         (
             f"AA-MAP: sampling='temperature={plan['sampling']['temperature']} "
@@ -1110,20 +1203,25 @@ def aa_lines(
         workload = cell["_workload"]
         concurrency = cell["_concurrency"]
         scenario, published = scenario_of(workload["id"], concurrency, plan)
+        diagnostic = bool(cell.get("_diagnostic"))
         if name in failed:
-            failures += 1
+            if not diagnostic:
+                failures += 1
             lines.append(
                 f"SWEEP-FAIL: workload={workload['id']} cell={name} "
                 f"concurrency={concurrency} scenario={scenario} "
+                f"diagnostic={'true' if diagnostic else 'false'} "
                 f"reason={failed[name]} config={serving['config']}"
             )
             continue
         result = results.get(name)
         if result is None:
-            failures += 1
+            if not diagnostic:
+                failures += 1
             lines.append(
                 f"NOT-AA: workload={workload['id']} cell={name} "
                 f"concurrency={concurrency} scenario={scenario} "
+                f"diagnostic={'true' if diagnostic else 'false'} "
                 "reason=no result JSON (the cell failed or did not run); "
                 f"config={serving['config']}"
             )
@@ -1137,13 +1235,15 @@ def aa_lines(
             plan.get("max_error_rate", 0.0),
         )
         if problem is not None:
-            failures += 1
+            if not diagnostic:
+                failures += 1
             kind, reason = problem
             prefix = "SWEEP-FAIL" if kind == "FAIL" else "NOT-AA"
             lines.append(
                 f"{prefix}: workload={workload['id']} cell={name} "
-                f"concurrency={concurrency} scenario={scenario} reason={reason} "
-                f"config={serving['config']} "
+                f"concurrency={concurrency} scenario={scenario} "
+                f"diagnostic={'true' if diagnostic else 'false'} "
+                f"reason={reason} config={serving['config']} "
                 f"MEASURED({result.get('file', 'unknown')})"
             )
             continue
@@ -1156,6 +1256,7 @@ def aa_lines(
         lines.append(
             f"AA-CELL: workload={workload['id']} cell={name} "
             f"concurrency={concurrency} scenario={scenario} "
+            f"headline={'false' if diagnostic else 'true'} "
             f"aa_scenario_published={'true' if published else 'false'} "
             f"config={serving['config']} "
             f"ttft_p50_ms={_fmt(metrics['ttft_p50_ms'])} "
@@ -1167,6 +1268,7 @@ def aa_lines(
             f"itl_p50_ms={_fmt(result.get('itl_p50_ms'))} "
             f"requests={metrics['requests']} failed={metrics['failed']} "
             f"http_429={metrics['http_429']} timeout={metrics['timeout']} "
+            f"client_failed={metrics['client_failed']} "
             f"error_rate={error_rate:.4f} "
             f"runs={result.get('runs', 1)} "
             f"input_tokens_p50={_fmt(metrics['input_tokens_p50'])} "
@@ -1270,6 +1372,8 @@ def collect_results(
                 print(f"SWEEP: cell={name} unreadable run {path.name}: {exc}")
                 continue
             measured["file"] = f"{name}/{path.name}"
+            match = RUN_RE.match(path.name)
+            measured["_run_number"] = int(match.group(1)) if match else 0
             runs.append(measured)
         if runs:
             merged = merge_runs(runs)
@@ -1279,6 +1383,235 @@ def collect_results(
         elif server_error is not None:
             failed[name] = server_error
     return results, failed
+
+
+# ---------------------------------------------------------------- per-cell records
+def _request_error_kind(
+    error, output_tokens: int | None, expected_output_len: int | None
+) -> str | None:
+    """AA's endpoint/client vocabulary for one request; None means ok.
+
+    Pass `expected_output_len=None` to skip the fixed-length shape check.
+    """
+    if error:
+        text = str(error)
+        if TIMEOUT_RE.search(text):
+            return "timeout"
+        if HTTP_408_RE.search(text):
+            return "http_408"
+        if RATE_LIMIT_RE.search(text):
+            return "http_429"
+        if HTTP_5XX_RE.search(text):
+            return "http_5xx"
+        if NETWORK_RE.search(text):
+            return "network"
+        if HTTP_4XX_RE.search(text):
+            return "http_4xx"
+        return "client_invalid"
+    if output_tokens is None or output_tokens <= 0:
+        return "missing_usage"
+    if expected_output_len is not None and output_tokens != expected_output_len:
+        return "shape_miss"
+    return None
+
+
+def request_records(result: dict, expected_output_len: int) -> list[dict]:
+    """Per-request rows in dataset order, every attempt included.
+
+    `vllm bench serve` collects `asyncio.gather` results in dispatch order, so the
+    arrays and `request_ids` describe the same prompts across runs and configs.
+    """
+    ttfts = result.get("ttfts") or []
+    itls = result.get("itls") or []
+    outputs = result.get("output_lens") or []
+    inputs = result.get("input_lens") or []
+    latencies = result.get("latencies") or []
+    errors = result.get("errors") or []
+    request_ids = result.get("request_ids") or []
+    count = max(
+        len(ttfts),
+        len(itls),
+        len(outputs),
+        len(inputs),
+        len(latencies),
+        len(errors),
+        len(request_ids),
+    )
+    records = []
+    for index in range(count):
+        ttft = ttfts[index] if index < len(ttfts) else None
+        spans = itls[index] if index < len(itls) else None
+        tokens = outputs[index] if index < len(outputs) else None
+        prompt_tokens = inputs[index] if index < len(inputs) else None
+        latency = latencies[index] if index < len(latencies) else None
+        error = errors[index] if index < len(errors) else None
+        if isinstance(latency, (int, float)) and latency > 0:
+            duration = float(latency)
+        elif isinstance(ttft, (int, float)):
+            duration = float(ttft) + sum(float(gap) for gap in (spans or []))
+            if duration <= 0:
+                duration = None
+        else:
+            duration = None
+        token_count = tokens if isinstance(tokens, int) else None
+        kind = _request_error_kind(error, token_count, expected_output_len)
+        records.append(
+            {
+                "request_id": (
+                    request_ids[index] if index < len(request_ids) else f"p{index}"
+                ),
+                "output_tokens": (
+                    token_count if token_count is not None and token_count > 0 else None
+                ),
+                "duration_s": duration,
+                "ttft_s": float(ttft) if isinstance(ttft, (int, float)) else None,
+                "prompt_tokens": (
+                    prompt_tokens if isinstance(prompt_tokens, int) else None
+                ),
+                "ok": kind is None,
+                "error_kind": kind,
+                "endpoint_failure": kind in ENDPOINT_KINDS,
+            }
+        )
+    return records
+
+
+def request_speeds(records: list[dict]) -> list[float]:
+    """AA v3 speeds: tokens / full duration incl. TTFT; endpoint failures are 0.
+
+    Client-side failures are not the endpoint's and are excluded from N.
+    """
+    speeds = []
+    for record in records:
+        if record["ok"]:
+            tokens = record["output_tokens"]
+            duration = record["duration_s"]
+            if tokens and duration and duration > 0:
+                speeds.append(tokens / duration)
+        elif record["endpoint_failure"]:
+            speeds.append(0.0)
+    return speeds
+
+
+def cell_record(
+    cell: dict, result: dict, plan: dict, serving: dict, run_meta: dict
+) -> dict:
+    """The machine-readable per-cell record consumed by aa_scorecard.py."""
+    workload = cell["_workload"]
+    records = request_records(result, workload["output_len"])
+    speeds = request_speeds(records)
+    endpoint_failures = sum(1 for record in records if record["endpoint_failure"])
+    client_failures = sum(
+        1
+        for record in records
+        if record["error_kind"] and not record["endpoint_failure"]
+    )
+    duration = result.get("duration")
+    wall_clock = (
+        float(duration) if isinstance(duration, (int, float)) and duration > 0 else None
+    )
+    total_output = sum(record["output_tokens"] or 0 for record in records)
+    aggregate = result.get("output_throughput")
+    if wall_clock is not None:
+        aggregate = total_output / wall_clock
+    return {
+        "schema_version": 1,
+        "run_id": run_meta["run_id"],
+        "config": serving["config"],
+        "model": serving["model_id"],
+        "model_revision": serving["revision"] or None,
+        "plan_hash": run_meta["plan_hash"],
+        "serving_hash": run_meta["serving_hash"],
+        "sampling_profile": run_meta["sampling_profile"],
+        "workload": workload["id"],
+        "concurrency": cell["_concurrency"],
+        "cell": cell["_benchmark_name"],
+        "headline": not cell.get("_diagnostic"),
+        "num_prompts": cell["num_prompts"],
+        "runs": result.get("runs", 1),
+        "wall_clock_s": wall_clock,
+        "output_tokens_total": total_output,
+        "speed_p50": statistics.median(speeds) if speeds else None,
+        "speed_mean": statistics.mean(speeds) if speeds else None,
+        "aggregate_throughput": (
+            float(aggregate) if isinstance(aggregate, (int, float)) else None
+        ),
+        "endpoint_failures": endpoint_failures,
+        "client_failures": client_failures,
+        "requests": records,
+    }
+
+
+def write_cell_records(
+    out: Path,
+    cells: dict[str, dict],
+    results: dict[str, dict],
+    plan: dict,
+    serving: dict,
+    run_meta: dict,
+) -> list[str]:
+    """Write `<out>/cells/<cell>.json` plus the sweep manifest at the output root."""
+    written = []
+    for name in sorted(cells):
+        result = results.get(name)
+        if result is None:
+            continue
+        workload = cells[name]["_workload"]
+        if aa_metrics(result, workload["output_len"]) is None:
+            continue
+        record = cell_record(cells[name], result, plan, serving, run_meta)
+        path = out / "cells" / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2))
+        written.append(f"cells/{name}.json")
+    manifest = {
+        "schema_version": 1,
+        "run_id": run_meta["run_id"],
+        "config": serving["config"],
+        "model": serving["model_id"],
+        "model_revision": serving["revision"] or None,
+        "plan_hash": run_meta["plan_hash"],
+        "serving_hash": run_meta["serving_hash"],
+        "sampling_profile": run_meta["sampling_profile"],
+        "node_usd_per_hour": run_meta["node_usd_per_hour"],
+        "headline_concurrency": headline_concurrency(plan),
+        "cells": written,
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "sweep-manifest.json").write_text(json.dumps(manifest, indent=2))
+    return written
+
+
+def run_metadata(plan_path: Path, out: Path, plan: dict) -> dict:
+    """Provenance the scorecard needs to gate NOT-COMPARABLE and cost."""
+    plan_hash = (
+        hashlib.sha256(plan_path.read_bytes()).hexdigest()
+        if plan_path.exists()
+        else None
+    )
+    serving_path = out / "serving.json"
+    serving_hash = (
+        hashlib.sha256(serving_path.read_bytes()).hexdigest()
+        if serving_path.exists()
+        else None
+    )
+    price = os.environ.get("SUPERINFER_PRICE_PER_HOUR", "").strip()
+    try:
+        node_usd = float(price) if price else None
+    except ValueError:
+        node_usd = None
+    return {
+        "run_id": (
+            f"{experiment_name(plan)}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+        ),
+        "plan_hash": plan_hash,
+        "serving_hash": serving_hash,
+        "sampling_profile": (
+            f"temperature={plan['sampling']['temperature']},"
+            f"top_p={plan['sampling']['top_p']}"
+        ),
+        "node_usd_per_hour": node_usd,
+    }
 
 
 # ---------------------------------------------------------------- processes
@@ -1793,6 +2126,7 @@ def main() -> int:
         serving_json["preflight"] = "SKIP(dry-run)"
 
     (out / "serving.json").write_text(json.dumps(serving_json, indent=2))
+    run_meta = run_metadata(args.plan, out, plan)
     serve_json, bench_json = write_params(plan, out, cells, prompts, serving)
 
     for line in serving_lines(serving):
@@ -1804,7 +2138,9 @@ def main() -> int:
     print(
         f"PLAN: workloads={len(plan['aa']['workloads'])} "
         f"runnable={len(plan['aa']['workloads']) - len(skipped)} "
-        f"concurrency={plan['aa']['concurrency']} cells={len(cells)} "
+        f"concurrency={plan['aa']['concurrency']} "
+        f"headline_concurrency={headline_concurrency(plan)} "
+        f"cells={len(cells)} "
         f"runs={plan.get('runs', 1)} extras={len(plan['extra'])} "
         f"budget_min={plan['budget_min']} config={serving['config']}"
     )
@@ -1866,6 +2202,13 @@ def main() -> int:
                 print(line)
             for line in summary_rows(cell_map, results):
                 print(line)
+            written = write_cell_records(
+                out, cell_map, results, plan, serving, run_meta
+            )
+            print(
+                f"CELLS: wrote={len(written)} dir={out / 'cells'} "
+                f"manifest={out / 'sweep-manifest.json'}"
+            )
 
         if not args.skip_extra and sweep_failed:
             print(f"EXTRA: SKIP all {len(plan['extra'])} steps (sweep failed)")

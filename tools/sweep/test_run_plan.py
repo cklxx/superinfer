@@ -262,6 +262,28 @@ def test_cells_are_workloads_times_the_concurrency_axis(plan):
     assert {cell["_concurrency"] for cell in cells} == {1, 4, 8, 10, 16}
 
 
+def test_headline_concurrency_is_one_and_ten_and_the_rest_is_diagnostic(plan):
+    cells, _ = rp.bench_cells(plan)
+    headline = {cell["_benchmark_name"] for cell in cells if not cell["_diagnostic"]}
+    assert headline == {
+        f"aa-{workload}-c{level}"
+        for workload in ("1k", "10k", "100k")
+        for level in (1, 10)
+    }
+    assert rp.headline_concurrency(plan) == [1, 10]
+    assert {cell["_concurrency"] for cell in cells if cell["_diagnostic"]} == {4, 8, 16}
+
+
+def test_headline_concurrency_must_name_both_reported_levels(tmp_path):
+    plan = json.loads(_copy_plan(tmp_path).read_text())
+    plan["aa"]["headline_concurrency"] = [1, 4]
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    with pytest.raises(SystemExit) as exc:
+        rp.load_plan(path)
+    assert "must include" in str(exc.value)
+
+
 def test_bench_params_use_custom_prompts_and_drop_stale_result_wiring(tmp_path):
     plan = rp.load_plan(_copy_plan(tmp_path))
     cells, _ = rp.bench_cells(plan)
@@ -452,10 +474,20 @@ def test_error_kind_reads_status_codes_not_traceback_line_numbers():
     traceback = (
         'Traceback (most recent call last):\n  File "client.py", line 429, in send'
     )
-    assert rp._error_kind(traceback) == "failed"
-    assert rp._error_kind("HTTP 429: Too Many Requests") == "http_429"
-    assert rp._error_kind("status code 429") == "http_429"
-    assert rp._error_kind("asyncio.TimeoutError: request timed out") == "timeout"
+    assert rp._request_error_kind(traceback, 0, None) == "client_invalid"
+    assert rp._request_error_kind(traceback, 0, None) not in rp.ENDPOINT_KINDS
+    assert rp._request_error_kind("HTTP 429: Too Many Requests", 0, None) == "http_429"
+    assert rp._request_error_kind("status code 429", 0, None) == "http_429"
+    assert (
+        rp._request_error_kind("asyncio.TimeoutError: request timed out", 0, None)
+        == "timeout"
+    )
+    assert rp._request_error_kind("HTTP 503 Service Unavailable", 0, None) == "http_5xx"
+    assert rp._request_error_kind("Connection reset by peer", 0, None) == "network"
+    assert rp._request_error_kind(None, 1000, 1000) is None
+    assert rp._request_error_kind(None, 999, 1000) == "shape_miss"
+    assert rp._request_error_kind(None, 0, 1000) == "missing_usage"
+    assert rp._request_error_kind("HTTP 400 Bad Request", 0, None) == "http_4xx"
 
 
 def test_an_all_failed_cell_fails_under_the_plan_error_rate(plan):
@@ -902,17 +934,112 @@ def test_a_complete_run_exits_zero(real_sweep, tmp_path):
     assert "PLAN-DONE:" in proc.stdout
 
 
+def test_hand_computed_cell_record_matches_aa_v3_and_writes_the_manifest(
+    real_sweep, tmp_path
+):
+    plan_path = _copy_plan(tmp_path, max_error_rate=0.05)
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    count = 32
+    successes = count - 2
+    # 30 successes alternating 0.5 s and 1.0 s for 1000 tokens; one 429; one
+    # client-side traceback that merely mentions line 429.
+    ttfts = [0.5 if index % 2 == 0 else 1.0 for index in range(successes)] + [
+        0.2,
+        0.2,
+    ]
+    result = {
+        "ttfts": ttfts,
+        "itls": [[0.0] * 999 for _ in range(successes)] + [[], []],
+        "output_lens": [1000] * successes + [0, 0],
+        "input_lens": [1000] * count,
+        "errors": [None] * successes
+        + [
+            "HTTP 429 Too Many Requests",
+            'Traceback (most recent call last):\n  File "client.py", line 429, in send',
+        ],
+        "latencies": ttfts,
+        "duration": 10.0,
+        "completed": successes,
+        "num_prompts": count,
+        "total_output_tokens": 1000 * successes,
+        "output_throughput": 3000.0,
+    }
+    write_cell(real_sweep, out, plan, "aa-1k-c1", result)
+    proc = _run_main(
+        plan_path,
+        out,
+        "--skip-sweep",
+        "--reuse-results",
+        "--skip-extra",
+        env_extra={"SUPERINFER_PRICE_PER_HOUR": "29.3887"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Speeds: 15 x 1000/0.5, 15 x 1000/1.0, the 429 is 0; the 31-value median is 1000.
+    assert "output_speed_p50=1000.00tok/s" in proc.stdout
+    assert "client_failed=1" in proc.stdout
+    assert "CELLS: wrote=15" in proc.stdout
+
+    record = json.loads((out / "cells" / "aa-1k-c1.json").read_text())
+    requests = record["requests"]
+    assert [row["request_id"] for row in requests] == [
+        f"run0-p{index}" for index in range(count)
+    ]
+    assert [row["output_tokens"] for row in requests] == [1000] * successes + [
+        None,
+        None,
+    ]
+    assert requests[0]["prompt_tokens"] == 1000
+    assert [row["duration_s"] for row in requests] == ttfts
+    assert [row["ttft_s"] for row in requests] == ttfts
+    assert [row["ok"] for row in requests] == [True] * successes + [False, False]
+    assert requests[-2]["error_kind"] == "http_429"
+    assert requests[-2]["endpoint_failure"] is True
+    assert requests[-1]["error_kind"] == "client_invalid"
+    assert requests[-1]["endpoint_failure"] is False
+    assert record["workload"] == "1k" and record["concurrency"] == 1
+    assert record["headline"] is True
+    assert record["wall_clock_s"] == 10.0
+    assert record["output_tokens_total"] == 1000 * successes
+    assert record["aggregate_throughput"] == pytest.approx(3000.0)
+    assert record["speed_p50"] == pytest.approx(1000.0)
+    expected_speeds = [1000 / ttft for ttft in ttfts[:successes]] + [0.0]
+    assert record["speed_mean"] == pytest.approx(
+        sum(expected_speeds) / len(expected_speeds)
+    )
+    assert record["endpoint_failures"] == 1
+    assert record["client_failures"] == 1
+    assert record["plan_hash"] and len(record["plan_hash"]) == 64
+    assert record["serving_hash"] and len(record["serving_hash"]) == 64
+    assert record["sampling_profile"] == "temperature=0.6,top_p=1.0"
+    assert record["model"] == "deepseek-ai/DeepSeek-V4.1-Flash"
+
+    manifest = json.loads((out / "sweep-manifest.json").read_text())
+    assert manifest["schema_version"] == 1
+    assert manifest["headline_concurrency"] == [1, 10]
+    assert manifest["config"].startswith("dspark-tp4-stock")
+    assert manifest["model_revision"] == record["model_revision"]
+    assert manifest["node_usd_per_hour"] == pytest.approx(29.3887)
+    assert len(manifest["cells"]) == 15
+    assert "cells/aa-1k-c1.json" in manifest["cells"]
+    assert "cells/aa-10k-c10.json" in manifest["cells"]
+    assert "cells/aa-1k-c4.json" in manifest["cells"]  # diagnostics are written too
+    diagnostic = json.loads((out / "cells" / "aa-1k-c4.json").read_text())
+    assert diagnostic["headline"] is False
+
+
 def test_a_missing_cell_makes_the_exit_nonzero(real_sweep, tmp_path):
     plan_path = _copy_plan(tmp_path)
     plan = rp.load_plan(plan_path)
     out = tmp_path / "out"
     write_all_valid(real_sweep, out, plan)
-    base = cell_base(real_sweep, out, plan, "aa-10k-c8")
+    base = cell_base(real_sweep, out, plan, "aa-10k-c10")
     for path in base.glob("run=*.json"):
         path.unlink()
     proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
     assert proc.returncode != 0
-    assert "NOT-AA: workload=10k cell=aa-10k-c8" in proc.stdout
+    assert "NOT-AA: workload=10k cell=aa-10k-c10" in proc.stdout
     assert "cells FAIL/NOT-AA" in proc.stdout
 
 
@@ -969,13 +1096,28 @@ def test_a_failure_file_makes_the_exit_nonzero(real_sweep, tmp_path):
     plan = rp.load_plan(plan_path)
     out = tmp_path / "out"
     write_all_valid(real_sweep, out, plan)
-    base = cell_base(real_sweep, out, plan, "aa-1k-c4")
+    base = cell_base(real_sweep, out, plan, "aa-1k-c10")
     (base / "run=0.failure.json").write_text(
         json.dumps({"error_type": "TimeoutExpired", "error": "bench hung"})
     )
     proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
     assert proc.returncode != 0
     assert "SWEEP-FAIL:" in proc.stdout and "TimeoutExpired" in proc.stdout
+
+
+def test_a_missing_diagnostic_cell_does_not_fail_the_run(real_sweep, tmp_path):
+    plan_path = _copy_plan(tmp_path)
+    plan = rp.load_plan(plan_path)
+    out = tmp_path / "out"
+    write_all_valid(real_sweep, out, plan)
+    base = cell_base(real_sweep, out, plan, "aa-10k-c8")
+    for path in base.glob("run=*.json"):
+        path.unlink()
+    proc = _run_main(plan_path, out, "--skip-sweep", "--reuse-results", "--skip-extra")
+    assert proc.returncode == 0, proc.stdout
+    assert "NOT-AA: workload=10k cell=aa-10k-c8" in proc.stdout
+    assert "diagnostic=true" in proc.stdout
+    assert "cells FAIL/NOT-AA" not in proc.stdout
 
 
 def test_an_extra_that_writes_nothing_fails_the_run(real_sweep, tmp_path):
