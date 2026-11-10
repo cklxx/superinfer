@@ -1886,8 +1886,15 @@ note "pack sha=$PACK_SHA rev=$PACK_REV_FULL"
 # The replay imports the pinned encoder and reads the traces, their manifest and
 # the recorded histories, none of which the overlay necessarily ships. Put them
 # in tools.tgz so the remote tree needs nothing from the repo outside the packs.
-git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
-  tools/benchsuite tools/sweep tools/notify
+if [ -n "${AA_TOOLS_TGZ:-}" ]; then
+  # Test seam: hermetic tools pack, so the launcher's tests neither depend on
+  # the repository's dataset contents nor lose the ability to inject a
+  # poisoned dataset and prove the image-token preflight fails closed.
+  cp "$AA_TOOLS_TGZ" "$TMP/tools.tgz"
+else
+  git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
+    tools/benchsuite tools/sweep tools/notify
+fi
 
 # Unpack the two tarballs the way the node will and check the replay's inputs
 # and the tokenizer before renting. The replay imports the encoder and reads the
@@ -1902,7 +1909,8 @@ if [ "$FULL_SUITE" = 0 ] && [ -z "$TASK_SUBSET" ]; then
   SUBSET_PREFLIGHT=$DEFAULT_TASK_SUBSET
 fi
 if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" \
-  "$SUBSET_PREFLIGHT" <<'PY'
+  "$SUBSET_PREFLIGHT" "$TASK_SUBSET" <<'PY'
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -1913,6 +1921,7 @@ root = Path(sys.argv[1])
 tokenizer = Path(sys.argv[2])
 skip_tokenizer = sys.argv[3] == "1"
 default_subset = sys.argv[4]
+user_subset = sys.argv[5] if len(sys.argv) > 5 else ""
 required = [
     "superinfer/align/overlay.list",
     "superinfer/align/node_check.sh",
@@ -2000,10 +2009,91 @@ if default_subset:
         print(f"PACK-PREFLIGHT: FAIL {default_subset} is not a task-subset file")
         sys.exit(1)
     subset_state = "verified"
+
+# DeepSeek V4.1 rejects <|deepseek_image|> inside message text with a 400 (the
+# encoder expects images as content parts). A poisoned prompt set would burn a
+# rented session on 400s, so scan every uploaded dataset, prompt set and the
+# task subset here, before renting. Only data files are scanned: the encoder's
+# own source legitimately contains the token as a constant.
+IMAGE_TOKEN_TEXT = "<｜deepseek_image｜>"
+IMAGE_TOKEN = IMAGE_TOKEN_TEXT.encode()
+
+
+def scan_bytes(path):
+    if path.suffix == ".gz":
+        with gzip.open(path, "rb") as handle:
+            return handle.read()
+    return path.read_bytes()
+
+
+def string_values(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from string_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from string_values(item)
+
+
+def has_image_token(data):
+    if IMAGE_TOKEN in data:
+        return True
+    # JSON producers may escape the fullwidth bars as ｜; decode only the
+    # files that mention that escape, so the common path stays a byte scan.
+    if b"\\uff5c" not in data.lower():
+        return False
+    text = data.decode("utf-8", "replace")
+    try:
+        documents = [json.loads(text)]
+    except ValueError:
+        documents = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                documents.append(json.loads(line))
+            except ValueError:
+                continue
+    return any(
+        IMAGE_TOKEN_TEXT in value
+        for document in documents
+        for value in string_values(document)
+    )
+
+
+data_paths = {
+    path
+    for path in (root / "tools/benchsuite/data").rglob("*")
+    if path.is_file() and ".json" in "".join(path.suffixes)
+}
+for rel in (
+    "superinfer/reports/data/real-load/histories.json.gz",
+    "tools/benchsuite/data/agentic-traces.jsonl",
+):
+    data_paths.add(root / rel)
+if default_subset:
+    data_paths.add(root / default_subset)
+if user_subset:
+    data_paths.add(Path(user_subset))
+poisoned = []
+for path in sorted(data_paths):
+    try:
+        if has_image_token(scan_bytes(path)):
+            poisoned.append(str(path) if not path.is_relative_to(root)
+                            else str(path.relative_to(root)))
+    except OSError:
+        continue
+if poisoned:
+    print("PACK-PREFLIGHT: FAIL image-token " + " ".join(poisoned[:5]))
+    sys.exit(1)
 print(
     f"PACK-PREFLIGHT: PASS files={len(required)} sha256={len(checks)}/"
     f"{len(checks)} encoder=importable tokenizer={tokenizer_state} "
-    f"subset={subset_state}"
+    f"subset={subset_state} image_token=clean({len(data_paths)})"
 )
 PY
 then

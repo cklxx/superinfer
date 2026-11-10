@@ -289,6 +289,46 @@ def build_pack(
     return pack
 
 
+def build_tools_pack(
+    tmp_path: Path, name: str = "fake-tools.tgz", poison: str | None = None
+) -> Path:
+    """A hermetic `git archive tools/...`-shaped pack for the launcher tests.
+
+    The launcher's preflight scans the uploaded datasets for the DeepSeek image
+    token. Tests must not depend on the repository's current data, and the
+    poisoned variant proves the preflight fails closed before renting.
+    """
+    source = tmp_path / f"tools-src-{name}"
+    for rel in (
+        "tools/benchsuite/run_suite.py",
+        "tools/benchsuite/replay_traces.py",
+        "tools/benchsuite/sse_delta.py",
+        "tools/benchsuite/data/agentic-traces.jsonl",
+        "tools/benchsuite/data/agentic-traces.manifest.json",
+        "tools/benchsuite/data/task-subset-aa-session.json",
+        "tools/benchsuite/vendor/deepseek_v41_encoding.py",
+        "tools/sweep/plan.json",
+        "tools/sweep/run_plan.py",
+    ):
+        src = REPO / rel
+        if not src.is_file():
+            continue
+        dest = source / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+    if poison:
+        victim = source / "tools/benchsuite/data" / poison
+        victim.parent.mkdir(parents=True, exist_ok=True)
+        victim.write_text('{"prompt": "look <｜deepseek_image｜>"}\n')
+    archive = tmp_path / name
+    subprocess.run(
+        ["tar", "czf", str(archive), "-C", str(source), "."],
+        check=True,
+        timeout=120,
+    )
+    return archive
+
+
 @pytest.fixture
 def harness(tmp_path):
     bin_dir = tmp_path / "bin"
@@ -321,6 +361,7 @@ def harness(tmp_path):
     (remote / "evidence.tgz.sha256").write_text(f"{digest}  evidence.tgz\n")
 
     pack = build_pack(tmp_path)
+    tools = build_tools_pack(tmp_path)
     ssh_key = tmp_path / "key.pub"
     ssh_key.write_text("ssh-ed25519 AAAAtest\n")
     tokenizer = tmp_path / "tokenizer.json"
@@ -330,6 +371,7 @@ def harness(tmp_path):
         remote=remote,
         out=out,
         pack=pack,
+        tools=tools,
         ssh_key=ssh_key,
         tokenizer=tokenizer,
         tmp=tmp_path,
@@ -347,6 +389,7 @@ def launcher_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
             "AA_DEADLINE_SECONDS": "3",
             "AA_SKIP_TOKENIZER_CHECK": "1",
             "AA_SCORECARD_PY": str(h.bin / "aa_scorecard.py"),
+            "AA_TOOLS_TGZ": str(h.tools),
             "SSH_KEY": str(h.ssh_key),
         }
     )
@@ -691,6 +734,45 @@ def test_a_pack_without_overlay_list_is_refused_before_renting(harness):
     assert result.returncode != 0
     assert "no superinfer/align/overlay.list" in result.stderr
     assert calls(harness, "vastai") == []
+
+
+def test_the_preflight_rejects_a_dataset_with_the_image_token(harness):
+    # DeepSeek V4.1 400s on <|deepseek_image|> in message text; a poisoned
+    # dataset must fail here, before anything is rented.
+    poisoned = build_tools_pack(
+        harness.tmp, name="poisoned-tools.tgz", poison="victim.jsonl"
+    )
+    env = launcher_env(harness, AA_TOOLS_TGZ=str(poisoned))
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode != 0
+    assert "PACK-PREFLIGHT: FAIL image-token" in result.stdout
+    assert "tools/benchsuite/data/victim.jsonl" in result.stdout
+    assert not any("create instance" in line for line in calls(harness, "vastai"))
+
+
+def test_the_preflight_rejects_a_poisoned_task_subset(harness):
+    subset = harness.tmp / "subset.json"
+    subset.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workloads": {"math": [0]},
+                "note": "bad <｜deepseek_image｜>",
+            }
+        )
+    )
+    result = run_launcher(
+        harness,
+        "--yes",
+        "--task-subset",
+        str(subset),
+        env=launcher_env(harness),
+        full_suite=False,
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "PACK-PREFLIGHT: FAIL image-token" in result.stdout
+    assert str(subset) in result.stdout
+    assert not any("create instance" in line for line in calls(harness, "vastai"))
 
 
 def test_a_pack_from_another_commit_is_refused(harness):
