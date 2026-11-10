@@ -3599,7 +3599,7 @@ def test_http_400_body_is_bounded_redacted_and_retained_in_row_and_archive(
 ):
     import gzip
 
-    key = "test-only-body-secret"
+    key = 'test-only-body-"secret'
     monkeypatch.setenv("BENCHSUITE_TEST_API_KEY", key)
     task = _tool_task({}, {}) if tool else {"prompt": "q", "reference": "7"}
     argv = _http_suite_cli(

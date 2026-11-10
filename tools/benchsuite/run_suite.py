@@ -1931,13 +1931,17 @@ def _http_error_diagnostic(response, deadline, clock, key):
         incomplete = True
     finally:
         response.close()
-    text = _redact_secret(payload.decode("utf-8", "replace"), key)
-    encoded = text.encode("utf-8")
-    diagnostic = encoded[:1024].decode("utf-8", "ignore")
     try:
         body = json.loads(payload)
     except ValueError:
-        body = {}
+        body = None
+    text = (
+        json.dumps(_redact_secret(body, key), ensure_ascii=False)
+        if body is not None
+        else _redact_secret(payload.decode("utf-8", "replace"), key)
+    )
+    encoded = text.encode("utf-8")
+    diagnostic = encoded[:1024].decode("utf-8", "ignore")
     usage = body.get("usage") if isinstance(body, dict) else None
     return diagnostic, incomplete or len(encoded) > 1024, usage
 
