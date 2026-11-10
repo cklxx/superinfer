@@ -377,6 +377,16 @@ def test_exact_match_strips_markdown_quotes_and_trailing_punctuation():
     assert not rs.score_exact_match("Paris, France", "Paris")
 
 
+def test_exact_match_reads_digit_groups_as_the_number():
+    """repo-qa asks for constants written `12_000` in source; that is 12000."""
+    assert rs.score_exact_match("ANSWER: 12_000", ["12000"])
+    assert rs.score_exact_match("ANSWER: `1_048_576`", ["1048576"])
+    assert rs.score_exact_match("ANSWER: 12,000", ["12000"])
+    assert not rs.score_exact_match("ANSWER: 12_001", ["12000"])
+    assert not rs.score_exact_match("ANSWER: 1,2", ["12"])
+    assert not rs.score_exact_match("ANSWER: 1_2x", ["12"])
+
+
 def test_state_match_requires_an_expected_null_key_to_exist():
     assert rs.score_state_match('{"a": 1, "b": 2}', {"a": 1})
     assert not rs.score_state_match('{"a": {"x": 1, "y": 2}}', {"a": {"x": 1}})

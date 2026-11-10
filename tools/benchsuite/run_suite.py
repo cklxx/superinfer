@@ -107,7 +107,16 @@ def _plain_answer(text: str) -> str:
     return text
 
 
+_DIGIT_GROUPS = re.compile(
+    r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+(?:_\d+)+)(?:\.\d+)?(?:e[+-]?\d+)?"
+)
+
+
 def _numeric_literal(text: str) -> Decimal | None:
+    """A plain decimal literal; `12_000` (as source code writes it) and `12,000`
+    are the integer 12000."""
+    if _DIGIT_GROUPS.fullmatch(text):
+        text = text.replace(",", "").replace("_", "")
     if (
         re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?", text)
         is None
