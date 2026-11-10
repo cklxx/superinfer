@@ -102,6 +102,7 @@ PRICE_PROFILES = {
 MODES = ("closed-loop", "open-loop")
 TRACE_REASONING_EFFORT = "high"
 NATURAL_MAX_TOKENS = 65_536
+USER_AGENT = "superinfer-benchsuite/0.1"
 ENDPOINT_ERROR_KINDS = {
     "timeout",
     "network",
@@ -333,7 +334,7 @@ def _stream_once(
     if ignore_eos:
         payload["ignore_eos"] = True
     body = json.dumps(payload).encode()
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
     if api_key is not None:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(

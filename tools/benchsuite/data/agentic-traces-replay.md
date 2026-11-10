@@ -18,6 +18,10 @@ caveats are in `tools/benchsuite/data/agentic-traces.md` and
 the request plan and token totals without sending anything; `--no-verify` skips the
 per-turn render check but still checks the archive and trace SHA256 pins.
 
+Every request sends `User-Agent: superinfer-benchsuite/0.1`; some hosted edges
+(Cloudflare error 1010 in front of Together) reject urllib's default `Python-urllib`
+user agent with a 403, which the client classifies as a client-invalid failure.
+
 `--api-key-env NAME` reads a bearer token from that environment variable and sends
 `Authorization: Bearer ...`; the token is never printed, written to an output file, or
 placed in argv (the flag carries the variable name only). A missing or empty variable

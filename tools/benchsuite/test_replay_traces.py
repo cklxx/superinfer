@@ -103,6 +103,12 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self) -> None:
+        user_agent = self.headers.get("User-Agent") or ""
+        if user_agent.startswith("Python-urllib"):
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b"error code: 1010")
+            return
         if (
             STATE.expected_auth is not None
             and self.headers.get("Authorization") != STATE.expected_auth
@@ -139,6 +145,7 @@ class Handler(BaseHTTPRequestHandler):
                 "prefix": prefix,
                 "payload": payload,
                 "authorization": self.headers.get("Authorization"),
+                "user_agent": user_agent,
                 "started": started,
                 "ended": None,
             }
@@ -467,6 +474,20 @@ def test_api_key_env_is_sent_and_never_printed(kit, fake_server):
     assert "secret-token" not in output
     for name in ("summary.json", "sessions.jsonl", "turns.jsonl"):
         assert "secret-token" not in (kit[0] / "out" / name).read_text()
+
+
+def test_explicit_user_agent_is_sent_on_fixed_and_natural_paths(kit, fake_server):
+    url, state = fake_server
+    state.chunk_cap = 5
+    for extra in ((), ("--natural-length",)):
+        result = run_client(kit, url, False, "--concurrency", "1", *extra)
+        assert result.returncode == 0, result.stderr
+        assert state.requests
+        assert all(
+            request["user_agent"] == replay.USER_AGENT for request in state.requests
+        )
+        assert not replay.USER_AGENT.startswith("Python-urllib")
+        state.requests.clear()
 
 
 def test_missing_api_key_env_fails_closed(kit):
