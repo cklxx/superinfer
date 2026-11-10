@@ -373,22 +373,26 @@ the input is real source text at a known length.
 | file | prompts | input tokens | `output_tokens` | compressed bytes | uncompressed bytes |
 | --- | --- | --- | --- | --- | --- |
 | `aa-prompts-1k.jsonl.gz` | 64 | 1,000 | 1,000 | 63,967 | 257,080 |
-| `aa-prompts-10k.jsonl.gz` | 32 | 10,000 | 1,500 | 285,170 | 1,282,819 |
-| `aa-prompts-100k.jsonl.gz` | 16 | 100,000 | 2,000 | 1,391,090 | 6,484,285 |
+| `aa-prompts-10k.jsonl.gz` | 32 | 10,000 | 1,500 | 283,300 | 1,283,996 |
+| `aa-prompts-100k.jsonl.gz` | 16 | 100,000 | 2,000 | 1,383,958 | 6,478,279 |
 
 Each row is the schema `vllm bench serve` accepts for
 `--dataset-name custom`: `{"prompt": "...", "output_tokens": N}`. The prompt is
 an instruction asking for an exhaustive engineering analysis followed by real
 Apache-2.0 Python from `vllm/`, cut at an exact token boundary with the
 DeepSeek-V4.1-Flash tokenizer. Every prompt is unique; the start file is
-derived deterministically from the bucket and index. `output_tokens` is **our
+derived deterministically from the bucket and index. Windows containing a
+DeepSeek special token (`<｜...｜>`, e.g. FIM or pad tokens that survive decode
+with `skip_special_tokens=False`) are rejected and rebuilt at the next salted
+start: hosted tokenizers re-encode them as control tokens, or reject them
+outright as with `<｜deepseek_image｜>`. `output_tokens` is **our
 fixed answer length**, chosen to make the three cells comparable; AA's current
 methodology does not state 1000/1500/2000 answer-token minimums, so do not label
 them as AA settings.
 
 `CustomDataset` only accepts `.jsonl`, so decompress a file before handing it to
 `vllm bench serve`. gzip is deterministic (`mtime=0`, no embedded filename,
-level 9); the three files are 1.74 MB compressed versus 8.02 MB uncompressed.
+level 9); the three files are 1.73 MB compressed versus 8.02 MB uncompressed.
 superinfer-32's sweep driver already decompresses `.jsonl.gz` to a temporary
 `.jsonl` path. Run a cell with:
 

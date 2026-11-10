@@ -60,6 +60,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import signal
 import sys
 import threading
@@ -100,6 +101,8 @@ PRICE_PROFILES = {
 
 MODES = ("closed-loop", "open-loop")
 TRACE_REASONING_EFFORT = "high"
+NATURAL_MAX_TOKENS = 65_536
+USER_AGENT = "superinfer-benchsuite/0.1"
 ENDPOINT_ERROR_KINDS = {
     "timeout",
     "network",
@@ -296,6 +299,7 @@ def _failed_result(
         "prompt_tokens": None,
         "completion_tokens": None,
         "cached_tokens": None,
+        "reasoning_tokens": None,
         "finish_reason": None,
         "error": error,
         "error_kind": kind,
@@ -314,24 +318,29 @@ def _stream_once(
     cancel_event: threading.Event | None = None,
     response_holder: dict | None = None,
     temperature: float = 0.0,
+    api_key: str | None = None,
+    ignore_eos: bool = True,
 ) -> dict:
     """Send one request and return measured fields; never guess usage."""
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "ignore_eos": True,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-            "temperature": temperature,
-            "n": 1,
-        }
-    ).encode()
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "temperature": temperature,
+        "n": 1,
+    }
+    if ignore_eos:
+        payload["ignore_eos"] = True
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+    if api_key is not None:
+        headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(
         f"{url.rstrip('/')}/v1/chat/completions",
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     started = time.monotonic()
     first_token: float | None = None
@@ -391,12 +400,18 @@ def _stream_once(
     ended = time.monotonic()
 
     prompt_tokens = completion_tokens = cached_tokens = None
+    reasoning_tokens = None
     if usage is not None:
         prompt_tokens = usage.get("prompt_tokens")
         completion_tokens = usage.get("completion_tokens")
         details = usage.get("prompt_tokens_details") or {}
         if isinstance(details, dict):
             cached_tokens = details.get("cached_tokens")
+        completion_details = usage.get("completion_tokens_details") or {}
+        if isinstance(completion_details, dict):
+            reasoning_tokens = completion_details.get("reasoning_tokens")
+        if reasoning_tokens is None:
+            reasoning_tokens = usage.get("reasoning_tokens")
     assistant_message = {"role": "assistant", "content": "".join(content_parts)}
     reasoning = "".join(reasoning_parts)
     if reasoning:
@@ -413,6 +428,7 @@ def _stream_once(
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cached_tokens": cached_tokens,
+        "reasoning_tokens": reasoning_tokens,
         "finish_reason": finish_reason,
         "error": error,
         "error_kind": error_kind,
@@ -431,6 +447,8 @@ def stream_turn(
     stop_event: threading.Event | None = None,
     hard_deadline: float | None = None,
     temperature: float = 0.0,
+    api_key: str | None = None,
+    ignore_eos: bool = True,
 ) -> dict:
     """Send one turn behind a real request deadline and a whole-run stop flag."""
     started = time.monotonic()
@@ -449,6 +467,8 @@ def stream_turn(
                 cancel_event,
                 response_holder,
                 temperature,
+                api_key,
+                ignore_eos,
             )
         except Exception as exc:  # pragma: no cover - defensive
             box["result"] = _failed_result(
@@ -520,13 +540,14 @@ def _turn_row(
     turn_position: int,
     measured: dict,
     mode: str,
+    natural_length: bool = False,
 ) -> dict:
     completion_tokens = measured["completion_tokens"]
     prompt_tokens = measured["prompt_tokens"]
     cached_tokens = measured["cached_tokens"]
     shape_ok = (
         None
-        if completion_tokens is None
+        if completion_tokens is None or natural_length
         else completion_tokens == turn["replay_max_tokens"]
     )
     if mode == "closed-loop" and turn_position > 0:
@@ -559,6 +580,7 @@ def _turn_row(
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cached_tokens": cached_tokens,
+        "reasoning_tokens": measured.get("reasoning_tokens"),
         "uncached_tokens": (
             None
             if cached_tokens is None or prompt_tokens is None
@@ -570,6 +592,7 @@ def _turn_row(
         "http_status": measured["http_status"],
         "aborted": measured["aborted"],
         "shape_ok": shape_ok,
+        "natural_length": natural_length,
         "prompt_ok": prompt_ok,
         "prompt_check": prompt_check,
         "cache_ok": cache_ok,
@@ -586,7 +609,7 @@ def _turn_valid(row: dict) -> bool:
         not row["aborted"]
         and row["error"] is None
         and row["usage"] is not None
-        and row["shape_ok"] is True
+        and (row.get("natural_length") or row["shape_ok"] is True)
         and row["prompt_ok"] is not False
         and row["ttft_s"] is not None
         and row["wall_s"] is not None
@@ -699,6 +722,8 @@ def replay_session(
     stop_event: threading.Event | None = None,
     hard_deadline: float | None = None,
     temperature: float = 0.0,
+    api_key: str | None = None,
+    natural_length: bool = False,
 ) -> dict:
     """Replay one session's turns strictly in order; never pipeline turns."""
     session_started = time.monotonic()
@@ -717,17 +742,22 @@ def replay_session(
         messages = (
             conversation if mode == "closed-loop" else source[: turn["message_index"]]
         )
+        max_tokens = NATURAL_MAX_TOKENS if natural_length else turn["replay_max_tokens"]
         measured = stream_turn(
             url,
             model,
             messages,
-            turn["replay_max_tokens"],
+            max_tokens,
             timeout_s,
             stop_event,
             hard_deadline,
             temperature,
+            api_key,
+            not natural_length,
         )
-        row = _turn_row(session, session_index, turn, position, measured, mode)
+        row = _turn_row(
+            session, session_index, turn, position, measured, mode, natural_length
+        )
         rows.append(row)
         if row["error"] is not None:
             print(
@@ -774,6 +804,11 @@ def replay_session(
     )
     output_tokens = sum(row["completion_tokens"] or 0 for row in rows)
     scored_output = sum(row["completion_tokens"] or 0 for row in valid_rows)
+    reasoning_tokens = (
+        sum(row["reasoning_tokens"] for row in rows)
+        if attempted and all(row["reasoning_tokens"] is not None for row in rows)
+        else None
+    )
     usage_complete = attempted > 0 and all(row["usage"] is not None for row in rows)
     cache_complete = attempted > 0 and all(
         row["cached_tokens"] is not None for row in rows
@@ -830,6 +865,7 @@ def replay_session(
         "cached_input_tokens": cached_input_tokens,
         "uncached_input_tokens": uncached_input_tokens,
         "output_tokens": output_tokens,
+        "reasoning_tokens": reasoning_tokens,
         "scored_output_tokens": scored_output,
         "answered_requests": len(valid_rows),
         "answered_output_tokens": scored_output,
@@ -886,6 +922,7 @@ def summarize(
     parallelism: int,
     mode: str,
     temperature: float,
+    natural_length: bool,
     prices: dict,
     price_profile: str,
     aborted_run: bool,
@@ -997,6 +1034,8 @@ def summarize(
         "verification": verification,
         "concurrency": parallelism,
         "temperature": temperature,
+        "natural_length": natural_length,
+        "ignore_eos": not natural_length,
         "reasoning_effort": TRACE_REASONING_EFFORT,
         "max_error_rate": max_error_rate,
         "sessions": len(sessions),
@@ -1099,21 +1138,37 @@ def summarize(
     return summary
 
 
-def _deviations_line(concurrency: int, temperature: float) -> str:
+def _deviations_line(
+    concurrency: int, temperature: float, natural_length: bool = False
+) -> str:
+    if natural_length:
+        eos = "ignore_eos=false"
+        max_tokens = f"max_tokens={NATURAL_MAX_TOKENS}"
+        output_len = f"output_len=natural(cap={NATURAL_MAX_TOKENS})"
+    else:
+        eos = "ignore_eos=true"
+        max_tokens = "max_tokens=replay_max_tokens"
+        output_len = "output_len=fixed"
     return (
         f"AA-SHAPED: replay deviations=temperature={temperature},"
-        "ignore_eos=true,"
-        "max_tokens=replay_max_tokens,"
+        f"{eos},"
+        f"{max_tokens},"
         f"concurrency={concurrency}(unpublished),"
         f"reasoning_effort={TRACE_REASONING_EFFORT}(trace; suite aa=max),"
-        "output_len=fixed; not AA methodology"
+        f"{output_len}; not AA methodology"
     )
 
 
 def dry_run_lines(
-    sessions: list[dict], concurrency: int, mode: str, temperature: float
+    sessions: list[dict],
+    concurrency: int,
+    mode: str,
+    temperature: float,
+    natural_length: bool = False,
 ) -> list[str]:
-    lines = [_deviations_line(concurrency, temperature) + " NOT-RUN(dry-run)"]
+    lines = [
+        _deviations_line(concurrency, temperature, natural_length) + " NOT-RUN(dry-run)"
+    ]
     total_input = total_new = total_output = 0
     for session in sessions:
         input_tokens = sum(turn["input_tokens"] for turn in session["turns"])
@@ -1143,7 +1198,13 @@ def dry_run_lines(
 def verdict_lines(summary: dict) -> list[str]:
     run = summary["run_id"]
     run_status = summary["metrics_status"]
-    lines = [_deviations_line(summary["concurrency"], summary.get("temperature", 0.6))]
+    lines = [
+        _deviations_line(
+            summary["concurrency"],
+            summary.get("temperature", 0.6),
+            summary.get("natural_length", False),
+        )
+    ]
     if run_status == "ABORTED":
         lines.append(
             f"AA-SHAPED: replay ABORTED reason={summary['stop_reason']} "
@@ -1266,6 +1327,7 @@ def _placeholder_session(
         "cached_input_tokens": 0,
         "uncached_input_tokens": None,
         "output_tokens": 0,
+        "reasoning_tokens": None,
         "scored_output_tokens": 0,
         "answered_requests": 0,
         "answered_output_tokens": 0,
@@ -1355,6 +1417,19 @@ def main(argv: list[str] | None = None) -> int:
         default=0.6,
         help="sampling temperature; default matches the AA reasoning-model profile",
     )
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        help="environment variable holding the bearer token; never printed",
+    )
+    parser.add_argument(
+        "--natural-length",
+        action="store_true",
+        help=(
+            "let each turn end naturally (no ignore_eos, cap 65536 tokens) "
+            "instead of the trace's fixed output length"
+        ),
+    )
     parser.add_argument("--deadline-min", type=float, default=None)
     parser.add_argument("--max-error-rate", type=float, default=0.0)
     parser.add_argument("--run-id", default=None)
@@ -1434,7 +1509,11 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.dry_run:
             for line in dry_run_lines(
-                sessions, args.concurrency, args.mode, args.temperature
+                sessions,
+                args.concurrency,
+                args.mode,
+                args.temperature,
+                args.natural_length,
             ):
                 print(line)
             return 1 if stop_event.is_set() else 0
@@ -1443,6 +1522,13 @@ def main(argv: list[str] | None = None) -> int:
             raise ReplayError("--url, --model and --out are required for a replay")
         url, model, out = args.url, args.model, args.out
         prices = resolve_prices(args)
+        api_key = None
+        if args.api_key_env:
+            api_key = os.environ.get(args.api_key_env)
+            if not api_key:
+                raise ReplayError(
+                    f"environment variable {args.api_key_env} is unset or empty"
+                )
         run_id = args.run_id or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
         if deadline is not None and time.monotonic() >= deadline:
@@ -1467,6 +1553,8 @@ def main(argv: list[str] | None = None) -> int:
                         stop_event,
                         deadline,
                         args.temperature,
+                        api_key,
+                        args.natural_length,
                     ): index
                     for index, session in enumerate(sessions)
                 }
@@ -1519,6 +1607,7 @@ def main(argv: list[str] | None = None) -> int:
             args.concurrency,
             args.mode,
             args.temperature,
+            args.natural_length,
             prices,
             args.price_profile,
             aborted_run,

@@ -63,6 +63,30 @@ def test_counts_unique_prompts_and_the_vllm_schema():
             assert "extremely detailed" in row["prompt"]
 
 
+def test_no_prompt_contains_a_deepseek_special_token():
+    for bucket in build.BUCKET_FILES:
+        for index, row in enumerate(_rows(bucket)):
+            match = build.SPECIAL_TOKEN_RE.search(row["prompt"])
+            assert match is None, f"{bucket}:{index} has {match.group(0)!r}"
+
+
+def test_validate_rows_flags_a_special_token_prompt():
+    rows = [
+        {
+            "prompt": build.INSTRUCTION + "### FILE: vllm/x.py\n<｜fim▁hole｜>",
+            "output_tokens": 1000,
+        }
+    ]
+    errors = build.validate_rows(rows, None, 1, 1, 1000)
+    assert any("special token" in error for error in errors)
+
+
+def test_the_special_token_pattern_matches_deepseek_tokens_only():
+    for token in ("<｜fim▁begin｜>", "<｜▁pad▁｜>", "<｜deepseek_image｜>"):
+        assert build.SPECIAL_TOKEN_RE.search(token)
+    assert build.SPECIAL_TOKEN_RE.search("<|ascii pipes|>") is None
+
+
 def test_every_prompt_hits_the_exact_token_target():
     tokenizer = _tokenizer()
     if tokenizer is None:
