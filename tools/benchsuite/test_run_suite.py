@@ -385,6 +385,9 @@ def test_exact_match_reads_digit_groups_as_the_number():
     assert not rs.score_exact_match("ANSWER: 12_001", ["12000"])
     assert not rs.score_exact_match("ANSWER: 1,2", ["12"])
     assert not rs.score_exact_match("ANSWER: 1_2x", ["12"])
+    assert rs.score_exact_match("ANSWER: 0xFFFFFFFF", ["4294967295"])
+    assert rs.score_exact_match("ANSWER: 0xffff_ffff", ["4294967295"])
+    assert not rs.score_exact_match("ANSWER: 0xFFFFFFFE", ["4294967295"])
 
 
 def test_state_match_requires_an_expected_null_key_to_exist():

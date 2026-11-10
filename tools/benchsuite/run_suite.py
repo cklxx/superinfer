@@ -114,7 +114,9 @@ _DIGIT_GROUPS = re.compile(
 
 def _numeric_literal(text: str) -> Decimal | None:
     """A plain decimal literal; `12_000` (as source code writes it) and `12,000`
-    are the integer 12000."""
+    are the integer 12000, and `0xffffffff` is 4294967295."""
+    if re.fullmatch(r"[+-]?0x[0-9a-f]+(?:_[0-9a-f]+)*", text):
+        return Decimal(int(text.replace("_", ""), 16))
     if _DIGIT_GROUPS.fullmatch(text):
         text = text.replace(",", "").replace("_", "")
     if (
