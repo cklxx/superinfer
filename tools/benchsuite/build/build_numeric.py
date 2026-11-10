@@ -57,6 +57,9 @@ SCIENCE_DROPS = {
     ("atkins", "p2.45(b)"),
     ("class", "2.18 B."),
     ("class", "2.54 B."),
+    # ~30 iterations of a chaotic map at 7+ digits: not solvable by hand, and
+    # this workload has no Python tool (every attempt runs to the token cap).
+    ("class", "Problem 4.14"),
     ("chemmc", "1-13"),
     ("chemmc", "1-28"),
     ("fund", "Question 21.67"),
@@ -77,7 +80,24 @@ SCIENCE_FIXES = {
         "(35/0.789) * 2999 * 101325 * 1e-6 / 1000 = 13.4798208175 kJ.",
     },
     ("chemmc", "1-37"): {"reference": "4.59"},
-    ("chemmc", "1-51"): {"note": "Use the relation ΔE Δt ≈ h."},
+    # h / 1e-12 s = 6.626e-22 J; upstream rounds to 7e-22, outside the 5%
+    # tolerance of the exact value.
+    ("chemmc", "1-51"): {
+        "note": "Use the relation ΔE Δt ≈ h.",
+        "reference": "6.626",
+        "reference_note": "Corrected upstream 7 (one significant figure): "
+        "6.626e-34 J s / 1e-12 s = 6.626e-22 J.",
+    },
+    # Two speeds satisfy the kinematics; the reference is the larger.
+    ("class", "Problem 9.22"): {
+        "note": "Give the larger of the two possible final speeds.",
+    },
+    # The reference is 4.8 km; upstream labels it m.
+    ("fund", "3.01"): {"unit": "km"},
+    # 0.195 Pa takes the vessel as a sphere and lambda = kT/(sigma p).
+    ("matter", "78.6(a)"): {
+        "note": "Take the vessel as a sphere and the mean free path as λ = kT/(σp).",
+    },
     ("fund", "4.06"): {"reference": "8.55", "unit": "g"},
     ("stat", "5.3-3"): {"reference": "0.288"},
     ("thermo", "18.14"): {

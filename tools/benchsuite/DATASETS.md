@@ -191,7 +191,10 @@ the shipped reference is the full value after any scale):
 | `atkins e2.12(a)(b)` | reference `22` → `30` (constant-pressure Cp; the mangled Cv sibling is dropped) |
 | `atkins e3.18(a)` | reference `12` → `13.48` kJ: ΔG = VΔp = `(35/0.789) × 2999 × 101325 × 1e-6 / 1000` = `13.4798208175` kJ; original value and computation retained in `reference_note` |
 | `chemmc 1-37` | mantissa kept at `4.59` (full `4.59×10^17`); upstream latex `1.69` is incomplete |
-| `chemmc 1-51` | prompt states the textbook convention `ΔE Δt ≈ h` |
+| `chemmc 1-51` | prompt states the textbook convention `ΔE Δt ≈ h`; reference `7` → `6.626` (×10^-22 J): upstream rounds to one significant figure, outside the 5% tolerance of the exact value |
+| `class 9.22` | prompt asks for the larger of the two final speeds that satisfy the kinematics (the reference) |
+| `fund 3.01` | unit `m` → `km` (the reference is 4.8 km) |
+| `matter 78.6(a)` | prompt states the vessel is a sphere and `λ = kT/(σp)`, the convention of the reference |
 | `amc 2023 12B/2` | LaTeX `$$43$` → `$43$` |
 | `amc 2022 12B/22` | typo `thethe` → `the` |
 
@@ -202,7 +205,14 @@ sibling's data), `class 2.18 B.` (previous problem), `class 2.54 B.`
 `chemmc 1-28` (two answers, one reference), `fund 21.67` (figure),
 `matter 2.7(a)` (relativistic ambiguity), `matter 56.1` (missing data table),
 `quan 15.57` (requires a quantum-chemistry calculation), `stat 5.6-9`
-(references an example and is garbled), and `amc 2022 12B/13` (diagram).
+(references an example and is garbled), `class 4.14` (about 30 iterations of a
+chaotic map at 7+ digits: not solvable without the Python tool this workload
+lacks), and `amc 2022 12B/13` (diagram).
+
+The DeepSeek V4.1 Flash API run of 2026-11-10 found the last five rows above
+and two tool-use wordings: calendar prompts now name the new event's id and
+title separately, and file-tree prompts state that contents are compared
+exactly (no separator or trailing newline added).
 
 Per-task `max_tokens` is optional and omitted from the numeric sets: they inherit
 the workload default (32768), so reasoning models are not cut off on AIME.

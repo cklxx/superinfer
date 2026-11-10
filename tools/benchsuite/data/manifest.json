@@ -6,7 +6,7 @@
       "tasks": 100
     },
     "science.jsonl": {
-      "sha256": "0a73337b6e42f2145574d1d94a3d461e4b5cc2cf65300b04253a518e1b370e5a",
+      "sha256": "eb83a0211d343eee91375759ccac95b624849ec6f0c52d9e89aee853d39af90f",
       "tasks": 100
     }
   },
@@ -25,6 +25,7 @@
       "chemmc:1-28",
       "class:2.18 B.",
       "class:2.54 B.",
+      "class:Problem 4.14",
       "fund:Question 21.67",
       "matter:2.7(a)",
       "matter:56.1",
@@ -40,7 +41,10 @@
       "atkins:e3.18(a)",
       "chemmc:1-37",
       "chemmc:1-51",
+      "class:Problem 9.22",
+      "fund:3.01",
       "fund:4.06",
+      "matter:78.6(a)",
       "stat:5.3-3",
       "thermo:18.14"
     ],

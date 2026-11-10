@@ -549,7 +549,7 @@ def _calendar_tasks() -> list[dict]:
             prompt
             + (
                 " Move the only event on 2026-08-12 to 2026-08-13 at 15:00, then "
-                "create follow-up on 2026-08-13 at 16:00 as new."
+                "create an event with id new, titled follow-up, on 2026-08-13 at 16:00."
             ),
         )
     )
@@ -662,7 +662,11 @@ def _calendar_tasks() -> list[dict]:
                 }
             },
             create_if_free,
-            prompt + (" If 2026-12-01 has no event at 10:00, create e2 slot at 10:00."),
+            prompt
+            + (
+                " If 2026-12-01 has no event at 10:00, create an event with id e2, "
+                "titled slot, at 10:00."
+            ),
         )
     )
 
@@ -705,8 +709,9 @@ def _calendar_tasks() -> list[dict]:
 def _filetree_tasks() -> list[dict]:
     prompt = (
         "You are working in the file-tree tool. Use the provided tools to change the "
-        "tree exactly as described. When you are done, reply with a short summary and "
-        "do not call any more tools."
+        "tree exactly as described. File contents are compared exactly: write only "
+        "the text described, with no separator or trailing newline added. When you "
+        "are done, reply with a short summary and do not call any more tools."
     )
     tasks = []
 
