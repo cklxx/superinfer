@@ -141,6 +141,22 @@ On deadline or SIGINT the client stops sending, lets in-flight turns abort, writ
 `turns.jsonl`, `sessions.jsonl` and `summary.json`, and exits nonzero (1). Those outputs
 carry `metrics_status=ABORTED` and the stop reason.
 
+With `--natural-length` the client also streams `answers.jsonl.gz`: one JSON row per
+attempted turn with `session_id`, `session_index`, `traj_id`, `turn`, `message_index`,
+`answer_text`, `reasoning_text`, `tool_calls`, `finish_reason`, `max_tokens`, `cap_hit`,
+`completion_tokens`, `reasoning_tokens` and `capture_complete`. Rows are written under a
+lock and flushed per turn; the archive contains no request headers, so the API key
+cannot appear in it.
+
+In natural-length mode a turn with `finish_reason=length` is a cap hit
+(`cap_hit=true`). Each session records `cap_hit_turns` and `degenerate`; `summary.json`
+adds `cap_hit_turns`, `cap_hit_sessions`, `degenerate_sessions` and
+`degenerate_session_ids`, and the `REPLAY-SESSION` line prints
+`cap_hits=N degenerate=<bool>`. A session is `degenerate` when any capped turn reports
+reasoning under 10% of its output tokens — the signature of the pilot's repetition
+runaway. The scorecard's class-A token ratio drops a capped turn and every later turn
+of that session.
+
 ## AA-SHAPED output
 
 Each verdict run starts with one line of the form:

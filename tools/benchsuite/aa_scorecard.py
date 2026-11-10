@@ -66,10 +66,17 @@ LABEL_NOT_AA_INDEX = (
 )
 LABEL_ACCURACY = f"{LABEL_NOT_AA_INDEX}; suite macro accuracy"
 LABEL_ERROR = "AA definition, our workloads"
-LABEL_RATIO = (
-    "single-turn-dominated, applied to a 72%-agentic token profile; "
-    "transfer unverified; NOT-AA-INDEX"
+CLASS_WEIGHTS = {"A": 0.956, "B": 0.043, "C": 0.0016}
+CLASS_WORKLOADS = {
+    "A": ("tool-use",),
+    "B": ("code-edit", "math", "science", "repo-qa-1k", "repo-qa-10k", "repo-qa-100k"),
+    "C": ("repo-qa-closed",),
+}
+CLASS_LABEL = (
+    "class-weighted to AA's token profile (A 95.6% / B 4.3% / C 0.16%; "
+    "grouping ours); A = replay + tool-use; NOT-AA-INDEX"
 )
+LABEL_RATIO = CLASS_LABEL
 CAP_HIT_LIMIT = 0.10
 SUITE_FAILURE_TOLERANCE = 0.01
 Z_GATE = 1.645
@@ -501,8 +508,31 @@ def compute_replay_session(session: dict) -> dict:
     }
 
 
+def _token_sessions(sessions: list[dict]) -> dict:
+    """Per-session turn tokens for the class-A ratio, keyed by session id."""
+    token_sessions = {}
+    for session in sessions:
+        turns = session.get("turns")
+        if not isinstance(turns, list):
+            turns = []
+        token_sessions[session.get("session_id")] = {
+            "ok": bool(session.get("ok", session.get("valid", False))),
+            "turns": [
+                {
+                    "turn": turn.get("turn"),
+                    "completion_tokens": turn.get("completion_tokens"),
+                    "cap_hit": bool(turn.get("cap_hit", False)),
+                }
+                for turn in turns
+            ],
+        }
+    return token_sessions
+
+
 def compute_replay_stats(
-    sessions: list[dict], wall_clock_s: float | None = None
+    sessions: list[dict],
+    wall_clock_s: float | None = None,
+    natural_length: bool = False,
 ) -> dict:
     stats = [compute_replay_session(session) for session in sessions]
     speeds = [item["speed_tok_s"] for item in stats]
@@ -542,6 +572,8 @@ def compute_replay_stats(
     )
     return {
         "sessions": len(stats),
+        "natural_length": natural_length,
+        "token_sessions": _token_sessions(sessions),
         "session_stats": stats,
         "session_ids": [item["session_id"] for item in stats],
         "answered_output_tokens": total_output,
@@ -599,7 +631,9 @@ def load_replay(replay_dir: Path) -> tuple[dict[int, dict], list[str]]:
             continue
         try:
             by_c[int(concurrency)] = compute_replay_stats(
-                sessions, wall_clock_s=summary.get("wall_clock_s")
+                sessions,
+                wall_clock_s=summary.get("wall_clock_s"),
+                natural_length=bool(summary.get("natural_length")),
             )
         except MissingInput as exc:
             errors.append(f"{path}: {exc}")
@@ -752,51 +786,198 @@ def suite_stats(rows: list[dict], concurrency: int) -> dict:
     }
 
 
-def bootstrap_ratio(
-    candidate: dict[tuple, int | None],
-    baseline: dict[tuple, int | None],
+def class_a_pairs(
+    candidate: dict, baseline: dict
+) -> tuple[list[tuple[int, int]], dict]:
+    """Pair replay sessions by id for the class-A ratio.
+
+    A turn that hits the token cap, and every later turn of that session, is
+    dropped: the capped reply enters the closed-loop history, so later turns
+    no longer measure the same prompt. The cut is the union over both arms.
+    """
+    stats = {
+        "paired_sessions": 0,
+        "excluded_sessions": 0,
+        "capped_sessions": 0,
+        "paired_turns": 0,
+        "cap_hit_excluded_turns": 0,
+    }
+    pairs: list[tuple[int, int]] = []
+    ids = sorted(
+        {key for key in candidate if key is not None}
+        & {key for key in baseline if key is not None},
+        key=str,
+    )
+    for session_id in ids:
+        stats["paired_sessions"] += 1
+        first = candidate[session_id]
+        second = baseline[session_id]
+        if not first.get("ok") or not second.get("ok"):
+            stats["excluded_sessions"] += 1
+            continue
+        first_turns = {
+            turn["turn"]: turn
+            for turn in first.get("turns", [])
+            if turn.get("turn") is not None
+        }
+        second_turns = {
+            turn["turn"]: turn
+            for turn in second.get("turns", [])
+            if turn.get("turn") is not None
+        }
+        common = sorted(set(first_turns) & set(second_turns))
+        cut = len(common)
+        for position, turn in enumerate(common):
+            if first_turns[turn].get("cap_hit") or second_turns[turn].get("cap_hit"):
+                cut = position
+                stats["capped_sessions"] += 1
+                break
+        stats["cap_hit_excluded_turns"] += len(common) - cut
+        kept = common[:cut]
+        totals = []
+        for turns in (first_turns, second_turns):
+            values = [
+                turns[turn].get("completion_tokens")
+                for turn in kept
+                if turns[turn].get("completion_tokens") is not None
+            ]
+            if len(values) != len(kept):
+                totals = []
+                break
+            totals.append(sum(values))
+        if not totals:
+            stats["excluded_sessions"] += 1
+            continue
+        stats["paired_turns"] += len(kept)
+        pairs.append((int(totals[0]), int(totals[1])))
+    return pairs, stats
+
+
+def suite_token_pairs(
+    candidate: dict, baseline: dict, workloads: tuple[str, ...]
+) -> tuple[list[tuple[int, int]], dict]:
+    """Pair suite tasks in ``workloads`` that are VALID and uncapped in both arms."""
+    keys = [
+        key
+        for key in sorted(set(candidate) & set(baseline), key=str)
+        if key[0] in workloads
+    ]
+    usable = [
+        key
+        for key in keys
+        if candidate[key]["status"] == "VALID"
+        and baseline[key]["status"] == "VALID"
+        and not _row_cap_hit(candidate[key])
+        and not _row_cap_hit(baseline[key])
+    ]
+    pairs = [
+        (
+            int(candidate[key]["completion_tokens"]),
+            int(baseline[key]["completion_tokens"]),
+        )
+        for key in usable
+        if candidate[key].get("completion_tokens") is not None
+        and baseline[key].get("completion_tokens") is not None
+        and int(baseline[key]["completion_tokens"]) > 0
+    ]
+    return pairs, {
+        "paired_tasks": len(usable),
+        "excluded_pairs": len(keys) - len(usable),
+        "cap_hit_excluded_pairs": sum(
+            1
+            for key in keys
+            if _row_cap_hit(candidate[key]) or _row_cap_hit(baseline[key])
+        ),
+    }
+
+
+def _class_weights(class_pairs: dict[str, list[tuple[int, int]]]) -> dict[str, float]:
+    available = {
+        name: CLASS_WEIGHTS[name]
+        for name, pairs in class_pairs.items()
+        if name in CLASS_WEIGHTS and any(pair[1] > 0 for pair in pairs)
+    }
+    total = sum(available.values())
+    return {name: weight / total for name, weight in available.items()}
+
+
+def _sample_class_ratios(
+    class_pairs: dict[str, list[tuple[int, int]]],
+    weights: dict[str, float],
+    rng: random.Random,
+) -> dict[str, float] | None:
+    ratios = {}
+    for name in weights:
+        pairs = class_pairs[name]
+        picked = [pairs[rng.randrange(len(pairs))] for _ in pairs]
+        base = sum(pair[1] for pair in picked)
+        if base <= 0:
+            return None
+        ratios[name] = sum(pair[0] for pair in picked) / base
+    return ratios
+
+
+def bootstrap_class_ratio(
+    class_pairs: dict[str, list[tuple[int, int]]],
     samples: int,
     seed: int,
 ) -> dict:
-    pairs = [
-        (candidate[key], baseline[key])
-        for key in sorted(candidate, key=str)
-        if key in baseline
-        and candidate[key] is not None
-        and baseline[key] is not None
-        and baseline[key] > 0
-    ]
-    if not pairs:
+    """Class-weighted token ratio with the AA token-profile weights.
+
+    r = sum_class W_class * r_class over the classes that have paired data.
+    Class A has no fallback: without agentic pairs the ratio is NOT-COMPARABLE.
+    """
+    weights = _class_weights(class_pairs)
+    classes: dict[str, dict] = {}
+    for name in CLASS_WEIGHTS:
+        pairs = class_pairs.get(name) or []
+        base = sum(pair[1] for pair in pairs)
+        classes[name] = {
+            "r": sum(pair[0] for pair in pairs) / base if pairs and base > 0 else None,
+            "pairs": len(pairs),
+            "weight": weights.get(name),
+            "weight_aa": CLASS_WEIGHTS[name],
+            "status": "MEASURED" if name in weights else "NO-DATA",
+        }
+    if "A" not in weights:
         return {
             "value": None,
             "ci_low": None,
             "ci_high": None,
             "flag": False,
             "status": "NOT-COMPARABLE",
-            "reason": "no paired suite tasks with output tokens",
+            "reason": "token-ratio: no agentic data",
+            "classes": classes,
+            "label": LABEL_RATIO,
         }
-    candidate_total = sum(pair[0] for pair in pairs)
-    baseline_total = sum(pair[1] for pair in pairs)
-    value = candidate_total / baseline_total
     rng = random.Random(seed)
-    ratios = []
+    combined: list[float] = []
+    per_class: dict[str, list[float]] = {name: [] for name in weights}
     for _ in range(samples):
-        picked = [pairs[rng.randrange(len(pairs))] for _ in pairs]
-        base = sum(pair[1] for pair in picked)
-        if base > 0:
-            ratios.append(sum(pair[0] for pair in picked) / base)
-    ci_low = percentile(ratios, 2.5)
-    ci_high = percentile(ratios, 97.5)
+        ratios = _sample_class_ratios(class_pairs, weights, rng)
+        if ratios is None:
+            continue
+        combined.append(sum(weights[name] * ratios[name] for name in weights))
+        for name, ratio in ratios.items():
+            per_class[name].append(ratio)
+    for name, values in per_class.items():
+        classes[name]["ci_low"] = percentile(values, 2.5)
+        classes[name]["ci_high"] = percentile(values, 97.5)
+        classes[name]["samples"] = len(values)
+    ci_low = percentile(combined, 2.5)
+    ci_high = percentile(combined, 97.5)
     flag = (
         ci_low is not None and ci_high is not None and (ci_high < 1.0 or ci_low > 1.0)
     )
     return {
-        "value": value,
+        "value": sum(weights[name] * classes[name]["r"] for name in weights),
         "ci_low": ci_low,
         "ci_high": ci_high,
         "flag": flag,
         "status": "MEASURED",
-        "pairs": len(pairs),
+        "pairs": sum(len(pairs) for pairs in class_pairs.values()),
+        "classes": classes,
+        "weights": weights,
         "label": LABEL_RATIO,
     }
 
@@ -1036,7 +1217,7 @@ def bootstrap_primary(
     baseline_node_usd_per_hour: float | None,
     samples: int,
     seed: int,
-    token_pairs: list[tuple[int, int]] | None = None,
+    token_class_pairs: dict[str, list[tuple[int, int]]] | None = None,
 ) -> dict:
     candidate = _workload_vectors(candidate_cells, candidate_replay)
     baseline = _workload_vectors(baseline_cells, baseline_replay)
@@ -1060,17 +1241,15 @@ def bootstrap_primary(
             workload: _index_by_id(baseline, workload) for workload in WORKLOADS
         }
     rng = random.Random(seed)
+    token_weights = _class_weights(token_class_pairs or {})
     time_deltas: list[float] = []
     self_deltas: list[float] = []
     for _ in range(samples):
-        if token_pairs:
-            picked_pairs = [
-                token_pairs[rng.randrange(len(token_pairs))] for _ in token_pairs
-            ]
-            base_tokens = sum(pair[1] for pair in picked_pairs)
+        if token_weights:
+            ratios = _sample_class_ratios(token_class_pairs or {}, token_weights, rng)
             r_sample = (
-                sum(pair[0] for pair in picked_pairs) / base_tokens
-                if base_tokens > 0
+                sum(token_weights[name] * ratios[name] for name in token_weights)
+                if ratios is not None
                 else r_candidate
             )
         else:
@@ -1139,7 +1318,7 @@ def bootstrap_primary(
     return {
         "status": "MEASURED",
         "paired": paired,
-        "r_joint": bool(token_pairs),
+        "r_joint": bool(token_weights),
         "aggregate_basis": "run wall clock",
         "time_delta_s": {
             "value": statistics.median(time_deltas),
@@ -1730,6 +1909,16 @@ def compare_runs(
             task_set_problems.append(f"{key} differs")
     if cand_suite_errors or base_suite_errors:
         metadata_problems.extend(cand_suite_errors + base_suite_errors)
+    cand_sweep, cand_sweep_errors = load_sweep(
+        sweep_candidate or candidate_dir / "sweep"
+    )
+    base_sweep, base_sweep_errors = load_sweep(sweep_baseline or baseline_dir / "sweep")
+    cand_replay, cand_replay_errors = load_replay(
+        replay_candidate or candidate_dir / "replay"
+    )
+    base_replay, base_replay_errors = load_replay(
+        replay_baseline or baseline_dir / "replay"
+    )
     r_info = {
         "value": 1.0,
         "ci_low": 1.0,
@@ -1740,7 +1929,7 @@ def compare_runs(
         "basis": "no baseline",
     }
     r_by_c: dict[int, dict] = {}
-    token_pairs_by_c: dict[int, list[tuple[int, int]]] = {}
+    token_class_pairs_by_c: dict[int, dict[str, list[tuple[int, int]]]] = {}
     if not metadata_problems:
         for concurrency in CONCURRENCIES:
             cand_rows = {}
@@ -1759,44 +1948,33 @@ def compare_runs(
                 base_all.append(row)
                 key = (row["workload"], row["task_id"], row["repeat"])
                 base_rows[key] = row
-            paired = sorted(set(cand_rows) & set(base_rows), key=str)
-            uncapped = [
-                key
-                for key in paired
-                if cand_rows[key]["status"] == "VALID"
-                and base_rows[key]["status"] == "VALID"
-                and not _row_cap_hit(cand_rows[key])
-                and not _row_cap_hit(base_rows[key])
-            ]
-            cand_tokens = {
-                key: (
-                    int(cand_rows[key]["completion_tokens"])
-                    if cand_rows[key].get("completion_tokens") is not None
-                    else None
-                )
-                for key in uncapped
+            class_pairs: dict[str, list[tuple[int, int]]] = {}
+            class_stats: dict[str, dict] = {}
+            for name, workloads in CLASS_WORKLOADS.items():
+                pairs, counts = suite_token_pairs(cand_rows, base_rows, workloads)
+                class_pairs[name] = pairs
+                class_stats[name] = counts
+            agentic_stats = {
+                "paired_sessions": 0,
+                "excluded_sessions": 0,
+                "capped_sessions": 0,
+                "paired_turns": 0,
+                "cap_hit_excluded_turns": 0,
             }
-            base_tokens = {
-                key: (
-                    int(base_rows[key]["completion_tokens"])
-                    if base_rows[key].get("completion_tokens") is not None
-                    else None
-                )
-                for key in uncapped
-            }
-            token_pairs_by_c[concurrency] = [
-                (cand_tokens[key], base_tokens[key])
-                for key in uncapped
-                if cand_tokens[key] is not None
-                and base_tokens[key] is not None
-                and base_tokens[key] > 0
-            ]
-            ratio = bootstrap_ratio(cand_tokens, base_tokens, samples, seed)
-            cap_excluded = sum(
-                1
-                for key in paired
-                if _row_cap_hit(cand_rows[key]) or _row_cap_hit(base_rows[key])
+            cand_natural = (cand_replay.get(concurrency) or {}).get(
+                "natural_length", False
             )
+            base_natural = (base_replay.get(concurrency) or {}).get(
+                "natural_length", False
+            )
+            if cand_natural and base_natural:
+                agentic_pairs, agentic_stats = class_a_pairs(
+                    cand_replay[concurrency]["token_sessions"],
+                    base_replay[concurrency]["token_sessions"],
+                )
+                class_pairs["A"] = class_pairs["A"] + agentic_pairs
+            token_class_pairs_by_c[concurrency] = class_pairs
+            ratio = bootstrap_class_ratio(class_pairs, samples, seed)
             cand_with_output = [
                 row for row in cand_all if row.get("completion_tokens") is not None
             ]
@@ -1816,9 +1994,21 @@ def compare_runs(
                     if base_with_output
                     else None
                 ),
-                cap_hit_excluded_pairs=cap_excluded,
-                excluded_pairs=len(paired) - len(uncapped),
-                paired_tasks=len(paired),
+                cap_hit_excluded_pairs=sum(
+                    counts["cap_hit_excluded_pairs"] for counts in class_stats.values()
+                ),
+                excluded_pairs=sum(
+                    counts["excluded_pairs"] for counts in class_stats.values()
+                ),
+                paired_tasks=sum(
+                    counts["paired_tasks"] for counts in class_stats.values()
+                ),
+                agentic_paired_sessions=agentic_stats["paired_sessions"],
+                agentic_excluded_sessions=agentic_stats["excluded_sessions"],
+                agentic_capped_sessions=agentic_stats["capped_sessions"],
+                agentic_paired_turns=agentic_stats["paired_turns"],
+                agentic_cap_hit_excluded_turns=agentic_stats["cap_hit_excluded_turns"],
+                natural_length_arms=cand_natural and base_natural,
                 cap_hit_limit=CAP_HIT_LIMIT,
                 source_concurrency=concurrency,
             )
@@ -1840,7 +2030,9 @@ def compare_runs(
                     fallback["source_concurrency"] = source
                     fallback["applied_at_concurrency"] = concurrency
                     r_by_c[concurrency] = fallback
-                    token_pairs_by_c[concurrency] = token_pairs_by_c.get(source, [])
+                    token_class_pairs_by_c[concurrency] = token_class_pairs_by_c.get(
+                        source, {}
+                    )
                     break
         # Accuracy is a property of the serving numerics, not the load level.
         # Measure it at every concurrency that has suite rows; the per-c loop
@@ -1893,16 +2085,6 @@ def compare_runs(
         node_override=node_baseline,
         samples=samples,
         seed=seed,
-    )
-    cand_sweep, cand_sweep_errors = load_sweep(
-        sweep_candidate or candidate_dir / "sweep"
-    )
-    base_sweep, base_sweep_errors = load_sweep(sweep_baseline or baseline_dir / "sweep")
-    cand_replay, cand_replay_errors = load_replay(
-        replay_candidate or candidate_dir / "replay"
-    )
-    base_replay, base_replay_errors = load_replay(
-        replay_baseline or baseline_dir / "replay"
     )
     comparison = {
         "schema_version": 1,
@@ -2031,10 +2213,20 @@ def compare_runs(
         token_fields = {
             "r": token_info["value"],
             "ci": [token_info["ci_low"], token_info["ci_high"]],
+            "classes": token_info.get("classes"),
+            "class_weights": token_info.get("weights"),
             "cap_hit_rate_candidate": cap_candidate,
             "cap_hit_rate_baseline": cap_baseline,
             "cap_hit_excluded_pairs": token_info.get("cap_hit_excluded_pairs"),
             "paired_tasks": token_info.get("paired_tasks"),
+            "agentic_paired_sessions": token_info.get("agentic_paired_sessions"),
+            "agentic_excluded_sessions": token_info.get("agentic_excluded_sessions"),
+            "agentic_capped_sessions": token_info.get("agentic_capped_sessions"),
+            "agentic_paired_turns": token_info.get("agentic_paired_turns"),
+            "agentic_cap_hit_excluded_turns": token_info.get(
+                "agentic_cap_hit_excluded_turns"
+            ),
+            "natural_length_arms": token_info.get("natural_length_arms"),
             "source_concurrency": token_info.get("source_concurrency"),
             "label": token_info.get("label", LABEL_RATIO),
         }
@@ -2167,7 +2359,7 @@ def compare_runs(
                 baseline["run"]["node_usd_per_hour"],
                 samples,
                 seed,
-                token_pairs=token_pairs_by_c.get(concurrency),
+                token_class_pairs=token_class_pairs_by_c.get(concurrency),
             )
         except MissingInput as exc:
             primary = {"status": "NOT-COMPARABLE", "reason": str(exc)}
@@ -2185,7 +2377,7 @@ def compare_runs(
         elif nc or primary["status"] != "MEASURED":
             verdict = (
                 "NOT-COMPARABLE(token-ratio)"
-                if "cap-hit" in token_reason
+                if "cap-hit" in token_reason or "token-ratio" in token_reason
                 else "NOT-COMPARABLE"
             )
         else:
@@ -2246,6 +2438,25 @@ def render_compare_markdown(comparison: dict) -> str:
                     f"baseline={gate['baseline']:.4f}"
                 )
             lines.append(f"| {name} | {gate['status']} | {detail} |")
+        token_gate = block["gates"].get("token_profile") or {}
+        classes = token_gate.get("classes") or {}
+        if classes:
+            lines.append("")
+            lines.append("### Token ratio by class")
+            lines.append("")
+            lines.append("| class | r | 95% CI | pairs | weight | status |")
+            lines.append("| --- | ---: | --- | ---: | ---: | --- |")
+            for name in sorted(classes):
+                item = classes[name]
+                ci = (
+                    f"{_fmt(item['ci_low'])}..{_fmt(item['ci_high'])}"
+                    if item.get("ci_low") is not None
+                    else "n/a"
+                )
+                lines.append(
+                    f"| {name} | {_fmt(item['r'])} | {ci} | {item['pairs']} | "
+                    f"{_fmt(item['weight'], 4)} | {item['status']} |"
+                )
         primary = block.get("primary_delta")
         if primary and primary.get("status") == "MEASURED":
             time_delta = primary["time_delta_s"]

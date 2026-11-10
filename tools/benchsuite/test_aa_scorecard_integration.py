@@ -107,6 +107,7 @@ def _run_suite_producer(run_dir: Path, monkeypatch, ttft_delay: float) -> None:
 
 def _start_replay_server(slow: bool):
     replay_tests.STATE = replay_tests.State()
+    replay_tests.STATE.chunk_cap = 4
     if slow:
         replay_tests.STATE.mode = "slow_stream"
         replay_tests.STATE.delay = 0.01
@@ -144,6 +145,7 @@ def _run_replay_producer(run_dir: Path, slow: bool) -> None:
                     "--no-verify",
                     "--concurrency",
                     str(concurrency),
+                    "--natural-length",
                 ],
                 capture_output=True,
                 text=True,
