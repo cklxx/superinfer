@@ -1850,6 +1850,33 @@ def _http_worker() -> int:
     return 0
 
 
+def _api_key(name: str | None) -> str | None:
+    if name is None:
+        return None
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+        raise ValueError("--api-key-env must name an environment variable")
+    key = os.environ.get(name)
+    if key is None or not key.strip():
+        raise ValueError(f"missing or empty API key environment variable: {name}")
+    if "\r" in key or "\n" in key:
+        raise ValueError("API key environment value contains a line break")
+    return key
+
+
+def _redact_secret(value, key):
+    if key is None:
+        return value
+    if isinstance(value, str):
+        return value.replace(key, "[REDACTED]")
+    if isinstance(value, list):
+        return [_redact_secret(v, key) for v in value]
+    if isinstance(value, dict):
+        return {
+            _redact_secret(k, key): _redact_secret(v, key) for k, v in value.items()
+        }
+    return value
+
+
 def chat_completion(
     url: str,
     model: str,
@@ -1859,6 +1886,7 @@ def chat_completion(
     tools: list[dict] | None = None,
     settings: dict | None = None,
     budget: RunBudget | None = None,
+    api_key_env: str | None = None,
     _progress=None,
     _on_dispatch=None,
     _dispatch_cutoff: float | None = None,
@@ -1874,6 +1902,7 @@ def chat_completion(
                 timeout_s=timeout_s,
                 tools=tools,
                 settings=settings,
+                api_key_env=api_key_env,
                 _dispatch_cutoff=budget.cutoff,
             ),
             budget,
@@ -1893,10 +1922,17 @@ def chat_completion(
         payload["reasoning_effort"] = settings["reasoning_effort"]
     if tools:
         payload["tools"] = tools
+    key = _api_key(api_key_env)
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "superinfer-benchsuite/1.0",
+    }
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
     request = urllib.request.Request(
         f"{url.rstrip('/')}/v1/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     clock = _RequestClock(_on_dispatch)
     opener = _timed_opener(clock)
@@ -1945,7 +1981,7 @@ def chat_completion(
                 if data == "[DONE]":
                     break
                 try:
-                    chunk = json.loads(data)
+                    chunk = _redact_secret(json.loads(data), key)
                 except ValueError:
                     continue
                 if chunk.get("usage") is not None:
@@ -1984,7 +2020,7 @@ def chat_completion(
                 raise read_error
         calls = [streamed_calls[i] for i in sorted(streamed_calls)]
         if not parts and not calls and raw:
-            body = json.loads("".join(raw))
+            body = _redact_secret(json.loads("".join(raw)), key)
             if body.get("usage") is not None:
                 usage = body["usage"]
             if body.get("error") is not None:
@@ -2010,7 +2046,7 @@ def chat_completion(
                     usage = body["usage"]
         endpoint_failure = status is None or status in (408, 429) or status >= 500
         raise EndpointError(
-            f"{type(exc).__name__}: {exc}",
+            _redact_secret(f"{type(exc).__name__}: {exc}", key),
             completion=snapshot(failed=_is_timeout(exc)),
             timed_out=_is_timeout(exc) or status == 408,
             client_timed_out=_is_timeout(exc),
@@ -2140,6 +2176,7 @@ def run_tool_task(
     settings: dict | None = None,
     stop_event: threading.Event | None = None,
     budget: RunBudget | None = None,
+    api_key_env: str | None = None,
 ) -> dict:
     """Drive a tool loop against a simulated environment and score the final state."""
     settings = settings or {}
@@ -2270,6 +2307,7 @@ def run_tool_task(
                 timeout_s,
                 tools,
                 settings=settings,
+                **({"api_key_env": api_key_env} if api_key_env is not None else {}),
                 **({"budget": budget} if budget is not None else {}),
             )
         except DeadlineTruncated as exc:
@@ -2383,6 +2421,7 @@ def run_workload(
     grader_python: str = sys.executable,
     on_answer=None,
     task_indices: list[int] | None = None,
+    api_key_env: str | None = None,
 ) -> list[dict]:
     """Attempt tasks concurrently, returning rows in (repeat, task) order.
 
@@ -2432,6 +2471,7 @@ def run_workload(
                 settings=settings,
                 stop_event=stop_event,
                 budget=budget,
+                api_key_env=api_key_env,
             )
 
         try:
@@ -2442,6 +2482,7 @@ def run_workload(
                 max_tokens,
                 timeout_s,
                 settings=settings,
+                **({"api_key_env": api_key_env} if api_key_env is not None else {}),
                 **({"budget": budget} if budget is not None else {}),
             )
         except DeadlineTruncated as exc:
@@ -2504,6 +2545,7 @@ def run_workload(
     )
 
     def record(repeat, index, row):
+        row = _redact_secret(row, _api_key(api_key_env))
         row["concurrency"] = concurrency
         row["task"] = task_indices[index] if task_indices is not None else index
         row["task_id"] = tasks[index].get("id")
@@ -2801,6 +2843,11 @@ def main() -> int:
     )
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--url", required=True)
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        help="environment variable holding a bearer API key (never a key literal)",
+    )
     parser.add_argument("--model", required=True)
     parser.add_argument(
         "--model-revision",
@@ -2885,6 +2932,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
+        _api_key(args.api_key_env)
         if args.deadline_min is not None and (
             not math.isfinite(args.deadline_min) or args.deadline_min <= 0
         ):
@@ -3163,6 +3211,7 @@ def main() -> int:
                         stop_event=stop_event,
                         budget=budget,
                         grader_python=args.grader_python,
+                        api_key_env=args.api_key_env,
                     )
                     elapsed_by_cell[current_cell] = time.monotonic() - started
                     results.extend(rows)
