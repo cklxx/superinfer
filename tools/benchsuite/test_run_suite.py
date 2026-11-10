@@ -42,6 +42,24 @@ class _Handler(BaseHTTPRequestHandler):
     def _respond(self):
         size = int(self.headers.get("Content-Length", 0))
         request = json.loads(self.rfile.read(size))
+        user_agent = self.headers.get("User-Agent", "")
+        if self.server.reject_python_urllib and user_agent.startswith("Python-urllib"):
+            self.send_error(403, "default urllib agent rejected")
+            return
+        authorization = self.headers.get("Authorization")
+        with self.server.lock:
+            self.server.redacted_headers.append(
+                {
+                    "Authorization": "Bearer [REDACTED]" if authorization else None,
+                    "User-Agent": user_agent,
+                }
+            )
+        if (
+            self.server.required_authorization is not None
+            and authorization != self.server.required_authorization
+        ):
+            self.send_error(401, "missing bearer authorization")
+            return
         with self.server.lock:
             self.server.requests.append(request)
             script = self.server.scripts.pop(0) if self.server.scripts else None
@@ -127,6 +145,9 @@ class FakeEndpoint:
     def __init__(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.requests = []
+        self.server.redacted_headers = []
+        self.server.required_authorization = None
+        self.server.reject_python_urllib = False
         self.server.scripts = []
         self.server.lock = threading.Lock()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -3368,3 +3389,145 @@ def test_deadline_archive_marks_unreceived_text_incomplete_and_keeps_prior_turns
     assert archive[0]["requests"][0]["tool_calls"][0]["function"]["name"] == "set_item"
     assert all(r["capture_complete"] is False for r in archive)
     assert archive[1]["requests"] == []
+
+
+# ---------------------------------------------------------------- hosted auth
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize("tool", [False, True])
+def test_api_key_env_authenticates_all_requests_without_persisting_the_key(
+    endpoint, tmp_path, monkeypatch, capsys, isolated, tool
+):
+    import gzip
+
+    key = "test-only-credential-not-a-real-key"
+    monkeypatch.setenv("BENCHSUITE_TEST_API_KEY", key)
+    endpoint.server.required_authorization = "Bearer " + key
+    endpoint.server.reject_python_urllib = True
+    popen = rs.subprocess.Popen
+    child_arguments = []
+
+    def checked_popen(command, **kwargs):
+        assert key not in str(command)
+        child_arguments.append(command)
+        return popen(command, **kwargs)
+
+    monkeypatch.setattr(rs.subprocess, "Popen", checked_popen)
+    task = (
+        _tool_task({"items": {"a": 5}}, {"items": {"a": 1}})
+        if tool
+        else {"prompt": "q", "reference": "7"}
+    )
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [task],
+        workload={k: v for k, v in _tool_workload().items() if k != "dataset"}
+        if tool
+        else None,
+    )
+    if tool:
+        endpoint.push(_stream_tool_script("set", "set_item", '{"key":"a","qty":5}'))
+    endpoint.push(_text_script("7"))
+    extra = ["--deadline-min", "1"] if isolated else []
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + ["--concurrency", "1", "--api-key-env", "BENCHSUITE_TEST_API_KEY"]
+        + extra,
+    )
+    assert rs.main() == 0
+    expected = 2 if tool else 1
+    assert (
+        endpoint.server.redacted_headers
+        == [
+            {
+                "Authorization": "Bearer [REDACTED]",
+                "User-Agent": "superinfer-benchsuite/1.0",
+            }
+        ]
+        * expected
+    )
+    output = capsys.readouterr()
+    assert key not in output.out + output.err + str(rs.sys.argv)
+    for filename in ("tasks.jsonl", "summary.json", "manifest.json"):
+        assert key not in (tmp_path / "out" / filename).read_text()
+    with gzip.open(tmp_path / "out/answers.jsonl.gz", "rt") as handle:
+        assert key not in handle.read()
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_missing_or_empty_api_key_env_fails_before_http(
+    endpoint, tmp_path, monkeypatch, value
+):
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}])
+    if value is None:
+        monkeypatch.delenv("BENCHSUITE_TEST_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("BENCHSUITE_TEST_API_KEY", value)
+    monkeypatch.setattr(
+        rs.sys, "argv", argv + ["--api-key-env", "BENCHSUITE_TEST_API_KEY"]
+    )
+    with pytest.raises(SystemExit) as error:
+        rs.main()
+    assert error.value.code == 2 and not endpoint.requests
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_echoed_api_key_is_redacted_from_answers_and_endpoint_errors(
+    endpoint, tmp_path, monkeypatch, capsys, isolated
+):
+    import gzip
+
+    key = "test-only-reflected-credential"
+    monkeypatch.setenv("BENCHSUITE_TEST_API_KEY", key)
+    endpoint.server.required_authorization = "Bearer " + key
+    argv = _http_suite_cli(tmp_path, endpoint, [{"prompt": "q", "reference": "7"}] * 2)
+    endpoint.push(_text_script(key), {"chunks": [{"raw": {"error": {"message": key}}}]})
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + ["--concurrency", "1", "--api-key-env", "BENCHSUITE_TEST_API_KEY"]
+        + (["--deadline-min", "1"] if isolated else []),
+    )
+    assert rs.main() == 3
+    output = capsys.readouterr()
+    assert key not in output.out + output.err
+    assert key not in (tmp_path / "out/tasks.jsonl").read_text()
+    with gzip.open(tmp_path / "out/answers.jsonl.gz", "rt") as handle:
+        contents = handle.read()
+        assert key not in contents and "[REDACTED]" in contents
+
+
+def test_smaller_hash_pinned_subset_is_accepted(endpoint, tmp_path, monkeypatch):
+    import hashlib
+
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [
+            {"id": "a", "prompt": "a", "reference": "7"},
+            {"id": "b", "prompt": "b", "reference": "7"},
+        ],
+    )
+    subset = tmp_path / "tiny-subset.json"
+    subset.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "workloads": {"math": ["b"]},
+                "dataset_hashes": {
+                    "math": hashlib.sha256(
+                        (tmp_path / "tasks.jsonl").read_bytes()
+                    ).hexdigest()
+                },
+            }
+        )
+    )
+    endpoint.push(_text_script("7"))
+    monkeypatch.setattr(
+        rs.sys, "argv", argv + ["--concurrency", "1", "--task-subset", str(subset)]
+    )
+    assert rs.main() == 0 and len(endpoint.requests) == 1
+    assert read_jsonl(tmp_path / "out/tasks.jsonl")[0]["task_id"] == "b"
