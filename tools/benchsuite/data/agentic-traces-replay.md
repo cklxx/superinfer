@@ -18,6 +18,11 @@ caveats are in `tools/benchsuite/data/agentic-traces.md` and
 the request plan and token totals without sending anything; `--no-verify` skips the
 per-turn render check but still checks the archive and trace SHA256 pins.
 
+`--api-key-env NAME` reads a bearer token from that environment variable and sends
+`Authorization: Bearer ...`; the token is never printed, written to an output file, or
+placed in argv (the flag carries the variable name only). A missing or empty variable
+fails closed before any request.
+
 ## What one session is
 
 Each line is one recorded SWE-smith trajectory. `turns[k]` is a recorded assistant
@@ -57,10 +62,18 @@ Two modes are supported. `closed-loop` is the default:
    - Use `max_tokens=turns[k].replay_max_tokens` (the recorded output length),
      `ignore_eos=true`, `stream=true`, `stream_options.include_usage=true`, `n=1`, and
      `temperature=0.6` by default; `--temperature` overrides it.
+   - `--natural-length` instead sends `max_tokens=65536` and **omits `ignore_eos`**, so
+     each turn ends at the model's own EOS. The model's output length and reasoning
+     length then become measurable. Together's documented chat parameters do not list
+     `ignore_eos` (a vLLM engine flag), and its 400s name unsupported parameters, so
+     the hosted-API pilot must use natural-length rather than the fixed-length path.
+     Natural length does not check completion length; `shape_ok` is `None` and
+     per-session `output_tokens`/`reasoning_tokens` are the measured values.
    - Record `t_send(k)`, `t_first(k)` (first streamed content token), and `t_last(k)`
-     (last streamed token). Record `usage.prompt_tokens`,
-     `usage.completion_tokens` and `prompt_tokens_details.cached_tokens` from the final
-     usage chunk. A missing field stays `None`; it is never guessed.
+     (last streamed token). Record `usage.prompt_tokens`, `usage.completion_tokens`,
+     `prompt_tokens_details.cached_tokens`, and
+     `completion_tokens_details.reasoning_tokens` from the final usage chunk. A
+     missing field stays `None`; it is never guessed.
    - **Wait for turn `k` to complete before sending turn `k+1`.** The next request is
      only valid once the previous response has ended; sending earlier would turn the
      session into concurrent load, which is a different workload and would corrupt the
