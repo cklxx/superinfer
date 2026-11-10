@@ -50,6 +50,29 @@ default-value question, so use larger buckets for per-kind comparisons. See the
 Category labels proxy AA v5 categories; no equal-weight headline or index score
 is computed. Recorded SWE-smith speed traces remain a separate workload.
 
+### Hosted endpoint authentication
+
+`--api-key-env NAME` reads a bearer key from the named environment variable and
+adds `Authorization: Bearer <key>` to every chat request, including tool turns.
+For example, configure `TOGETHER_API_KEY` securely in the environment, then use
+`--url https://api.together.ai --model deepseek-ai/DeepSeek-V4.1-Flash-1017
+--api-key-env TOGETHER_API_KEY`. Pass only the variable's **name**, never the key
+literal, in CLI arguments. Missing/empty variables exit **2 before HTTP work**.
+Without the flag, no authorization header is added. Every request uses the
+explicit `User-Agent: superinfer-benchsuite/1.0`, including deadline children,
+instead of urllib's default agent.
+
+Deadline-mode HTTP children inherit the environment and receive only the variable
+name in their internal request configuration; the key is never placed in argv or
+sampling/manifests. Exact key text reflected by an endpoint in answer/reasoning,
+tool arguments or errors is redacted before journaling/archiving. Do not enable
+third-party HTTP/debug logging that dumps credentials; the runner does not log
+request authorization headers. A hash-pinned `--task-subset` file may list fewer
+stable IDs than the committed session subset, including a tiny pilot selection;
+all requested workload keys must still be present, with explicit empty lists for
+unselected workloads. A hosted run incurs API charges and requires separate human
+authorization; local auth tests do not call the hosted service.
+
 ## Evaluation profiles and overrides
 
 Without a profile flag, the committed suite selects `default`, preserving the
