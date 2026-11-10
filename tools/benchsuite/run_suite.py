@@ -1897,7 +1897,10 @@ def _redact_secret(value, key):
     if key is None:
         return value
     if isinstance(value, str):
-        return value.replace(key, "[REDACTED]")
+        forms = {key, json.dumps(key)[1:-1], json.dumps(key, ensure_ascii=False)[1:-1]}
+        for form in sorted(forms, key=len, reverse=True):
+            value = value.replace(form, "[REDACTED]")
+        return value
     if isinstance(value, list):
         return [_redact_secret(v, key) for v in value]
     if isinstance(value, dict):

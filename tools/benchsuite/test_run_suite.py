@@ -3666,3 +3666,69 @@ def test_http_non_json_error_body_is_useful_and_bounded(endpoint, isolated, body
     assert row["detail"] == body[:1024]
     assert row["http_error_body_truncated"] == (len(body) > 1024)
     assert row["http_status"] == 400 and row["endpoint_failure"] is False
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_json_escaped_key_crossing_diagnostic_cut_is_redacted_before_clipping(
+    endpoint, monkeypatch, isolated
+):
+    key = 'credential-"-\\-é-tail'
+    monkeypatch.setenv("BENCHSUITE_BOUNDARY_KEY", key)
+    body = {"error": {"message": "x" * 993 + key + "y" * 200}}
+    raw = json.dumps(body).encode()
+    escaped = json.dumps(key)[1:-1].encode()
+    at = raw.index(escaped)
+    assert at < 1024 < at + len(escaped)
+    endpoint.push({"status": 400, "body": body})
+    cutoff = time.monotonic() + 60
+    row = rs.run_workload(
+        {"name": "math", "scorer": "numeric-match"},
+        [{"prompt": "q", "reference": "7"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        5,
+        1,
+        api_key_env="BENCHSUITE_BOUNDARY_KEY",
+        budget=rs.RunBudget(cutoff, cutoff + 1) if isolated else None,
+    )[0]
+    sanitized = {"error": {"message": "x" * 993 + "[REDACTED]" + "y" * 200}}
+    expected = (
+        json.dumps(sanitized, ensure_ascii=False)
+        .encode()[:1024]
+        .decode("utf-8", "ignore")
+    )
+    assert row["detail"] == expected
+    assert "credential-" not in row["detail"]
+    assert row["http_error_body_truncated"] is True
+
+
+@pytest.mark.parametrize("kind", ["truncated-json", "html"])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_json_escaped_key_is_redacted_even_when_error_body_cannot_be_parsed(
+    endpoint, monkeypatch, kind, isolated
+):
+    key = 'sk-te"st\\key-é'
+    monkeypatch.setenv("BENCHSUITE_BOUNDARY_KEY", key)
+    forms = [key, json.dumps(key)[1:-1], json.dumps(key, ensure_ascii=False)[1:-1]]
+    if kind == "truncated-json":
+        body = {"error": {"message": key + "x" * 70000}}
+    else:
+        body = "<html>" + " | ".join(forms) + "</html>"
+    endpoint.push({"status": 400, "body": body})
+    cutoff = time.monotonic() + 60
+    row = rs.run_workload(
+        {"name": "math", "scorer": "numeric-match"},
+        [{"prompt": "q", "reference": "7"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        5,
+        1,
+        api_key_env="BENCHSUITE_BOUNDARY_KEY",
+        budget=rs.RunBudget(cutoff, cutoff + 1) if isolated else None,
+    )[0]
+    assert all(form not in row["detail"] for form in forms)
+    assert "[REDACTED]" in row["detail"]
