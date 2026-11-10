@@ -210,6 +210,10 @@ EVIDENCE_MARGIN_S=${AA_EVIDENCE_MARGIN_S:-480}
 MIN_USEFUL_S=${AA_MIN_USEFUL_S:-600}
 SCP_TIMEOUT=${AA_SCP_TIMEOUT:-600}
 PULL_GRACE_S=${AA_PULL_GRACE_S:-120}
+# After TERM, timeout gives collect this long before SIGKILL. The review showed
+# 60s is not enough for stop_serving plus the archive on a slow box; the early
+# archive pass makes even a kill survivable, and 360s covers a normal teardown.
+KILL_AFTER_S=${AA_KILL_AFTER_S:-360}
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
@@ -343,8 +347,34 @@ set -u
 RUN_ID=${1:?}
 TRIES=${2:-180}
 WAIT=${3:-5}
-for _ in $(seq 1 "$TRIES"); do
-  ids=$(vastai show instances --raw 2>/dev/null | python3 -c '
+
+# GNU timeout is not on macOS; bound each Vast call either way so one hung
+# lookup cannot stall the reaper forever.
+bounded() {
+  local secs=$1 pid i
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+    return $?
+  fi
+  "$@" &
+  pid=$!
+  for ((i = 0; i < secs; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 124
+  fi
+  wait "$pid"
+}
+
+label_ids() {
+  bounded 60 vastai show instances --raw 2>/dev/null | python3 -c '
 import json
 import sys
 
@@ -355,17 +385,37 @@ except Exception:
 for row in rows:
     if str(row.get("label")) == sys.argv[1]:
         print(row.get("id"))
-' "$RUN_ID" 2>/dev/null || true)
-  if [ -n "$ids" ]; then
-    for id in $ids; do
-      echo "LATE-REAPER: destroy instance=$id at $(date -u +%FT%TZ)"
-      vastai destroy instance "$id" -y || true
-    done
-    exit 0
+' "$RUN_ID" 2>/dev/null || true
+}
+
+seen=0
+remaining=""
+for _ in $(seq 1 "$TRIES"); do
+  ids=$(label_ids)
+  [ -z "$ids" ] || seen=1
+  for id in $ids; do
+    echo "LATE-REAPER: destroy instance=$id at $(date -u +%FT%TZ)"
+    bounded 60 vastai destroy instance "$id" -y ||
+      echo "LATE-REAPER: destroy command failed instance=$id"
+  done
+  if [ "$seen" = 1 ]; then
+    # Only the listing is proof; retry while the instance is still there.
+    sleep 2
+    remaining=$(label_ids)
+    if [ -z "$remaining" ]; then
+      echo "LATE-REAPER: DESTROYED (listing confirms label=$RUN_ID is gone)"
+      exit 0
+    fi
+    echo "LATE-REAPER: still listed after destroy: $remaining"
   fi
   sleep "$WAIT"
 done
-echo "LATE-REAPER: done without finding label=$RUN_ID"
+if [ "$seen" = 0 ]; then
+  echo "LATE-REAPER: done without finding label=$RUN_ID"
+else
+  echo "LATE-REAPER: UNRESOLVED still listed: $remaining"
+fi
+exit 1
 REAPER
   chmod +x "$OUT/late-reaper.sh"
   nohup bash "$OUT/late-reaper.sh" "$RUN_ID" "$REAPER_TRIES" "$REAPER_WAIT" \
@@ -481,6 +531,15 @@ cleanup() {
       fi
       KNOWN_IDS=$(norm_ids "$KNOWN_IDS" "$INSTANCE_ID" "$ids" | tr '\n' ' ')
       KNOWN_IDS=${KNOWN_IDS% }
+      if [ -z "$KNOWN_IDS" ] && [ "$CREATED" = 0 ]; then
+        # Interrupted while `vastai create` was in flight and the listing still
+        # lags: the instance may exist and bill. Keep reaping it and never
+        # report NO-INSTANCE.
+        echo "CREATE: no instance by label=$RUN_ID after the interrupt; starting the late reaper"
+        start_late_reaper
+        CLEANUP_UNCONFIRMED=1
+        echo "CLEANUP: UNCONFIRMED (late reaper pid $LATE_REAPER_PID)"
+      fi
     fi
     if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$DESTROY_ISSUED" = 0 ]; then
       # A failed create may already have issued destroys; only the listing is
@@ -508,7 +567,7 @@ cleanup() {
     elif [ "$CREATED" = 1 ]; then
       # check_gone already printed the single CLEANUP: DESTROYED line.
       [ "$DESTROYED_SAID" = 1 ] || echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
-    else
+    elif [ "$CLEANUP_UNCONFIRMED" != 1 ]; then
       echo "CLEANUP: NO-INSTANCE"
     fi
   fi
@@ -670,6 +729,12 @@ def compute_cap(value):
     return number / 100.0 if number > 100 else number
 
 
+def country(value):
+    # Vast's geolocation is "City, Region, CC" (for example "Guangdong, CN").
+    # The country is the last comma-separated field, not the whole string.
+    return str(value or "").split(",")[-1].strip().upper()
+
+
 with open(sys.argv[1]) as handle:
     rows = json.load(handle)
 
@@ -682,7 +747,7 @@ ok = [
     and int(row.get("num_gpus", 0)) == 4
     and major(row.get("driver_version")) >= 580
     and compute_cap(row.get("compute_cap")) >= 9.0
-    and str(row.get("geolocation", "")).strip().upper() != "CN"
+    and country(row.get("geolocation")) != "CN"
     and str(row.get("machine_id", "")) not in exclude
     and row.get("rentable", True)
     and row.get("dph_total") is not None
@@ -845,11 +910,11 @@ collect() {
   local rc=\$?
   trap - EXIT TERM INT
   set +e
-  stop_serving
-  stop_gpu_sampler
   mkdir -p "\$EVIDENCE"
+  # The archive goes before the slow teardown: timeout's kill-after can land
+  # while stop_serving waits, and a run with a usable evidence.tgz is worth
+  # more than a complete teardown. It is refreshed atomically below.
   cp /data/run.log "\$EVIDENCE/run.log" 2>/dev/null
-  nvidia-smi >"\$EVIDENCE/nvidia-smi.txt" 2>/dev/null
   cp "\$REPO/superinfer/pins.yaml" "\$EVIDENCE/" 2>/dev/null
   printf '%s\n' "\$GIT_SHA" >"\$EVIDENCE/git-sha.txt"
   for d in suite sweep; do
@@ -858,6 +923,12 @@ collect() {
   for d in "\$OUTROOT"/agentic-replay*; do
     [ -d "\$d" ] && cp -r "\$d" "\$EVIDENCE/" 2>/dev/null
   done
+  tar czf /data/evidence.tgz -C "\$EVIDENCE" . 2>/dev/null
+  sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
+  [ -z "\${AA_COLLECT_SLEEP_S:-}" ] || sleep "\$AA_COLLECT_SLEEP_S"
+  stop_serving
+  stop_gpu_sampler
+  nvidia-smi >"\$EVIDENCE/nvidia-smi.txt" 2>/dev/null
   META_PY=\${VENV_PY:-}
   { [ -n "\$META_PY" ] && [ -x "\$META_PY" ]; } ||
     META_PY=\$(command -v python3 2>/dev/null || true)
@@ -876,8 +947,12 @@ collect() {
     cd "\$EVIDENCE" || exit 1
     sha256sum ./* >sha256.txt 2>/dev/null
   )
-  tar czf /data/evidence.tgz -C "\$EVIDENCE" . 2>/dev/null
-  sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
+  # Atomic refresh: a kill during a rewrite must never truncate the archive
+  # that the early pass already made usable.
+  if tar czf /data/evidence.tgz.new -C "\$EVIDENCE" . 2>/dev/null; then
+    mv /data/evidence.tgz.new /data/evidence.tgz
+    sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
+  fi
   printf '%s\n' "\$rc" >/data/STATUS
   for _ in \$(seq 1 "\${AA_PULLED_TRIES:-60}"); do
     [ -f /data/PULLED ] && break
@@ -1728,7 +1803,7 @@ print_plan() {
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
-+ ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k 60 <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman
++ ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k ${KILL_AFTER_S} <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman; collect gets ${KILL_AFTER_S}s after TERM
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
@@ -1811,8 +1886,15 @@ note "pack sha=$PACK_SHA rev=$PACK_REV_FULL"
 # The replay imports the pinned encoder and reads the traces, their manifest and
 # the recorded histories, none of which the overlay necessarily ships. Put them
 # in tools.tgz so the remote tree needs nothing from the repo outside the packs.
-git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
-  tools/benchsuite tools/sweep tools/notify
+if [ -n "${AA_TOOLS_TGZ:-}" ]; then
+  # Test seam: hermetic tools pack, so the launcher's tests neither depend on
+  # the repository's dataset contents nor lose the ability to inject a
+  # poisoned dataset and prove the image-token preflight fails closed.
+  cp "$AA_TOOLS_TGZ" "$TMP/tools.tgz"
+else
+  git -C "$ROOT" archive --format=tar.gz -o "$TMP/tools.tgz" HEAD \
+    tools/benchsuite tools/sweep tools/notify
+fi
 
 # Unpack the two tarballs the way the node will and check the replay's inputs
 # and the tokenizer before renting. The replay imports the encoder and reads the
@@ -1827,7 +1909,8 @@ if [ "$FULL_SUITE" = 0 ] && [ -z "$TASK_SUBSET" ]; then
   SUBSET_PREFLIGHT=$DEFAULT_TASK_SUBSET
 fi
 if ! python3 - "$PREFLIGHT" "$TOKENIZER" "${AA_SKIP_TOKENIZER_CHECK:-0}" \
-  "$SUBSET_PREFLIGHT" <<'PY'
+  "$SUBSET_PREFLIGHT" "$TASK_SUBSET" <<'PY'
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -1838,6 +1921,7 @@ root = Path(sys.argv[1])
 tokenizer = Path(sys.argv[2])
 skip_tokenizer = sys.argv[3] == "1"
 default_subset = sys.argv[4]
+user_subset = sys.argv[5] if len(sys.argv) > 5 else ""
 required = [
     "superinfer/align/overlay.list",
     "superinfer/align/node_check.sh",
@@ -1925,10 +2009,91 @@ if default_subset:
         print(f"PACK-PREFLIGHT: FAIL {default_subset} is not a task-subset file")
         sys.exit(1)
     subset_state = "verified"
+
+# DeepSeek V4.1 rejects <|deepseek_image|> inside message text with a 400 (the
+# encoder expects images as content parts). A poisoned prompt set would burn a
+# rented session on 400s, so scan every uploaded dataset, prompt set and the
+# task subset here, before renting. Only data files are scanned: the encoder's
+# own source legitimately contains the token as a constant.
+IMAGE_TOKEN_TEXT = "<｜deepseek_image｜>"
+IMAGE_TOKEN = IMAGE_TOKEN_TEXT.encode()
+
+
+def scan_bytes(path):
+    if path.suffix == ".gz":
+        with gzip.open(path, "rb") as handle:
+            return handle.read()
+    return path.read_bytes()
+
+
+def string_values(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from string_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from string_values(item)
+
+
+def has_image_token(data):
+    if IMAGE_TOKEN in data:
+        return True
+    # JSON producers may escape the fullwidth bars as ｜; decode only the
+    # files that mention that escape, so the common path stays a byte scan.
+    if b"\\uff5c" not in data.lower():
+        return False
+    text = data.decode("utf-8", "replace")
+    try:
+        documents = [json.loads(text)]
+    except ValueError:
+        documents = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                documents.append(json.loads(line))
+            except ValueError:
+                continue
+    return any(
+        IMAGE_TOKEN_TEXT in value
+        for document in documents
+        for value in string_values(document)
+    )
+
+
+data_paths = {
+    path
+    for path in (root / "tools/benchsuite/data").rglob("*")
+    if path.is_file() and ".json" in "".join(path.suffixes)
+}
+for rel in (
+    "superinfer/reports/data/real-load/histories.json.gz",
+    "tools/benchsuite/data/agentic-traces.jsonl",
+):
+    data_paths.add(root / rel)
+if default_subset:
+    data_paths.add(root / default_subset)
+if user_subset:
+    data_paths.add(Path(user_subset))
+poisoned = []
+for path in sorted(data_paths):
+    try:
+        if has_image_token(scan_bytes(path)):
+            poisoned.append(str(path) if not path.is_relative_to(root)
+                            else str(path.relative_to(root)))
+    except OSError:
+        continue
+if poisoned:
+    print("PACK-PREFLIGHT: FAIL image-token " + " ".join(poisoned[:5]))
+    sys.exit(1)
 print(
     f"PACK-PREFLIGHT: PASS files={len(required)} sha256={len(checks)}/"
     f"{len(checks)} encoder=importable tokenizer={tokenizer_state} "
-    f"subset={subset_state}"
+    f"subset={subset_state} image_token=clean({len(data_paths)})"
 )
 PY
 then
@@ -2260,10 +2425,10 @@ if [ "$RUN_SECONDS" -lt "$MIN_USEFUL_S" ]; then
   echo "LAUNCH: REFUSED remaining_s=$((HARD_DEADLINE - $(date +%s))) run_s=$RUN_SECONDS evidence_margin_s=$EVIDENCE_MARGIN_S"
   die "refusing to launch: not enough time for a useful run and its evidence"
 fi
-printf '+ ssh launch (nohup, timeout -k 60 %ss: evidence margin %ss before the deadman)\n' \
-  "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
+printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
+  "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k 60 ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
@@ -2363,8 +2528,18 @@ PY
     echo "EVIDENCE: sha256 MISMATCH remote=$REMOTE_SHA local=$LOCAL_SHA"
   fi
 else
-  EVIDENCE_PRESENT=0
-  echo "EVIDENCE: missing (remote produced none)"
+  # collect may have been KILLed before writing the archive; the raw evidence
+  # directory is still worth pulling, and the scorecard can mark it NO-DATA.
+  rm -rf "$OUT/evidence"
+  if run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -r -P "$PORT" \
+    root@"$HOST":/data/evidence "$OUT/evidence"; then
+    EVIDENCE_PULLED=1
+    EVIDENCE_PRESENT=1
+    echo "EVIDENCE: tgz missing; pulled raw /data/evidence -> $OUT/evidence"
+  else
+    EVIDENCE_PRESENT=0
+    echo "EVIDENCE: missing (remote produced none)"
+  fi
 fi
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'touch /data/PULLED' 2>/dev/null || true
 
