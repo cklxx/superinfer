@@ -1,0 +1,266 @@
+{
+  "schema_version": 1,
+  "workloads": {
+    "code-edit": [],
+    "math": [
+      "math-aime-046"
+    ],
+    "science": [
+      "science-matter-005"
+    ],
+    "tool-use": [],
+    "repo-qa-1k": [],
+    "repo-qa-10k": [],
+    "repo-qa-100k": [
+      "repo-qa-100k-08"
+    ],
+    "repo-qa-closed": [
+      "repo-qa-closed-1k-18",
+      "repo-qa-closed-1k-12",
+      "repo-qa-closed-1k-09",
+      "repo-qa-closed-1k-01",
+      "repo-qa-closed-10k-01",
+      "repo-qa-closed-10k-03",
+      "repo-qa-closed-100k-03",
+      "repo-qa-closed-10k-22",
+      "repo-qa-closed-10k-21",
+      "repo-qa-closed-10k-25",
+      "repo-qa-closed-100k-05",
+      "repo-qa-closed-100k-23"
+    ]
+  },
+  "selection": {
+    "seed": 20261109,
+    "ratio": 0.6963788300835655,
+    "minimum_per_workload": 20,
+    "count_rule": "max(20, floor(n * min(0.70, 250/359))); closed-book is instead the exact union of selected context twins",
+    "rationale": "Keep all eight workloads within the coordinator's 250-minute proportional planning budget from its full-pass 359-minute estimate at 159.6 tokens/s. Not a measured guarantee; selected task costs and multi-turn behavior can differ.",
+    "planning": {
+      "full_pass_minutes": 359,
+      "target_minutes": 250,
+      "tokens_per_second": 159.6,
+      "measured_guarantee": false
+    },
+    "strata_rationale": {
+      "code-edit": "One MBPP+ source: prompt UTF-8 byte-length rank tertiles; a length proxy, not measured difficulty.",
+      "math": "Upstream source family preserves the AMC/AIME mix.",
+      "science": "Textbook subject from the shipped science-{subject}-{index} ID; all rows otherwise share the same SciBench source.",
+      "tool-use": "Environment kind preserves calendar/inventory/filetree/tickets.",
+      "repo-qa": "Question kind crossed with needle depth preserves question families and start/middle/end retrieval positions, including rare strata.",
+      "repo-qa-closed": "Exact question-text twins of all selected context rows; never sampled independently or paired by ID spelling."
+    },
+    "allocation": "One seat per nonempty stratum, then repeatedly fill the largest proportional deficit; lexical ties. Sample sorted IDs with random.Random(seed:workload:stratum), then sort selected IDs.",
+    "strata": {
+      "code-edit": {
+        "prompt-length-tertile-1": {
+          "available": 23,
+          "selected": 16
+        },
+        "prompt-length-tertile-2": {
+          "available": 23,
+          "selected": 16
+        },
+        "prompt-length-tertile-3": {
+          "available": 23,
+          "selected": 16
+        }
+      },
+      "math": {
+        "project-numina/aimo-validation-aime": {
+          "available": 52,
+          "selected": 36
+        },
+        "project-numina/aimo-validation-amc": {
+          "available": 48,
+          "selected": 33
+        }
+      },
+      "science": {
+        "atkins": {
+          "available": 15,
+          "selected": 10
+        },
+        "calculus": {
+          "available": 8,
+          "selected": 6
+        },
+        "chemmc": {
+          "available": 7,
+          "selected": 5
+        },
+        "class": {
+          "available": 9,
+          "selected": 6
+        },
+        "diff": {
+          "available": 9,
+          "selected": 6
+        },
+        "fund": {
+          "available": 13,
+          "selected": 9
+        },
+        "matter": {
+          "available": 8,
+          "selected": 6
+        },
+        "quan": {
+          "available": 6,
+          "selected": 4
+        },
+        "stat": {
+          "available": 13,
+          "selected": 9
+        },
+        "thermo": {
+          "available": 12,
+          "selected": 8
+        }
+      },
+      "tool-use": {
+        "calendar": {
+          "available": 13,
+          "selected": 9
+        },
+        "filetree": {
+          "available": 12,
+          "selected": 8
+        },
+        "inventory": {
+          "available": 13,
+          "selected": 9
+        },
+        "tickets": {
+          "available": 12,
+          "selected": 8
+        }
+      },
+      "repo-qa-1k": {
+        "base/middle": {
+          "available": 9,
+          "selected": 6
+        },
+        "base/start": {
+          "available": 1,
+          "selected": 1
+        },
+        "constant/end": {
+          "available": 9,
+          "selected": 6
+        },
+        "constant/middle": {
+          "available": 1,
+          "selected": 1
+        },
+        "default/end": {
+          "available": 1,
+          "selected": 1
+        },
+        "param_count/start": {
+          "available": 9,
+          "selected": 5
+        }
+      },
+      "repo-qa-10k": {
+        "base/end": {
+          "available": 2,
+          "selected": 2
+        },
+        "base/middle": {
+          "available": 3,
+          "selected": 2
+        },
+        "base/start": {
+          "available": 3,
+          "selected": 2
+        },
+        "constant/end": {
+          "available": 3,
+          "selected": 2
+        },
+        "constant/middle": {
+          "available": 3,
+          "selected": 2
+        },
+        "constant/start": {
+          "available": 2,
+          "selected": 2
+        },
+        "default/end": {
+          "available": 3,
+          "selected": 2
+        },
+        "default/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "default/start": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/end": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/start": {
+          "available": 3,
+          "selected": 2
+        }
+      },
+      "repo-qa-100k": {
+        "base/end": {
+          "available": 2,
+          "selected": 2
+        },
+        "base/middle": {
+          "available": 3,
+          "selected": 2
+        },
+        "base/start": {
+          "available": 3,
+          "selected": 2
+        },
+        "constant/end": {
+          "available": 3,
+          "selected": 2
+        },
+        "constant/middle": {
+          "available": 3,
+          "selected": 2
+        },
+        "constant/start": {
+          "available": 2,
+          "selected": 2
+        },
+        "default/end": {
+          "available": 3,
+          "selected": 2
+        },
+        "default/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "default/start": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/end": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/start": {
+          "available": 3,
+          "selected": 2
+        }
+      }
+    }
+  }
+}

@@ -97,4 +97,32 @@ Leaving out the 12 broken tasks and the 2 scorer mistakes:
 
 ## Cap hits re-run at 131072
 
-PENDING
+There were 17 cap hits. The 15 that are not dropped broken tasks were re-run
+with `--max-tokens 131072` (4x the cap; Together accepts up to 262144) and
+everything else unchanged. The cost was $0.78. The results are in
+[`capped-131k/`](data/aa-api-flash-2026-11-10/capped-131k/).
+
+| task | at 32768 | at 131072: tokens (finish) | result |
+| --- | --- | --- | --- |
+| math-aime-046 | cap, wrong | 43,874 (stop) | correct |
+| science-matter-005 | cap, wrong | 16,567 (stop) | correct |
+| repo-qa-100k-08 | cap, wrong | 132 (stop) | correct |
+| repo-qa-closed-1k-18 | cap, wrong | 1,262 (stop) | correct |
+| 7 other closed-book rows | cap, wrong | 347 to 13,663 (stop) | wrong |
+| repo-qa-closed-10k-03, 10k-22, 100k-03, 100k-23 | cap, wrong | 131,072 (length) | cap again |
+
+- **Only one task needed more than 32k.** math-aime-046 used 43,874 tokens
+  and was right.
+- **Ten finished well under 32k this time** (132 to 16,567 tokens). Their
+  earlier cap hits were runaway reasoning that did not recur. Temperature 0
+  on this endpoint is not deterministic.
+- **The four that hit 131072 again are repetition loops.** For example,
+  10k-22 spent 405k characters (5,613 lines, only 71 distinct) guessing
+  which vLLM file defines a function it was never shown. They cost $0.63 of
+  the $0.78; a larger cap only makes them more expensive.
+
+So a higher cap would have fixed 4 of 17 failures (+1 math, +1 science, +1
+repo-qa-100k, +1 closed-book) and cut cap hits from 17 (3.4%) to 4 (0.8%).
+But 3 of those 4 fixes are re-roll luck, not budget. If the cap is raised,
+64k is enough for math (the largest finished answer used 43.9k). For
+closed-book, a loop detector, or keeping 32k, bounds the cost of the loops.
