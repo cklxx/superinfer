@@ -353,6 +353,8 @@ def replay_fixture(endpoint: float = 0.0, client: float = 0.0) -> str:
         "client_invalid_sessions": 1 if client else 0,
         "errors": 1 if endpoint or client else 0,
         "failed_turns": 1 if endpoint or client else 0,
+        "cap_hit_turns": 0,
+        "degenerate_sessions": 0,
     }
     return "\n".join(replay_traces.verdict_lines(summary)) + "\n"
 
