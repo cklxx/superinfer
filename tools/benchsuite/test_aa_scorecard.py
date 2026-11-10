@@ -626,12 +626,13 @@ def test_token_ci_excluding_one_flags_a_small_change(tmp_path, reference):
     candidate = make_run(tmp_path, "ci_cand", token_scale=0.97)
     result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
     token = result["per_concurrency"]["1"]["gates"]["token_profile"]
-    # Class A (replay) scales 100 -> 97; class B (math/science) scales
-    # 50 -> 48; the weights are renormalised over the two present classes.
-    expected = (0.956 * 0.97 + 0.043 * 0.96) / (0.956 + 0.043)
+    # Class A (replay) scales 100 -> 97; class L (math/science long
+    # answers) scales 50 -> 48; the weights are renormalised over the two
+    # present classes.
+    expected = (0.847 * 0.97 + 0.123 * 0.96) / (0.847 + 0.123)
     assert token["r"] == pytest.approx(expected)
     assert token["classes"]["A"]["r"] == pytest.approx(0.97)
-    assert token["classes"]["B"]["r"] == pytest.approx(0.96)
+    assert token["classes"]["L"]["r"] == pytest.approx(0.96)
     assert token["classes"]["C"]["status"] == "NO-DATA"
     assert token["ci"][1] < 1.0
     assert token["status"] == "FAIL"

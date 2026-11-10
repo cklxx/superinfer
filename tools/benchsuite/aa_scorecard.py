@@ -66,15 +66,27 @@ LABEL_NOT_AA_INDEX = (
 )
 LABEL_ACCURACY = f"{LABEL_NOT_AA_INDEX}; suite macro accuracy"
 LABEL_ERROR = "AA definition, our workloads"
-CLASS_WEIGHTS = {"A": 0.956, "B": 0.043, "C": 0.0016}
+# AA's per-eval shares of weighted output tokens (DATASETS.md), each mapped to
+# the closest thing this suite measures, weighted toward long multi-turn
+# sessions and long answers:
+#   A  Briefcase 21.8 + Terminal-Bench 15.7 + Terminal-Bench-Science 34.7
+#      + FrontierCode 12.5 = 84.7: closed-loop replay of real repo agent loops
+#   L  CritPt 8.6 + HLE-Diamond 3.7 = 12.3: math and science long answers
+#   T  AutomationBench 2.3: tool-use
+#   B  GDP.pdf 0.6: repo-QA over long context and code-edit
+#   C  Omniscience 0.16: closed-book recall
+CLASS_WEIGHTS = {"A": 0.847, "L": 0.123, "T": 0.023, "B": 0.006, "C": 0.0016}
 CLASS_WORKLOADS = {
-    "A": ("tool-use",),
-    "B": ("code-edit", "math", "science", "repo-qa-1k", "repo-qa-10k", "repo-qa-100k"),
+    "A": (),
+    "L": ("math", "science"),
+    "T": ("tool-use",),
+    "B": ("code-edit", "repo-qa-1k", "repo-qa-10k", "repo-qa-100k"),
     "C": ("repo-qa-closed",),
 }
 CLASS_LABEL = (
-    "class-weighted to AA's token profile (A 95.6% / B 4.3% / C 0.16%; "
-    "grouping ours); A = replay + tool-use; NOT-AA-INDEX"
+    "class-weighted to AA's token profile (A agentic replay 84.7% / L long "
+    "answers 12.3% / T tool-use 2.3% / B 0.6% / C 0.16%; grouping ours); "
+    "NOT-AA-INDEX"
 )
 LABEL_RATIO = CLASS_LABEL
 CAP_HIT_LIMIT = 0.10
