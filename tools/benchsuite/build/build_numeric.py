@@ -60,6 +60,12 @@ SCIENCE_DROPS = {
     # ~30 iterations of a chaotic map at 7+ digits: not solvable by hand, and
     # this workload has no Python tool (every attempt runs to the token cap).
     ("class", "Problem 4.14"),
+    # No temperature is given, and no plausible one yields the 0.72 atm
+    # reference (the real value at 11 km is about 0.22 atm).
+    ("atkins", "p1.27(b)"),
+    # The 0.68 s reference is 30 m at the plane's speed; the 30 m is in part
+    # A, which the prompt lacks.
+    ("class", "2.6 B."),
     ("chemmc", "1-13"),
     ("chemmc", "1-28"),
     ("fund", "Question 21.67"),

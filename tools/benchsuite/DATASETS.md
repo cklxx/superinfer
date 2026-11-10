@@ -207,12 +207,14 @@ sibling's data), `class 2.18 B.` (previous problem), `class 2.54 B.`
 `quan 15.57` (requires a quantum-chemistry calculation), `stat 5.6-9`
 (references an example and is garbled), `class 4.14` (about 30 iterations of a
 chaotic map at 7+ digits: not solvable without the Python tool this workload
-lacks), and `amc 2022 12B/13` (diagram).
+lacks), `atkins p1.27(b)` (no temperature is given, and no plausible one yields
+the 0.72 atm reference), `class 2.6 B.` (needs part A's 30 m), and
+`amc 2022 12B/13` (diagram).
 
-The DeepSeek V4.1 Flash API run of 2026-11-10 found the last five rows above
-and two tool-use wordings: calendar prompts now name the new event's id and
-title separately, and file-tree prompts state that contents are compared
-exactly (no separator or trailing newline added).
+The DeepSeek V4.1 Flash API run of 2026-11-10 found the last five corrections,
+the last three drops above, and two tool-use wordings: calendar prompts now name
+the new event's id and title separately, and file-tree prompts state that
+contents are compared exactly (no separator or trailing newline added).
 
 Per-task `max_tokens` is optional and omitted from the numeric sets: they inherit
 the workload default (32768), so reasoning models are not cut off on AIME.

@@ -6,7 +6,7 @@
       "tasks": 100
     },
     "science.jsonl": {
-      "sha256": "eb83a0211d343eee91375759ccac95b624849ec6f0c52d9e89aee853d39af90f",
+      "sha256": "cacc3c295d1779b8928c97f16b07b33ff6dac3b8ad60666473c4a7afd6814f10",
       "tasks": 100
     }
   },
@@ -19,12 +19,14 @@
   "selection": {
     "dropped_science": [
       "atkins:e2.12(a)(a)",
+      "atkins:p1.27(b)",
       "atkins:p1.31",
       "atkins:p2.45(b)",
       "chemmc:1-13",
       "chemmc:1-28",
       "class:2.18 B.",
       "class:2.54 B.",
+      "class:2.6 B.",
       "class:Problem 4.14",
       "fund:Question 21.67",
       "matter:2.7(a)",
