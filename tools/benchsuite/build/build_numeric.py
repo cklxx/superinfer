@@ -70,6 +70,12 @@ SCIENCE_DROPS = {
 # sound. References stay in the rendered unit.
 SCIENCE_FIXES = {
     ("atkins", "e2.12(a)(b)"): {"reference": "30"},
+    # (35 / 0.789) cm^3 * 2999 atm * 101325 * 1e-6 / 1000 = 13.4798 kJ.
+    ("atkins", "e3.18(a)"): {
+        "reference": "13.48",
+        "reference_note": "Corrected upstream 12 kJ using Delta G = V Delta p: "
+        "(35/0.789) * 2999 * 101325 * 1e-6 / 1000 = 13.4798208175 kJ.",
+    },
     ("chemmc", "1-37"): {"reference": "4.59"},
     ("chemmc", "1-51"): {"note": "Use the relation ΔE Δt ≈ h."},
     ("fund", "4.06"): {"reference": "8.55", "unit": "g"},
@@ -552,6 +558,7 @@ def _candidates_from_scibench(paths: dict[str, Path], source: dict) -> list[dict
                     "scale_exponent": exponent,
                     "source_reference": source_reference,
                     "note": fix.get("note"),
+                    "reference_note": fix.get("reference_note"),
                     "source_id": problem_id,
                 }
             )
@@ -621,6 +628,8 @@ def build_science(cache_dir: Path, count: int) -> list[dict]:
                     source_id=item.get("source_id"),
                 )
             )
+            if item.get("reference_note"):
+                tasks[-1]["reference_note"] = item["reference_note"]
     return tasks
 
 

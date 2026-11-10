@@ -9,6 +9,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import pytest
 import regex as re
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -190,6 +191,12 @@ def test_no_near_duplicate_prompts_survive_in_either_set():
 def test_manual_corrections_are_shipped():
     science = {task["source_id"]: task for task in _read("science.jsonl")}
     assert science["e2.12(a)(b)"]["reference"] == "30"
+    ethanol = science["e3.18(a)"]
+    assert ethanol["reference"] == ethanol["source_reference"] == "13.48"
+    assert ethanol["unit"] == "kJ" and ethanol["scale_exponent"] == 0
+    assert float(ethanol["reference"]) == pytest.approx(
+        (35 / 0.789) * 2999 * 101325 * 1e-6 / 1000, abs=0.005
+    )
     assert science["4.06"]["reference"] == "8.55"
     assert science["4.06"]["unit"] == "g"
     assert science["5.3-3"]["reference"] == "0.288"
