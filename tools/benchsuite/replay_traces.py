@@ -39,6 +39,10 @@ those deviations.
 closes the response and joins the request thread. ``--deadline-min`` is a whole-run
 deadline. On deadline or SIGINT the client stops sending, lets in-flight turns abort,
 writes ``turns.jsonl``, ``sessions.jsonl`` and ``summary.json``, and exits nonzero.
+With ``--natural-length`` it also streams per-turn ``answers.jsonl.gz`` (answer and
+reasoning text; no request headers). A turn whose ``finish_reason`` is ``length`` is a
+cap hit; a session is flagged ``degenerate`` when such a turn reports reasoning under
+10% of its output.
 
 Input verification: in open loop every turn is re-rendered with the pinned encoder and
 tokenizer and checked against the trace. In closed loop only turn 1 has a frozen prefix;
@@ -103,6 +107,7 @@ MODES = ("closed-loop", "open-loop")
 TRACE_REASONING_EFFORT = "high"
 NATURAL_MAX_TOKENS = 65_536
 USER_AGENT = "superinfer-benchsuite/0.1"
+DEGENERATE_REASONING_FRACTION = 0.10
 ENDPOINT_ERROR_KINDS = {
     "timeout",
     "network",
@@ -564,6 +569,7 @@ def _turn_row(
         else 0 <= cached_tokens <= prompt_tokens
     )
     assistant_message = measured["assistant_message"]
+    cap_hit = measured["finish_reason"] == "length" if natural_length else None
     row = {
         "session_id": session["session_id"],
         "session_index": session_index,
@@ -593,6 +599,7 @@ def _turn_row(
         "aborted": measured["aborted"],
         "shape_ok": shape_ok,
         "natural_length": natural_length,
+        "cap_hit": cap_hit,
         "prompt_ok": prompt_ok,
         "prompt_check": prompt_check,
         "cache_ok": cache_ok,
@@ -724,6 +731,7 @@ def replay_session(
     temperature: float = 0.0,
     api_key: str | None = None,
     natural_length: bool = False,
+    on_answer=None,
 ) -> dict:
     """Replay one session's turns strictly in order; never pipeline turns."""
     session_started = time.monotonic()
@@ -759,6 +767,29 @@ def replay_session(
             session, session_index, turn, position, measured, mode, natural_length
         )
         rows.append(row)
+        if on_answer is not None:
+            on_answer(
+                {
+                    "session_id": session["session_id"],
+                    "session_index": session_index,
+                    "traj_id": session["traj_id"],
+                    "turn": turn["turn"],
+                    "message_index": turn["message_index"],
+                    "answer_text": measured["assistant_message"].get("content") or "",
+                    "reasoning_text": measured["assistant_message"].get(
+                        "reasoning_content"
+                    ),
+                    "tool_calls": measured["assistant_message"].get("tool_calls"),
+                    "finish_reason": row["finish_reason"],
+                    "max_tokens": max_tokens,
+                    "cap_hit": row["cap_hit"],
+                    "completion_tokens": row["completion_tokens"],
+                    "reasoning_tokens": row["reasoning_tokens"],
+                    "capture_complete": (
+                        row["error"] is None and row["usage"] is not None
+                    ),
+                }
+            )
         if row["error"] is not None:
             print(
                 f"REPLAY-ERROR: session={session['session_id']} "
@@ -837,6 +868,15 @@ def replay_session(
         else None
     )
     cost, cost_status, cost_assumptions = _session_cost(rows, prices, len(turns))
+    cap_hit_turns = sum(1 for row in rows if row["cap_hit"])
+    degenerate = any(
+        row["cap_hit"]
+        and row["reasoning_tokens"] is not None
+        and row["completion_tokens"]
+        and row["reasoning_tokens"]
+        < DEGENERATE_REASONING_FRACTION * row["completion_tokens"]
+        for row in rows
+    )
     session_ended = time.monotonic()
     print(
         f"REPLAY-SESSION: session={session['session_id']} "
@@ -844,6 +884,7 @@ def replay_session(
         f"wall_s={wall:.3f} out={scored_output} speed={output_speed:.3f} "
         f"cache={_fmt(cache_hit_fraction, 4)} cost={_fmt(cost, 9)} "
         f"cost_status={cost_status} assumptions={','.join(cost_assumptions) or '-'} "
+        f"cap_hits={cap_hit_turns} degenerate={degenerate} "
         f"stop_reason={stopped_reason}",
         flush=True,
     )
@@ -889,6 +930,8 @@ def replay_session(
         "client_invalid_turns": client_invalid_turns,
         "valid": valid,
         "aborted": aborted,
+        "cap_hit_turns": cap_hit_turns,
+        "degenerate": degenerate,
         "stop_reason": stopped_reason,
         "error": ("Aborted: run stopped" if aborted else None),
     }
@@ -945,6 +988,11 @@ def summarize(
     aborted_turns = sum(row["aborted"] for row in rows)
     endpoint_failed_turns = sum(_endpoint_failure(row) for row in rows)
     client_invalid_turns = sum(_client_invalid(row) for row in rows)
+    cap_hit_turns = sum(session["cap_hit_turns"] for session in sessions)
+    cap_hit_sessions = sum(1 for session in sessions if session["cap_hit_turns"])
+    degenerate_session_ids = [
+        session["session_id"] for session in sessions if session["degenerate"]
+    ]
     valid_sessions = sum(session["valid"] for session in sessions)
     aborted_sessions = sum(session["aborted"] for session in sessions)
     endpoint_failed_sessions = sum(session["endpoint_failed"] for session in sessions)
@@ -1036,6 +1084,7 @@ def summarize(
         "temperature": temperature,
         "natural_length": natural_length,
         "ignore_eos": not natural_length,
+        "answers": "answers.jsonl.gz" if natural_length else None,
         "reasoning_effort": TRACE_REASONING_EFFORT,
         "max_error_rate": max_error_rate,
         "sessions": len(sessions),
@@ -1051,6 +1100,10 @@ def summarize(
         "aborted_turns": aborted_turns,
         "endpoint_failed_turns": endpoint_failed_turns,
         "client_invalid_turns": client_invalid_turns,
+        "cap_hit_turns": cap_hit_turns,
+        "cap_hit_sessions": cap_hit_sessions,
+        "degenerate_sessions": len(degenerate_session_ids),
+        "degenerate_session_ids": degenerate_session_ids,
         "endpoint_failed_sessions": endpoint_failed_sessions,
         "client_invalid_sessions": client_invalid_sessions,
         "missing_usage": missing_usage,
@@ -1282,6 +1335,8 @@ def verdict_lines(summary: dict) -> list[str]:
         f"errors={summary['errors']} failed_turns={summary['failed_turns']} "
         f"turns={summary['turns_attempted']}/{summary['turns_total']} "
         f"failed_sessions={summary['failed_sessions']} "
+        f"cap_hit_turns={summary['cap_hit_turns']} "
+        f"degenerate_sessions={summary['degenerate_sessions']} "
         f"status={run_status} {tag}"
     )
     return lines
@@ -1349,6 +1404,8 @@ def _placeholder_session(
         "client_invalid_turns": 0,
         "valid": False,
         "aborted": True,
+        "cap_hit_turns": 0,
+        "degenerate": False,
         "stop_reason": stop_reason,
         "error": error,
     }
@@ -1536,6 +1593,25 @@ def main(argv: list[str] | None = None) -> int:
             stop_event.set()
 
         results: dict[int, dict] = {}
+        answers_file = None
+        answers_lock = threading.Lock()
+        answers_stack = contextlib.ExitStack()
+        if args.natural_length:
+            out.mkdir(parents=True, exist_ok=True)
+            answers_file = answers_stack.enter_context(
+                gzip.open(  # noqa: SIM115 - closed by answers_stack
+                    out / "answers.jsonl.gz", "wt", encoding="utf-8"
+                )
+            )
+
+        def write_answer(record: dict) -> None:
+            with answers_lock:
+                if answers_file is None or answers_file.closed:
+                    return
+                answers_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+                answers_file.flush()
+
+        on_answer = write_answer if args.natural_length else None
         if not stop_event.is_set():
             pool = ThreadPoolExecutor(max_workers=args.concurrency)
             try:
@@ -1555,6 +1631,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.temperature,
                         api_key,
                         args.natural_length,
+                        on_answer,
                     ): index
                     for index, session in enumerate(sessions)
                 }
@@ -1579,6 +1656,8 @@ def main(argv: list[str] | None = None) -> int:
                     future.cancel()
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
+        with answers_lock:
+            answers_stack.close()
 
         for index, session in enumerate(sessions):
             results.setdefault(

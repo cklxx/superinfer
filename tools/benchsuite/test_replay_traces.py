@@ -86,6 +86,7 @@ class State:
         self.expected_auth: str | None = None
         self.chunk_cap: int | None = None
         self.usage_details = False
+        self.reasoning_tokens_override: int | None = None
 
 
 STATE = State()
@@ -248,11 +249,14 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(STATE.delay if STATE.mode == "slow_stream" else 0.003)
             if STATE.mode == "late_usage":
                 time.sleep(STATE.delay)
-            finish = {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
+            reason = "length" if STATE.mode == "cap" else "stop"
+            finish = {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(finish)}\n\n".encode())
             self.wfile.flush()
             if STATE.mode != "missing_usage":
                 completion = total - 1 if STATE.mode == "shape_miss" else total
+                if STATE.mode == "cap":
+                    completion = payload["max_tokens"]
                 prompt = prefix + 1 if STATE.mode == "prompt_mismatch" else prefix
                 usage = {"prompt_tokens": prompt, "completion_tokens": completion}
                 if STATE.mode == "cached" or (
@@ -260,9 +264,12 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     usage["prompt_tokens_details"] = {"cached_tokens": prefix // 2}
                 if STATE.usage_details:
-                    usage["completion_tokens_details"] = {
-                        "reasoning_tokens": completion // 2
-                    }
+                    reasoning = (
+                        STATE.reasoning_tokens_override
+                        if STATE.reasoning_tokens_override is not None
+                        else completion // 2
+                    )
+                    usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
                     usage.setdefault("prompt_tokens_details", {})["cached_tokens"] = (
                         prefix // 2
                     )
@@ -425,10 +432,12 @@ def test_temperature_is_configurable_and_labelled(kit, fake_server):
         for request in state.requests
     )
     assert "temperature=0.2" in result.stdout
+    assert not (kit[0] / "out" / "answers.jsonl.gz").exists()
 
 
 def test_natural_length_omits_ignore_eos_and_reports_session_usage(kit, fake_server):
     url, state = fake_server
+    state.mode = "reasoning"
     state.chunk_cap = 5
     state.usage_details = True
     result = run_client(kit, url, False, "--concurrency", "1", "--natural-length")
@@ -451,15 +460,63 @@ def test_natural_length_omits_ignore_eos_and_reports_session_usage(kit, fake_ser
     assert first["reasoning_tokens"] > 0
     assert first["cached_input_tokens"] is not None
     assert first["turns"][0]["reasoning_tokens"] is not None
+    assert first["cap_hit_turns"] == 0
+    assert first["degenerate"] is False
+    assert all(turn["cap_hit"] is False for turn in first["turns"])
+    answers_path = kit[0] / "out" / "answers.jsonl.gz"
+    with gzip.open(answers_path, "rt", encoding="utf-8") as handle:
+        answers = [json.loads(line) for line in handle if line.strip()]
+    assert len(answers) == sum(len(s["turns"]) for s in sessions.values())
+    assert {answer["session_id"] for answer in answers} == set(sessions)
+    assert all(isinstance(answer["answer_text"], str) for answer in answers)
+    assert any(answer["reasoning_text"] for answer in answers)
+    assert all(answer["cap_hit"] is False for answer in answers)
+
+
+def test_cap_hits_and_degenerate_sessions_are_reported(kit, fake_server):
+    url, state = fake_server
+    state.mode = "cap"
+    state.chunk_cap = 5
+    state.usage_details = True
+    state.reasoning_tokens_override = 1
+    result = run_client(kit, url, False, "--concurrency", "1", "--natural-length")
+    assert result.returncode == 0, result.stderr
+    sessions = {
+        session["session_id"]: session
+        for session in read_jsonl(kit[0] / "out" / "sessions.jsonl")
+    }
+    for session in sessions.values():
+        assert session["cap_hit_turns"] == session["turns_attempted"]
+        assert session["degenerate"] is True
+        assert all(turn["cap_hit"] for turn in session["turns"])
+        assert all(turn["finish_reason"] == "length" for turn in session["turns"])
+    summary = json.loads((kit[0] / "out" / "summary.json").read_text())
+    assert summary["cap_hit_turns"] == 4
+    assert summary["cap_hit_sessions"] == 2
+    assert summary["degenerate_sessions"] == 2
+    assert sorted(summary["degenerate_session_ids"]) == sorted(sessions)
+    assert "cap_hit_turns=4" in result.stdout
+    assert "degenerate_sessions=2" in result.stdout
+    with gzip.open(kit[0] / "out" / "answers.jsonl.gz", "rt", encoding="utf-8") as fh:
+        answers = [json.loads(line) for line in fh if line.strip()]
+    assert answers and all(answer["cap_hit"] for answer in answers)
+    assert all(answer["finish_reason"] == "length" for answer in answers)
 
 
 def test_api_key_env_is_sent_and_never_printed(kit, fake_server):
     url, state = fake_server
     state.expected_auth = "Bearer secret-token"
+    state.chunk_cap = 5
     env = dict(os.environ)
     env["REPLAY_TEST_KEY"] = "secret-token"
     command = _command(
-        kit, url, "--concurrency", "1", "--api-key-env", "REPLAY_TEST_KEY"
+        kit,
+        url,
+        "--concurrency",
+        "1",
+        "--api-key-env",
+        "REPLAY_TEST_KEY",
+        "--natural-length",
     )
     command += ["--no-verify"]
     result = subprocess.run(
@@ -474,6 +531,8 @@ def test_api_key_env_is_sent_and_never_printed(kit, fake_server):
     assert "secret-token" not in output
     for name in ("summary.json", "sessions.jsonl", "turns.jsonl"):
         assert "secret-token" not in (kit[0] / "out" / name).read_text()
+    with gzip.open(kit[0] / "out" / "answers.jsonl.gz", "rt", encoding="utf-8") as fh:
+        assert "secret-token" not in fh.read()
 
 
 def test_explicit_user_agent_is_sent_on_fixed_and_natural_paths(kit, fake_server):
