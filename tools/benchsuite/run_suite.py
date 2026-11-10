@@ -72,6 +72,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -106,6 +107,19 @@ def _plain_answer(text: str) -> str:
     return text
 
 
+def _numeric_literal(text: str) -> Decimal | None:
+    if (
+        re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?", text)
+        is None
+    ):
+        return None
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
 def score_exact_match(answer: str, reference) -> bool:
     """Score the last ANSWER line when present, else the whole stripped response.
 
@@ -115,7 +129,14 @@ def score_exact_match(answer: str, reference) -> bool:
     refs = reference if isinstance(reference, list) else [reference]
     marked = answer_lines(answer)
     got = _plain_answer(marked[-1] if marked else answer).lower()
-    return any(got == _plain_answer(str(r)).lower() for r in refs)
+    numeric = _numeric_literal(got)
+    for ref in refs:
+        expected = _plain_answer(str(ref)).lower()
+        if got == expected or (
+            numeric is not None and numeric == _numeric_literal(expected)
+        ):
+            return True
+    return False
 
 
 _NUM_BODY = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+"
@@ -1468,6 +1489,8 @@ class EndpointError(RuntimeError):
         client_timed_out=None,
         http_status=None,
         endpoint_failure=True,
+        http_error_body=None,
+        http_error_body_truncated=False,
     ):
         super().__init__(message)
         self.completion = completion
@@ -1479,6 +1502,8 @@ class EndpointError(RuntimeError):
         )
         self.http_status = http_status
         self.endpoint_failure = endpoint_failure
+        self.http_error_body = http_error_body
+        self.http_error_body_truncated = http_error_body_truncated
 
 
 class Completion(NamedTuple):
@@ -1606,6 +1631,9 @@ def _failure_fields(exc: BaseException, timeout_s: float) -> dict:
         finish_reason=completion.finish_reason if completion else None,
         ttft_s=completion.ttft_s if completion else None,
         error=repr(exc)[:200],
+        detail=getattr(exc, "http_error_body", None),
+        http_error_body=getattr(exc, "http_error_body", None),
+        http_error_body_truncated=getattr(exc, "http_error_body_truncated", False),
     )
     return fields
 
@@ -1845,6 +1873,8 @@ def _http_worker() -> int:
                 "client_timed_out": exc.client_timed_out,
                 "http_status": exc.http_status,
                 "endpoint_failure": exc.endpoint_failure,
+                "http_error_body": exc.http_error_body,
+                "http_error_body_truncated": exc.http_error_body_truncated,
             },
         )
     return 0
@@ -1867,7 +1897,10 @@ def _redact_secret(value, key):
     if key is None:
         return value
     if isinstance(value, str):
-        return value.replace(key, "[REDACTED]")
+        forms = {key, json.dumps(key)[1:-1], json.dumps(key, ensure_ascii=False)[1:-1]}
+        for form in sorted(forms, key=len, reverse=True):
+            value = value.replace(form, "[REDACTED]")
+        return value
     if isinstance(value, list):
         return [_redact_secret(v, key) for v in value]
     if isinstance(value, dict):
@@ -1875,6 +1908,45 @@ def _redact_secret(value, key):
             _redact_secret(k, key): _redact_secret(v, key) for k, v in value.items()
         }
     return value
+
+
+def _http_error_diagnostic(response, deadline, clock, key):
+    payload = bytearray()
+    incomplete = False
+    try:
+        while len(payload) < 65536:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("error-body deadline exceeded")
+            connection = getattr(
+                getattr(getattr(response, "fp", None), "raw", None), "_sock", None
+            )
+            if connection is not None:
+                connection.settimeout(remaining)
+            chunk = response.read1(min(4096, 65536 - len(payload)))
+            if not chunk:
+                break
+            clock.last_byte = time.monotonic()
+            payload.extend(chunk)
+        else:
+            incomplete = True
+    except (OSError, http.client.HTTPException):
+        incomplete = True
+    finally:
+        response.close()
+    try:
+        body = json.loads(payload)
+    except ValueError:
+        body = None
+    text = (
+        json.dumps(_redact_secret(body, key), ensure_ascii=False)
+        if body is not None
+        else _redact_secret(payload.decode("utf-8", "replace"), key)
+    )
+    encoded = text.encode("utf-8")
+    diagnostic = encoded[:1024].decode("utf-8", "ignore")
+    usage = body.get("usage") if isinstance(body, dict) else None
+    return diagnostic, incomplete or len(encoded) > 1024, usage
 
 
 def chat_completion(
@@ -2037,13 +2109,14 @@ def chat_completion(
         return snapshot()
     except Exception as exc:
         status = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+        error_body = None
+        error_body_truncated = False
         if isinstance(exc, urllib.error.HTTPError):
-            with contextlib.suppress(ValueError, OSError):
-                body = json.loads(
-                    b"\n".join(_deadline_lines(exc, started + timeout_s, clock))
-                )
-                if body.get("usage") is not None:
-                    usage = body["usage"]
+            error_body, error_body_truncated, error_usage = _http_error_diagnostic(
+                exc, started + timeout_s, clock, key
+            )
+            if error_usage is not None:
+                usage = error_usage
         endpoint_failure = status is None or status in (408, 429) or status >= 500
         raise EndpointError(
             _redact_secret(f"{type(exc).__name__}: {exc}", key),
@@ -2052,6 +2125,8 @@ def chat_completion(
             client_timed_out=_is_timeout(exc),
             http_status=status,
             endpoint_failure=endpoint_failure,
+            http_error_body=error_body,
+            http_error_body_truncated=error_body_truncated,
         ) from exc
 
 
@@ -2340,6 +2415,9 @@ def run_tool_task(
                 client_timed_out=failure["client_timed_out"],
                 http_status=failure["http_status"],
                 error=failure["error"],
+                detail=failure["detail"],
+                http_error_body=failure["http_error_body"],
+                http_error_body_truncated=failure["http_error_body_truncated"],
             )
             return row
         turns += 1
@@ -2580,6 +2658,10 @@ def run_workload(
                     status=row["status"],
                     correct=row["correct"],
                     requests=requests,
+                    http_error_body=row.get("http_error_body"),
+                    http_error_body_truncated=row.get(
+                        "http_error_body_truncated", False
+                    ),
                     capture_complete=(
                         row["status"] not in ("NOT-DISPATCHED", "TRUNCATED")
                         and bool(requests)
