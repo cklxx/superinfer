@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import gzip
 import hashlib
 import importlib.util
@@ -13,6 +14,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -160,6 +162,33 @@ def test_a_wrong_entity_answer_cannot_be_in_the_reference_list():
     row["reference"] = [*row["reference"], row["wrong_answer"]]
     errors = build.validate_row(row, None)
     assert any("wrong entity" in error for error in errors)
+
+
+def test_no_shipped_prompt_contains_a_deepseek_special_token():
+    for name in [*build.BUCKET_FILES.values(), build.CLOSED_FILE]:
+        for row in _read(name):
+            match = build.SPECIAL_TOKEN_RE.search(row["prompt"])
+            assert match is None, f"{row['id']} has {match.group(0)!r}"
+
+
+def test_a_special_token_prompt_fails_validation():
+    row = dict(_bucket_rows("1k")[0])
+    row["prompt"] = row["prompt"].replace("\n", "\n<｜deepseek_image｜>", 1)
+    errors = build.validate_row(row, None)
+    assert any("special token" in error for error in errors)
+
+
+def test_fillers_skip_files_with_special_tokens():
+    files = [
+        build.FileInfo(path, content, 10, ast.parse(content))
+        for path, content in (
+            ("vllm/poisoned.py", "X = '<｜▁pad▁｜>'\n"),
+            ("vllm/clean.py", "Y = 1\n"),
+        )
+    ]
+    catalog = SimpleNamespace(files=files)
+    chosen = build.select_fillers(catalog, "s1", set(), "constant", "Z", 5)
+    assert [file.path for file in chosen] == ["vllm/clean.py"]
 
 
 def test_check_only_mode_passes():

@@ -73,7 +73,12 @@ def _write_cell(
     return path
 
 
-def _write_replay(run_dir: Path, concurrency: int, speed_scale: float = 1.0) -> None:
+def _write_replay(
+    run_dir: Path,
+    concurrency: int,
+    speed_scale: float = 1.0,
+    token_scale: float = 1.0,
+) -> None:
     sessions = []
     for index in range(N_REQUESTS):
         sessions.append(
@@ -87,6 +92,13 @@ def _write_replay(run_dir: Path, concurrency: int, speed_scale: float = 1.0) -> 
                 "answering_time_s": AGENTIC_TIME * speed_scale,
                 "prompt_tokens": 1000,
                 "cached_input_tokens": 900,
+                "turns": [
+                    {
+                        "turn": 0,
+                        "completion_tokens": int(AGENTIC_OUTPUT * token_scale),
+                        "cap_hit": False,
+                    }
+                ],
             }
         )
     replay = run_dir / "replay" / f"c{concurrency}"
@@ -100,6 +112,7 @@ def _write_replay(run_dir: Path, concurrency: int, speed_scale: float = 1.0) -> 
             {
                 "concurrency": concurrency,
                 "wall_clock_s": AGENTIC_TIME * speed_scale,
+                "natural_length": True,
             }
         ),
         encoding="utf-8",
@@ -180,7 +193,9 @@ def make_run(
                 failures=failures if workload == "1k" else 0,
                 vary=vary,
             )
-        _write_replay(run_dir, concurrency, speed_scale=speed_scale)
+        _write_replay(
+            run_dir, concurrency, speed_scale=speed_scale, token_scale=token_scale
+        )
     _write_suite(run_dir, correct_scale=correct_scale, token_scale=token_scale)
     _write_manifest(run_dir, name, model_revision=model_revision)
     return run_dir
@@ -611,7 +626,13 @@ def test_token_ci_excluding_one_flags_a_small_change(tmp_path, reference):
     candidate = make_run(tmp_path, "ci_cand", token_scale=0.97)
     result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
     token = result["per_concurrency"]["1"]["gates"]["token_profile"]
-    assert token["r"] == pytest.approx(0.96)
+    # Class A (replay) scales 100 -> 97; class B (math/science) scales
+    # 50 -> 48; the weights are renormalised over the two present classes.
+    expected = (0.956 * 0.97 + 0.043 * 0.96) / (0.956 + 0.043)
+    assert token["r"] == pytest.approx(expected)
+    assert token["classes"]["A"]["r"] == pytest.approx(0.97)
+    assert token["classes"]["B"]["r"] == pytest.approx(0.96)
+    assert token["classes"]["C"]["status"] == "NO-DATA"
     assert token["ci"][1] < 1.0
     assert token["status"] == "FAIL"
     assert token["reason"] == "TOKEN-PROFILE-CHANGED"
@@ -630,6 +651,12 @@ def test_compare_uses_the_c10_ratio_at_c1_and_labels_it(tmp_path, reference):
             "\n".join(json.dumps(row) for row in rows if row["c"] == 10) + "\n",
             encoding="utf-8",
         )
+        # c=1 is the fixed-length speed arm: it carries no natural-length
+        # tokens, so the token ratio must come from the c=10 arm.
+        path = run_dir / "replay" / "c1" / "summary.json"
+        summary = json.loads(path.read_text())
+        summary["natural_length"] = False
+        path.write_text(json.dumps(summary), encoding="utf-8")
     result = scorecard.compare_runs(candidate, baseline, reference, samples=50, seed=0)
     block = result["per_concurrency"]["1"]
     token = block["gates"]["token_profile"]
@@ -1073,8 +1100,78 @@ def test_cap_hit_pairs_are_excluded_from_r_and_block_verdict(tmp_path, reference
     assert token["status"] == "NOT-COMPARABLE"
     assert "cap-hit" in token["reason"]
     assert block["verdict"] == "NOT-COMPARABLE(token-ratio)"
-    assert "single-turn-dominated" in token["label"]
+    assert "class-weighted" in token["label"]
     assert "NOT-AA-INDEX" in token["label"]
+
+
+def test_capped_agentic_turn_drops_later_turns_from_class_a(tmp_path, reference):
+    baseline = make_run(tmp_path, "agentic_cap_base")
+    candidate = make_run(tmp_path, "agentic_cap_cand", speed_scale=0.5)
+
+    def rewrite(run_dir, mutate):
+        for concurrency in (1, 10):
+            path = run_dir / "replay" / f"c{concurrency}" / "sessions.jsonl"
+            sessions = [
+                json.loads(line)
+                for line in path.read_text().splitlines()
+                if line.strip()
+            ]
+            for session in sessions:
+                mutate(session)
+            path.write_text(
+                "\n".join(json.dumps(session) for session in sessions) + "\n",
+                encoding="utf-8",
+            )
+
+    def turns(tokens, capped_turn=None):
+        return [
+            {
+                "turn": index,
+                "completion_tokens": value,
+                "cap_hit": index == capped_turn,
+            }
+            for index, value in enumerate(tokens)
+        ]
+
+    rewrite(
+        candidate,
+        lambda session: session.update(
+            turns=(
+                turns([10, 20, 777], capped_turn=1)
+                if session["session_id"] == "s0"
+                else turns([10, 20, 999])
+            )
+        ),
+    )
+    rewrite(baseline, lambda session: session.update(turns=turns([10, 20, 999])))
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    token = result["per_concurrency"]["1"]["gates"]["token_profile"]
+    assert token["classes"]["A"]["r"] == pytest.approx(1.0)
+    assert token["agentic_capped_sessions"] == 1
+    assert token["agentic_cap_hit_excluded_turns"] == 2
+    assert token["agentic_paired_turns"] == 10
+    assert token["status"] == "PASS"
+
+
+def test_class_a_without_agentic_pairs_is_not_comparable(tmp_path, reference):
+    baseline = make_run(tmp_path, "no_agentic_base")
+    candidate = make_run(tmp_path, "no_agentic_cand", speed_scale=0.5)
+    for run_dir in (baseline, candidate):
+        for concurrency in (1, 10):
+            path = run_dir / "replay" / f"c{concurrency}" / "summary.json"
+            summary = json.loads(path.read_text())
+            summary["natural_length"] = False
+            path.write_text(json.dumps(summary), encoding="utf-8")
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    block = result["per_concurrency"]["1"]
+    token = block["gates"]["token_profile"]
+    assert token["status"] == "NOT-COMPARABLE"
+    assert token["reason"] == "token-ratio: no agentic data"
+    assert token["classes"]["A"]["status"] == "NO-DATA"
+    assert block["verdict"] == "NOT-COMPARABLE(token-ratio)"
+    markdown = scorecard.render_compare_markdown(result)
+    assert "Token ratio by class" in markdown
+    assert "| A |" in markdown
 
 
 def test_pairing_uses_task_id_not_dataset_index(tmp_path, reference):
