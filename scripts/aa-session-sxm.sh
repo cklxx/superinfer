@@ -210,6 +210,10 @@ EVIDENCE_MARGIN_S=${AA_EVIDENCE_MARGIN_S:-480}
 MIN_USEFUL_S=${AA_MIN_USEFUL_S:-600}
 SCP_TIMEOUT=${AA_SCP_TIMEOUT:-600}
 PULL_GRACE_S=${AA_PULL_GRACE_S:-120}
+# After TERM, timeout gives collect this long before SIGKILL. The review showed
+# 60s is not enough for stop_serving plus the archive on a slow box; the early
+# archive pass makes even a kill survivable, and 360s covers a normal teardown.
+KILL_AFTER_S=${AA_KILL_AFTER_S:-360}
 WATCHDOG_PID=""
 NOTIFY_PID=""
 INSTANCE_ID=""
@@ -343,8 +347,34 @@ set -u
 RUN_ID=${1:?}
 TRIES=${2:-180}
 WAIT=${3:-5}
-for _ in $(seq 1 "$TRIES"); do
-  ids=$(vastai show instances --raw 2>/dev/null | python3 -c '
+
+# GNU timeout is not on macOS; bound each Vast call either way so one hung
+# lookup cannot stall the reaper forever.
+bounded() {
+  local secs=$1 pid i
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+    return $?
+  fi
+  "$@" &
+  pid=$!
+  for ((i = 0; i < secs; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 124
+  fi
+  wait "$pid"
+}
+
+label_ids() {
+  bounded 60 vastai show instances --raw 2>/dev/null | python3 -c '
 import json
 import sys
 
@@ -355,17 +385,37 @@ except Exception:
 for row in rows:
     if str(row.get("label")) == sys.argv[1]:
         print(row.get("id"))
-' "$RUN_ID" 2>/dev/null || true)
-  if [ -n "$ids" ]; then
-    for id in $ids; do
-      echo "LATE-REAPER: destroy instance=$id at $(date -u +%FT%TZ)"
-      vastai destroy instance "$id" -y || true
-    done
-    exit 0
+' "$RUN_ID" 2>/dev/null || true
+}
+
+seen=0
+remaining=""
+for _ in $(seq 1 "$TRIES"); do
+  ids=$(label_ids)
+  [ -z "$ids" ] || seen=1
+  for id in $ids; do
+    echo "LATE-REAPER: destroy instance=$id at $(date -u +%FT%TZ)"
+    bounded 60 vastai destroy instance "$id" -y ||
+      echo "LATE-REAPER: destroy command failed instance=$id"
+  done
+  if [ "$seen" = 1 ]; then
+    # Only the listing is proof; retry while the instance is still there.
+    sleep 2
+    remaining=$(label_ids)
+    if [ -z "$remaining" ]; then
+      echo "LATE-REAPER: DESTROYED (listing confirms label=$RUN_ID is gone)"
+      exit 0
+    fi
+    echo "LATE-REAPER: still listed after destroy: $remaining"
   fi
   sleep "$WAIT"
 done
-echo "LATE-REAPER: done without finding label=$RUN_ID"
+if [ "$seen" = 0 ]; then
+  echo "LATE-REAPER: done without finding label=$RUN_ID"
+else
+  echo "LATE-REAPER: UNRESOLVED still listed: $remaining"
+fi
+exit 1
 REAPER
   chmod +x "$OUT/late-reaper.sh"
   nohup bash "$OUT/late-reaper.sh" "$RUN_ID" "$REAPER_TRIES" "$REAPER_WAIT" \
@@ -481,6 +531,15 @@ cleanup() {
       fi
       KNOWN_IDS=$(norm_ids "$KNOWN_IDS" "$INSTANCE_ID" "$ids" | tr '\n' ' ')
       KNOWN_IDS=${KNOWN_IDS% }
+      if [ -z "$KNOWN_IDS" ] && [ "$CREATED" = 0 ]; then
+        # Interrupted while `vastai create` was in flight and the listing still
+        # lags: the instance may exist and bill. Keep reaping it and never
+        # report NO-INSTANCE.
+        echo "CREATE: no instance by label=$RUN_ID after the interrupt; starting the late reaper"
+        start_late_reaper
+        CLEANUP_UNCONFIRMED=1
+        echo "CLEANUP: UNCONFIRMED (late reaper pid $LATE_REAPER_PID)"
+      fi
     fi
     if [ "$CREATED" = 1 ] && [ "$DESTROYED" = 0 ] && [ "$DESTROY_ISSUED" = 0 ]; then
       # A failed create may already have issued destroys; only the listing is
@@ -508,7 +567,7 @@ cleanup() {
     elif [ "$CREATED" = 1 ]; then
       # check_gone already printed the single CLEANUP: DESTROYED line.
       [ "$DESTROYED_SAID" = 1 ] || echo "CLEANUP: DESTROYED instance=$INSTANCE_ID"
-    else
+    elif [ "$CLEANUP_UNCONFIRMED" != 1 ]; then
       echo "CLEANUP: NO-INSTANCE"
     fi
   fi
@@ -670,6 +729,12 @@ def compute_cap(value):
     return number / 100.0 if number > 100 else number
 
 
+def country(value):
+    # Vast's geolocation is "City, Region, CC" (for example "Guangdong, CN").
+    # The country is the last comma-separated field, not the whole string.
+    return str(value or "").split(",")[-1].strip().upper()
+
+
 with open(sys.argv[1]) as handle:
     rows = json.load(handle)
 
@@ -682,7 +747,7 @@ ok = [
     and int(row.get("num_gpus", 0)) == 4
     and major(row.get("driver_version")) >= 580
     and compute_cap(row.get("compute_cap")) >= 9.0
-    and str(row.get("geolocation", "")).strip().upper() != "CN"
+    and country(row.get("geolocation")) != "CN"
     and str(row.get("machine_id", "")) not in exclude
     and row.get("rentable", True)
     and row.get("dph_total") is not None
@@ -845,11 +910,11 @@ collect() {
   local rc=\$?
   trap - EXIT TERM INT
   set +e
-  stop_serving
-  stop_gpu_sampler
   mkdir -p "\$EVIDENCE"
+  # The archive goes before the slow teardown: timeout's kill-after can land
+  # while stop_serving waits, and a run with a usable evidence.tgz is worth
+  # more than a complete teardown. It is refreshed atomically below.
   cp /data/run.log "\$EVIDENCE/run.log" 2>/dev/null
-  nvidia-smi >"\$EVIDENCE/nvidia-smi.txt" 2>/dev/null
   cp "\$REPO/superinfer/pins.yaml" "\$EVIDENCE/" 2>/dev/null
   printf '%s\n' "\$GIT_SHA" >"\$EVIDENCE/git-sha.txt"
   for d in suite sweep; do
@@ -858,6 +923,12 @@ collect() {
   for d in "\$OUTROOT"/agentic-replay*; do
     [ -d "\$d" ] && cp -r "\$d" "\$EVIDENCE/" 2>/dev/null
   done
+  tar czf /data/evidence.tgz -C "\$EVIDENCE" . 2>/dev/null
+  sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
+  [ -z "\${AA_COLLECT_SLEEP_S:-}" ] || sleep "\$AA_COLLECT_SLEEP_S"
+  stop_serving
+  stop_gpu_sampler
+  nvidia-smi >"\$EVIDENCE/nvidia-smi.txt" 2>/dev/null
   META_PY=\${VENV_PY:-}
   { [ -n "\$META_PY" ] && [ -x "\$META_PY" ]; } ||
     META_PY=\$(command -v python3 2>/dev/null || true)
@@ -876,8 +947,12 @@ collect() {
     cd "\$EVIDENCE" || exit 1
     sha256sum ./* >sha256.txt 2>/dev/null
   )
-  tar czf /data/evidence.tgz -C "\$EVIDENCE" . 2>/dev/null
-  sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
+  # Atomic refresh: a kill during a rewrite must never truncate the archive
+  # that the early pass already made usable.
+  if tar czf /data/evidence.tgz.new -C "\$EVIDENCE" . 2>/dev/null; then
+    mv /data/evidence.tgz.new /data/evidence.tgz
+    sha256sum /data/evidence.tgz >/data/evidence.tgz.sha256 2>/dev/null
+  fi
   printf '%s\n' "\$rc" >/data/STATUS
   for _ in \$(seq 1 "\${AA_PULLED_TRIES:-60}"); do
     [ -f /data/PULLED ] && break
@@ -1728,7 +1803,7 @@ print_plan() {
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
-+ ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k 60 <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman
++ ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k ${KILL_AFTER_S} <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman; collect gets ${KILL_AFTER_S}s after TERM
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
 + ssh -p \$PORT root@\$HOST 'touch /data/PULLED'
@@ -2260,10 +2335,10 @@ if [ "$RUN_SECONDS" -lt "$MIN_USEFUL_S" ]; then
   echo "LAUNCH: REFUSED remaining_s=$((HARD_DEADLINE - $(date +%s))) run_s=$RUN_SECONDS evidence_margin_s=$EVIDENCE_MARGIN_S"
   die "refusing to launch: not enough time for a useful run and its evidence"
 fi
-printf '+ ssh launch (nohup, timeout -k 60 %ss: evidence margin %ss before the deadman)\n' \
-  "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
+printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
+  "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k 60 ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
@@ -2363,8 +2438,18 @@ PY
     echo "EVIDENCE: sha256 MISMATCH remote=$REMOTE_SHA local=$LOCAL_SHA"
   fi
 else
-  EVIDENCE_PRESENT=0
-  echo "EVIDENCE: missing (remote produced none)"
+  # collect may have been KILLed before writing the archive; the raw evidence
+  # directory is still worth pulling, and the scorecard can mark it NO-DATA.
+  rm -rf "$OUT/evidence"
+  if run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -r -P "$PORT" \
+    root@"$HOST":/data/evidence "$OUT/evidence"; then
+    EVIDENCE_PULLED=1
+    EVIDENCE_PRESENT=1
+    echo "EVIDENCE: tgz missing; pulled raw /data/evidence -> $OUT/evidence"
+  else
+    EVIDENCE_PRESENT=0
+    echo "EVIDENCE: missing (remote produced none)"
+  fi
 fi
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" 'touch /data/PULLED' 2>/dev/null || true
 

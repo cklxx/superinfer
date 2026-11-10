@@ -100,6 +100,13 @@ JSON
     echo "$3" >> "$R/destroy.log"
     [ -z "${AA_FAKE_DESTROY_SLEEP:-}" ] || sleep "$AA_FAKE_DESTROY_SLEEP"
     if [ "${AA_FAKE_DESTROY_FAIL:-0}" = 1 ]; then exit 1; fi
+    if [ -n "${AA_FAKE_DESTROY_FAIL_N:-}" ]; then
+      failed=$(cat "$R/dfail" 2>/dev/null || echo 0)
+      if [ "$failed" -lt "${AA_FAKE_DESTROY_FAIL_N}" ]; then
+        echo $((failed + 1)) > "$R/dfail"
+        exit 1
+      fi
+    fi
     if [ -n "${AA_FAKE_DESTROY_LAG_N:-}" ]; then
       echo "${AA_FAKE_DESTROY_LAG_N}" > "$R/lag"
     else
@@ -706,6 +713,11 @@ def test_a_tokenizer_that_does_not_match_the_manifest_is_refused(harness):
 
 
 def test_missing_evidence_with_status_zero_exits_nonzero(harness):
+    # Neither the archive nor the raw directory exists: the fallback pull must
+    # fail closed, not turn a missing evidence set into a passing session.
+    import shutil
+
+    shutil.rmtree(harness.remote / "evidence")
     result = run_launcher(
         harness, "--yes", env=launcher_env(harness, AA_FAKE_NO_EVIDENCE="1")
     )
@@ -776,6 +788,36 @@ def test_allow_unverified_replay_passes_the_flag(harness):
     launches = [line for line in calls(harness, "ssh") if "nohup timeout" in line]
     assert launches and "AA_ALLOW_NO_VERIFY='1'" in launches[0]
     assert (harness.out / "run/pack.sha256").is_file()
+
+
+def test_a_missing_tgz_falls_back_to_the_raw_evidence_directory(harness):
+    # collect can be KILLed before it writes the archive; the raw directory is
+    # still worth pulling, and the scorecard can mark it NO-DATA on its own.
+    env = launcher_env(harness, AA_FAKE_NO_EVIDENCE="1")
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "EVIDENCE: tgz missing; pulled raw /data/evidence" in result.stdout
+    assert (harness.out / "run/evidence/suite/summary.json").exists()
+    assert "SCORECARD: PASS" in result.stdout
+
+
+def test_collect_writes_the_archive_before_the_slow_teardown():
+    # The archive must exist before stop_serving: timeout's kill-after can land
+    # while the server is shutting down, and the run should still be pullable.
+    result = subprocess.run(
+        ["bash", str(LAUNCHER), "--print-remote"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    body = result.stdout
+    start = body.index("collect() {")
+    end = body.index("\ntrap 'exit 143' TERM INT", start)
+    collect = body[start:end]
+    assert collect.index("tar czf /data/evidence.tgz") < collect.index(
+        "\n  stop_serving\n"
+    )
+    assert "/data/evidence.tgz.new" in collect
 
 
 def test_an_evidence_sha_mismatch_exits_nonzero(harness):
@@ -1195,6 +1237,63 @@ def test_a_lost_create_that_never_shows_starts_a_late_reaper(harness):
     assert "show instances" in text and "destroy instance" in text
 
 
+def test_the_late_reaper_retries_a_failed_destroy_and_confirms(harness):
+    # The instance appears only after the local search; the first destroy
+    # fails. The reaper must retry, confirm via the listing, and only report
+    # DESTROYED when the label is gone.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_OUT="Error: timeout",
+        AA_FAKE_CREATE_RC="1",
+        AA_FAKE_HIDE_N="3",
+        AA_LABEL_WAIT="0",
+        AA_LABEL_TOTAL_S="0",
+        AA_REAPER_TRIES="40",
+        AA_REAPER_WAIT="0.1",
+        AA_FAKE_DESTROY_FAIL_N="1",
+    )
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode == 1
+    assert "CLEANUP: UNCONFIRMED" in result.stdout
+    log_path = harness.out / "run/late-reaper.log"
+    assert wait_for(
+        lambda: log_path.exists() and "DESTROYED" in log_path.read_text(), 30
+    ), log_path.read_text() if log_path.exists() else "no reaper log"
+    text = log_path.read_text()
+    assert text.count("destroy instance=123456") >= 2
+    assert "destroy command failed instance=123456" in text
+    assert wait_for(lambda: not (harness.remote / "instance").exists(), 10)
+    assert destroy_ids(harness) == ["123456", "123456"]
+
+
+def test_ctrl_c_during_create_with_a_lagging_listing_starts_the_reaper(harness):
+    # Interrupt while `vastai create` is in flight and the label listing hides
+    # the instance. Cleanup must not say NO-INSTANCE; it leaves the reaper.
+    env = launcher_env(
+        harness,
+        AA_FAKE_CREATE_SLEEP="30",
+        AA_FAKE_HIDE_N="99",
+        AA_LABEL_WAIT="0",
+        AA_REAPER_TRIES="5",
+        AA_REAPER_WAIT="0.1",
+        AA_DEADLINE_SECONDS="120",
+    )
+    process = spawn_launcher(harness, "--yes", env=env)
+    try:
+        assert wait_for(lambda: (harness.remote / "instance").exists())
+        out, rc = interrupt(process)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert rc == 130, rc
+    assert "CLEANUP: UNCONFIRMED (late reaper pid " in out
+    assert "CLEANUP: NO-INSTANCE" not in out
+    log_path = harness.out / "run/late-reaper.log"
+    assert wait_for(
+        lambda: log_path.exists() and "done without finding" in log_path.read_text(), 20
+    )
+
+
 def test_a_known_create_id_is_destroyed_once_when_the_label_also_lists_it(harness):
     # The response id and the label listing name the same instance; the
     # normalised id set must destroy it once, not twice.
@@ -1351,6 +1450,45 @@ def test_the_offer_filter_accepts_the_real_h200_shape(tmp_path):
     assert result.stdout.split("|")[0] == "3"
 
 
+def test_the_offer_filter_excludes_china_by_country_code(tmp_path):
+    # Real Vast geolocations are "Region, CC" (for example "Guangdong, CN").
+    # Comparing the whole string to "CN" would rent the cheaper Chinese host.
+    base = {
+        "num_gpus": 4,
+        "gpu_name": "H200",
+        "driver_version": "580.65.06",
+        "compute_cap": 900,
+        "rentable": True,
+        "disk_space": 2000,
+        "machine_id": 11,
+    }
+    offers = [
+        {**base, "id": 1, "geolocation": "Guangdong, CN", "dph_total": 18.0},
+        {**base, "id": 2, "geolocation": "US", "dph_total": 29.07},
+        {**base, "id": 3, "geolocation": "California, US", "dph_total": 30.0},
+    ]
+    path = tmp_path / "offers.json"
+    path.write_text(json.dumps(offers))
+    script = _filter_script(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(script), str(path), "700"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("|")[0] == "2"
+    only_cn = [offers[0]]
+    path.write_text(json.dumps(only_cn))
+    result = subprocess.run(
+        [sys.executable, str(script), str(path), "700"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 1
+
+
 def test_the_offer_filter_compares_the_dotted_driver_string(tmp_path):
     offers = [
         {
@@ -1436,9 +1574,11 @@ def test_the_remote_timeout_ends_before_the_deadman(harness):
     result = run_launcher(harness, "--yes", env=launcher_env(harness))
     assert result.returncode == 0, result.stdout + result.stderr
     launch = next(line for line in calls(harness, "ssh") if "nohup timeout" in line)
-    assert "nohup timeout -k 60 " in launch, launch
+    # collect gets 360s after TERM: 60s was not enough for stop_serving plus
+    # the archive on a slow box.
+    assert "nohup timeout -k 360 " in launch, launch
     run_seconds = int(launch.split("AA_RUN_SECONDS='")[1].split("'")[0])
-    assert f"timeout -k 60 {run_seconds}s " in launch, launch
+    assert f"timeout -k 360 {run_seconds}s " in launch, launch
     deadman = next(
         line for line in calls(harness, "ssh") if "nohup bash /data/deadman.sh" in line
     )
