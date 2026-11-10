@@ -5,6 +5,8 @@
 Each task is a haystack of real Apache-2.0 source files with one needle
 definition and one similar-looking distractor definition. The answer is
 extracted by AST from the needle, so scoring is exact and needs no judge.
+Source files containing a DeepSeek special token (``<｜...｜>``) are never used as
+filler, because hosted tokenizers encode them as control tokens or reject them.
 
     .venv/bin/python tools/benchsuite/build/build_repo_qa.py
 
@@ -28,6 +30,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import regex as re
 from tokenizers import Tokenizer
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -45,6 +48,7 @@ BUCKET_FILES = {bucket: f"repo-qa-{bucket}.jsonl.gz" for bucket, _ in BUCKETS}
 DEPTHS = ("start", "middle", "end")
 TASKS_PER_BUCKET = 30
 KINDS = ("base", "constant", "default", "param_count")
+SPECIAL_TOKEN_RE = re.compile(r"<｜[^｜>]{1,40}｜>")
 
 INTRO = (
     "You are given a codebase excerpt. Each file is preceded by a line "
@@ -560,7 +564,11 @@ def select_fillers(
     chosen = []
     total = 0
     for file in ranked:
-        if file.path in excluded or _defines(file, kind, entity):
+        if (
+            file.path in excluded
+            or _defines(file, kind, entity)
+            or SPECIAL_TOKEN_RE.search(file.content)
+        ):
             continue
         chosen.append(file)
         total += file.tokens
@@ -818,6 +826,9 @@ def validate_row(row: dict, tokenizer: Tokenizer | None = None) -> list[str]:
         errors.append(f"{label}: check is {row['check']!r}")
     if not row["reference"]:
         errors.append(f"{label}: empty reference")
+    special = SPECIAL_TOKEN_RE.search(row["prompt"])
+    if special is not None:
+        errors.append(f"{label}: special token {special.group(0)}")
     if _variants_overlap(
         row["reference"], value_variants(row["wrong_answer"], row["kind"])
     ):

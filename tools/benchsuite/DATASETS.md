@@ -472,7 +472,7 @@ Contexts come in three buckets, 30 tasks each, with ten tasks at each depth
 | --- | --- | --- | --- | --- |
 | `repo-qa-1k.jsonl.gz` | 30 | 1,000 | 999-1,001 | 10 / 10 / 1 / 9 |
 | `repo-qa-10k.jsonl.gz` | 30 | 10,000 | 9,999-10,001 | 8 / 8 / 7 / 7 |
-| `repo-qa-100k.jsonl.gz` | 30 | 100,000 | 99,989-100,001 | 8 / 8 / 7 / 7 |
+| `repo-qa-100k.jsonl.gz` | 30 | 100,000 | 99,999-100,001 | 8 / 8 / 7 / 7 |
 | `repo-qa-closed.jsonl.gz` | 90 | n/a | short prompts | same questions, no context |
 
 The 1K bucket is skewed toward base-class and constant questions because the
@@ -512,11 +512,20 @@ sizes for every file, plus per-bucket counts, token statistics, and the source
 and tokenizer revisions. Rebuilding from the same commit and tokenizer produces
 byte-identical `.gz` files.
 
+Source files containing a DeepSeek special token (`<｜...｜>`) are never used as
+filler, and `validate_row` rejects any prompt that contains one. Hosted
+tokenizers encode these as control tokens, and Together rejects
+`<｜deepseek_image｜>` with a 400. The rule changed only `repo-qa-100k-10` and
+`repo-qa-100k-15`: their filler had included
+`vllm/models/deepseek_v4/common/mm_preprocess.py`. Their IDs, questions and
+references are unchanged; the other 88 context tasks and the closed-book file
+are byte-identical.
+
 | file | tasks | compressed bytes |
 | --- | --- | --- |
 | `repo-qa-1k.jsonl.gz` | 30 | 33,094 |
 | `repo-qa-10k.jsonl.gz` | 30 | 275,930 |
-| `repo-qa-100k.jsonl.gz` | 30 | 2,661,803 |
+| `repo-qa-100k.jsonl.gz` | 30 | 2,661,929 |
 | `repo-qa-closed.jsonl.gz` | 90 | 7,100 |
 
 Total committed size is about 3.0 MB, versus 13.3 MB for the uncompressed JSONL.
