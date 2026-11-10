@@ -193,7 +193,10 @@ We do not combine cell speeds into an equal-weight AA headline.
 Scoring takes the last number on the last `ANSWER:` line, then `\boxed{...}`,
 then the last number in the reply. A hedged `ANSWER: 902 (or 903)` scores as
 903. Exact-match likewise uses the last `ANSWER:` line; return the reference
-value alone. Missing or empty requested datasets are `NOT-RUN` **and fail the
+value alone. Exact-match additionally equates complete finite decimal/scientific
+literals (`1e-5` and `1e-05`) with exact decimal arithmetic; it does not extract
+numbers from prose or round distinct large integers through a float.
+Missing or empty requested datasets are `NOT-RUN` **and fail the
 run**, rather than yielding success or fabricated zero scores.
 
 ### `SUITE` line format
@@ -449,6 +452,15 @@ never-dispatched tasks have empty requests and incomplete capture. This file
 supports offline judging/re-scoring completed responses without another model
 run, not reconstruction of bytes the client never retained. Archive serialization
 and compression happen after the measured HTTP receive span.
+
+HTTP error responses retain a redacted `http_error_body` in the task row and
+answer-archive task record; row `detail` contains the same diagnostic. Persisted
+text is capped at **1024 UTF-8 bytes** after key redaction, with
+`http_error_body_truncated` marking clipping, read limits or an incomplete body.
+Reads stop at 64 KiB or the existing request deadline. JSON errors retain reported
+usage when available; plaintext/HTML errors remain useful diagnostics. This does
+not turn a client HTTP 400 into an endpoint error or a scored answer. The old
+pilot's missing error body cannot be reconstructed retrospectively.
 
 `manifest.json` identifies `task_rows=tasks.jsonl`, `answers=answers.jsonl.gz`,
 optional `task_subset`/`task_subset_hash`, `schema_version`, `run_id`,

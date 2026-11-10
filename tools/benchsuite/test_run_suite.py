@@ -83,9 +83,16 @@ class _Handler(BaseHTTPRequestHandler):
         status = script.get("status", 200)
         if status != 200:
             payload = script.get("body", {"error": {"message": "scripted failure"}})
-            body = json.dumps(payload).encode()
+            body = (
+                payload.encode()
+                if isinstance(payload, str)
+                else json.dumps(payload).encode()
+            )
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header(
+                "Content-Type",
+                "text/plain" if isinstance(payload, str) else "application/json",
+            )
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -3531,3 +3538,131 @@ def test_smaller_hash_pinned_subset_is_accepted(endpoint, tmp_path, monkeypatch)
     )
     assert rs.main() == 0 and len(endpoint.requests) == 1
     assert read_jsonl(tmp_path / "out/tasks.jsonl")[0]["task_id"] == "b"
+
+
+# ---------------------------------------------------------------- pilot repairs
+@pytest.mark.parametrize(
+    "answer,reference,expected",
+    [
+        ("ANSWER: 1e-5", "1e-05", True),
+        ("ANSWER: -.50", "-5e-1", True),
+        ("1.000", "1", True),
+        ("9007199254740993", "9007199254740992", False),
+        ("value 1e-5", "1e-05", False),
+        ("v1e-5", "1e-05", False),
+        ("nan", "1e-05", False),
+        ("inf", "Infinity", False),
+    ],
+)
+def test_exact_match_equates_complete_numeric_literals_not_prose_or_rounding(
+    answer, reference, expected
+):
+    assert rs.score_exact_match(answer, reference) is expected
+
+
+def test_equivalent_numeric_literal_and_ethanol_reference_pass_real_runner(endpoint):
+    endpoint.push(_text_script("ANSWER: 1e-5"), _text_script("ANSWER: 13.48"))
+    exact = rs.run_workload(
+        {"name": "repo-qa-100k", "scorer": "exact-match"},
+        [{"prompt": "q", "reference": "1e-05"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        5,
+        1,
+    )
+    science = next(
+        t
+        for t in rs.load_workload(
+            {"dataset": "tools/benchsuite/data/science.jsonl"}, _repo_root()
+        )
+        if t["id"] == "science-atkins-009"
+    )
+    numeric = rs.run_workload(
+        {"name": "science", "scorer": "numeric-match"},
+        [science],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        5,
+        1,
+    )
+    assert exact[0]["passed"] is numeric[0]["passed"] is True
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize("tool", [False, True])
+def test_http_400_body_is_bounded_redacted_and_retained_in_row_and_archive(
+    endpoint, tmp_path, monkeypatch, isolated, tool
+):
+    import gzip
+
+    key = "test-only-body-secret"
+    monkeypatch.setenv("BENCHSUITE_TEST_API_KEY", key)
+    task = _tool_task({}, {}) if tool else {"prompt": "q", "reference": "7"}
+    argv = _http_suite_cli(
+        tmp_path,
+        endpoint,
+        [task],
+        workload={k: v for k, v in _tool_workload().items() if k != "dataset"}
+        if tool
+        else None,
+    )
+    message = (
+        "DeepSeek V4.1 encode failed: Message text contains the image special token "
+        + key
+        + "x" * 2000
+    )
+    endpoint.push(
+        {
+            "status": 400,
+            "body": {
+                "error": {"message": message},
+                "usage": {"prompt_tokens": 2, "completion_tokens": 0},
+            },
+        }
+    )
+    monkeypatch.setattr(
+        rs.sys,
+        "argv",
+        argv
+        + ["--concurrency", "1", "--api-key-env", "BENCHSUITE_TEST_API_KEY"]
+        + (["--deadline-min", "1"] if isolated else []),
+    )
+    assert rs.main() == 3
+    row = read_jsonl(tmp_path / "out/tasks.jsonl")[0]
+    assert row["http_status"] == 400 and row["endpoint_failure"] is False
+    assert row["known_tokens_in"] == 2
+    assert "image special token" in row["detail"] and key not in row["detail"]
+    assert "[REDACTED]" in row["detail"] and len(row["detail"].encode()) <= 1024
+    assert row["http_error_body_truncated"] is True
+    with gzip.open(tmp_path / "out/answers.jsonl.gz", "rt") as handle:
+        archived = json.loads(next(handle))
+    assert archived["http_error_body"] == row["detail"]
+    assert archived["http_error_body_truncated"] is True
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize(
+    "body", ["plain error", "<html>provider error</html>", "x" * 70000]
+)
+def test_http_non_json_error_body_is_useful_and_bounded(endpoint, isolated, body):
+    endpoint.push({"status": 400, "body": body})
+    cutoff = time.monotonic() + 60
+    rows = rs.run_workload(
+        {"name": "math", "scorer": "numeric-match"},
+        [{"prompt": "q", "reference": "7"}],
+        endpoint.url,
+        "m",
+        Path("."),
+        128,
+        5,
+        1,
+        budget=rs.RunBudget(cutoff, cutoff + 1) if isolated else None,
+    )
+    row = rows[0]
+    assert row["detail"] == body[:1024]
+    assert row["http_error_body_truncated"] == (len(body) > 1024)
+    assert row["http_status"] == 400 and row["endpoint_failure"] is False

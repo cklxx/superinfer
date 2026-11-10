@@ -6,7 +6,7 @@
       "tasks": 100
     },
     "science.jsonl": {
-      "sha256": "e77cb058fea9ac601217ed3e768e2e839d229b40dbb625110ce05f0005940e8e",
+      "sha256": "0a73337b6e42f2145574d1d94a3d461e4b5cc2cf65300b04253a518e1b370e5a",
       "tasks": 100
     }
   },
@@ -37,6 +37,7 @@
     ],
     "fixed_science": [
       "atkins:e2.12(a)(b)",
+      "atkins:e3.18(a)",
       "chemmc:1-37",
       "chemmc:1-51",
       "fund:4.06",

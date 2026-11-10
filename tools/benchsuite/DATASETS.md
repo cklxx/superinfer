@@ -189,6 +189,7 @@ the shipped reference is the full value after any scale):
 | `fund 4.06` | unit `m/s²` → `g`; reference `83.81` → `8.55` |
 | `thermo 18.14` | reference `1.43×10^24` → `7410` disintegrations/min (recomputed) |
 | `atkins e2.12(a)(b)` | reference `22` → `30` (constant-pressure Cp; the mangled Cv sibling is dropped) |
+| `atkins e3.18(a)` | reference `12` → `13.48` kJ: ΔG = VΔp = `(35/0.789) × 2999 × 101325 × 1e-6 / 1000` = `13.4798208175` kJ; original value and computation retained in `reference_note` |
 | `chemmc 1-37` | mantissa kept at `4.59` (full `4.59×10^17`); upstream latex `1.69` is incomplete |
 | `chemmc 1-51` | prompt states the textbook convention `ΔE Δt ≈ h` |
 | `amc 2023 12B/2` | LaTeX `$$43$` → `$43$` |
