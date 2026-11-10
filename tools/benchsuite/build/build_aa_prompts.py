@@ -5,7 +5,9 @@
 The existing speed cells use random tokens. This builder emits deterministic prompt
 sets at 1K, 10K and 100K input tokens from this repository at a pinned commit, counted
 with the DeepSeek-V4.1-Flash tokenizer. Each prompt is real Apache-2.0 source with an
-instruction that asks for an exhaustive answer.
+instruction that asks for an exhaustive answer. Windows containing DeepSeek special
+tokens (``<｜...｜>``) are rejected and rebuilt at the next salted start, because hosted
+tokenizers re-encode them as control tokens or reject them.
 
 Rows are JSONL in the ``vllm bench serve`` custom-dataset format::
 
@@ -33,6 +35,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import regex as re
 from tokenizers import Tokenizer
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -54,6 +57,10 @@ OUTPUT_TOKENS_NOTE = (
     "our fixed answer length for this prompt set; AA's current methodology does "
     "not state 1000/1500/2000 answer-token minimums"
 )
+# DeepSeek special tokens (FIM, pad, image, ...) survive decode with
+# skip_special_tokens=False. A hosted tokenizer re-encodes them as control tokens
+# (or rejects them, for <｜deepseek_image｜>), so no prompt may contain one.
+SPECIAL_TOKEN_RE = re.compile(r"<｜[^｜>]{1,40}｜>")
 INSTRUCTION = (
     "Instruction: The following is a real excerpt from the vLLM codebase at a "
     "pinned commit. Write an extremely detailed engineering analysis of it: trace "
@@ -192,7 +199,7 @@ def build_bucket(
                 index,
                 target_tokens,
             )
-            if prompt not in seen:
+            if prompt not in seen and not SPECIAL_TOKEN_RE.search(prompt):
                 break
             salt += 1
         seen.add(prompt)
@@ -256,6 +263,9 @@ def validate_rows(
             errors.append(f"row {index}: instruction missing")
         if "### FILE: vllm/" not in row["prompt"]:
             errors.append(f"row {index}: no real source file header")
+        special = SPECIAL_TOKEN_RE.search(row["prompt"])
+        if special is not None:
+            errors.append(f"row {index}: special token {special.group(0)}")
         if tokenizer is not None:
             tokens = len(encode_ids(tokenizer, row["prompt"]))
             if tokens != target_tokens:
@@ -359,6 +369,14 @@ def main(argv: list[str] | None = None) -> int:
             "answer length, not an AA setting."
         ),
         "output_tokens_note": OUTPUT_TOKENS_NOTE,
+        "special_tokens": {
+            "rejected_regex": SPECIAL_TOKEN_RE.pattern,
+            "note": (
+                "Windows matching this regex are rejected and rebuilt at the "
+                "next salted start; hosted tokenizers encode them as control "
+                "tokens or reject them."
+            ),
+        },
         "buckets": {},
         "gzip": {"mtime": 0, "compresslevel": 9, "filename": None},
         "vllm_bench": {

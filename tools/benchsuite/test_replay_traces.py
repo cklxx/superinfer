@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import os
 import signal
 import socket
 import struct
@@ -82,6 +83,9 @@ class State:
         self.overlaps: list[tuple[str, int]] = []
         self.barrier: threading.Barrier | None = None
         self.seen: set[str] = set()
+        self.expected_auth: str | None = None
+        self.chunk_cap: int | None = None
+        self.usage_details = False
 
 
 STATE = State()
@@ -99,6 +103,20 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self) -> None:
+        user_agent = self.headers.get("User-Agent") or ""
+        if user_agent.startswith("Python-urllib"):
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b"error code: 1010")
+            return
+        if (
+            STATE.expected_auth is not None
+            and self.headers.get("Authorization") != STATE.expected_auth
+        ):
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b"unauthorized")
+            return
         try:
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         except OSError:
@@ -126,6 +144,8 @@ class Handler(BaseHTTPRequestHandler):
                 "session": session,
                 "prefix": prefix,
                 "payload": payload,
+                "authorization": self.headers.get("Authorization"),
+                "user_agent": user_agent,
                 "started": started,
                 "ended": None,
             }
@@ -204,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 ]
             total = payload["max_tokens"]
+            if STATE.chunk_cap is not None:
+                total = min(total, STATE.chunk_cap)
             chunks = STATE.chunks if STATE.mode == "slow_stream" else total
             if STATE.mode != "no_tokens":
                 for _ in range(chunks):
@@ -237,6 +259,13 @@ class Handler(BaseHTTPRequestHandler):
                     STATE.mode == "cached_partial" and prefix == 2
                 ):
                     usage["prompt_tokens_details"] = {"cached_tokens": prefix // 2}
+                if STATE.usage_details:
+                    usage["completion_tokens_details"] = {
+                        "reasoning_tokens": completion // 2
+                    }
+                    usage.setdefault("prompt_tokens_details", {})["cached_tokens"] = (
+                        prefix // 2
+                    )
                 usage_chunk = {"choices": [], "usage": usage}
                 self.wfile.write(f"data: {json.dumps(usage_chunk)}\n\n".encode())
                 self.wfile.flush()
@@ -396,6 +425,88 @@ def test_temperature_is_configurable_and_labelled(kit, fake_server):
         for request in state.requests
     )
     assert "temperature=0.2" in result.stdout
+
+
+def test_natural_length_omits_ignore_eos_and_reports_session_usage(kit, fake_server):
+    url, state = fake_server
+    state.chunk_cap = 5
+    state.usage_details = True
+    result = run_client(kit, url, False, "--concurrency", "1", "--natural-length")
+    assert result.returncode == 0, result.stderr
+    for request in state.requests:
+        payload = request["payload"]
+        assert "ignore_eos" not in payload
+        assert payload["max_tokens"] == 65536
+    summary = json.loads((kit[0] / "out" / "summary.json").read_text())
+    assert summary["natural_length"] is True
+    assert summary["ignore_eos"] is False
+    assert "output_len=natural(cap=65536)" in result.stdout
+    sessions = {
+        session["session_id"]: session
+        for session in read_jsonl(kit[0] / "out" / "sessions.jsonl")
+    }
+    first = sessions["swe-smith:sess-a"]
+    assert first["output_tokens"] > 0
+    assert first["reasoning_tokens"] is not None
+    assert first["reasoning_tokens"] > 0
+    assert first["cached_input_tokens"] is not None
+    assert first["turns"][0]["reasoning_tokens"] is not None
+
+
+def test_api_key_env_is_sent_and_never_printed(kit, fake_server):
+    url, state = fake_server
+    state.expected_auth = "Bearer secret-token"
+    env = dict(os.environ)
+    env["REPLAY_TEST_KEY"] = "secret-token"
+    command = _command(
+        kit, url, "--concurrency", "1", "--api-key-env", "REPLAY_TEST_KEY"
+    )
+    command += ["--no-verify"]
+    result = subprocess.run(
+        command, capture_output=True, text=True, env=env, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert state.requests
+    assert all(
+        request["authorization"] == "Bearer secret-token" for request in state.requests
+    )
+    output = result.stdout + result.stderr
+    assert "secret-token" not in output
+    for name in ("summary.json", "sessions.jsonl", "turns.jsonl"):
+        assert "secret-token" not in (kit[0] / "out" / name).read_text()
+
+
+def test_explicit_user_agent_is_sent_on_fixed_and_natural_paths(kit, fake_server):
+    url, state = fake_server
+    state.chunk_cap = 5
+    for extra in ((), ("--natural-length",)):
+        result = run_client(kit, url, False, "--concurrency", "1", *extra)
+        assert result.returncode == 0, result.stderr
+        assert state.requests
+        assert all(
+            request["user_agent"] == replay.USER_AGENT for request in state.requests
+        )
+        assert not replay.USER_AGENT.startswith("Python-urllib")
+        state.requests.clear()
+
+
+def test_missing_api_key_env_fails_closed(kit):
+    env = dict(os.environ)
+    env.pop("REPLAY_TEST_KEY", None)
+    command = _command(
+        kit,
+        "http://127.0.0.1:1",
+        "--concurrency",
+        "1",
+        "--api-key-env",
+        "REPLAY_TEST_KEY",
+    )
+    command += ["--no-verify"]
+    result = subprocess.run(
+        command, capture_output=True, text=True, env=env, timeout=60
+    )
+    assert result.returncode != 0
+    assert "REPLAY_TEST_KEY" in result.stderr
 
 
 def test_closed_loop_sends_the_servers_actual_assistant_replies(kit, fake_server):
