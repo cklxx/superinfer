@@ -1,38 +1,38 @@
 {
   "buckets": {
     "100k": {
-      "compressed_bytes": 1391090,
-      "compressed_sha256": "16c6099686ad4314e34b12bc0de1ccab7c63e9d94bdcab0e4c3571106b73975b",
+      "compressed_bytes": 1383958,
+      "compressed_sha256": "f4ebdc6afaaca7c4c6320eba5fff5242d110da3fadd4555b78a5135e08804706",
       "file": "aa-prompts-100k.jsonl.gz",
       "output_tokens": 2000,
       "output_tokens_note": "our fixed answer length for this prompt set; AA's current methodology does not state 1000/1500/2000 answer-token minimums",
       "prompts": 16,
-      "prompts_sha256": "77482ff65d77714b05f43df17f589bfc276164d930be2a26ad7b5e7496a48ca2",
+      "prompts_sha256": "c3b37ad00e708ca9ff1c85d7f03a4c6649d95597d2350b0716c8d14b397bd72c",
       "target_input_tokens": 100000,
       "tokens": {
         "max": 100000,
         "min": 100000,
         "p50": 100000
       },
-      "uncompressed_bytes": 6484285,
-      "uncompressed_sha256": "e47417ba4a285c48f5a0179d7d4734d92c454b590e9b0cb401dbedd63aaf4672"
+      "uncompressed_bytes": 6478279,
+      "uncompressed_sha256": "054ac23485c46362c8fb43554e0b86cb3d1f21f5a968ee4b3c5a3bb7d788dace"
     },
     "10k": {
-      "compressed_bytes": 285170,
-      "compressed_sha256": "49df5e62216554f184a39ddb898a4caceec70313db72a1390de5f1240ddb3cfc",
+      "compressed_bytes": 283300,
+      "compressed_sha256": "e3db790abbc252abf1f2029e42aeff2dd9172dcf4dcfbfdb42c71e54179ecdfa",
       "file": "aa-prompts-10k.jsonl.gz",
       "output_tokens": 1500,
       "output_tokens_note": "our fixed answer length for this prompt set; AA's current methodology does not state 1000/1500/2000 answer-token minimums",
       "prompts": 32,
-      "prompts_sha256": "9f25549f8489cd7ad1b2ba2d83da1b21197da09a085d7ec101ca4fd82c683a62",
+      "prompts_sha256": "1c5e0aa9a058e5c5685dd51e663dd98a57d300660064b0c5e1bba56f2bec6f3d",
       "target_input_tokens": 10000,
       "tokens": {
         "max": 10000,
         "min": 10000,
         "p50": 10000
       },
-      "uncompressed_bytes": 1282819,
-      "uncompressed_sha256": "8ebb5fe255e7310bfe23273ec8f2ad4448ce813bdbbfe051a285e1390a1259d8"
+      "uncompressed_bytes": 1283996,
+      "uncompressed_sha256": "435f109fa9c93919b7d692e8945a9547e56b8186f90269245a46b8cf3e045a68"
     },
     "1k": {
       "compressed_bytes": 63967,
@@ -65,6 +65,10 @@
   "schema_version": 1,
   "source": "cklxx/superinfer",
   "source_revision": "c6a7d08e4fb055e27d65198513c5897ffbc2a193",
+  "special_tokens": {
+    "note": "Windows matching this regex are rejected and rebuilt at the next salted start; hosted tokenizers encode them as control tokens or reject them.",
+    "rejected_regex": "<\uff5c[^\uff5c>]{1,40}\uff5c>"
+  },
   "tokenizer": "/Users/flora/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1-Flash.json",
   "tokenizer_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
   "vllm_bench": {

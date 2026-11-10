@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -11,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import regex as re
 
 BUILDER = (
     Path(__file__).resolve().parents[2]
@@ -284,3 +286,26 @@ def test_the_shipped_trace_is_pinned_by_its_sidecar():
             and turn["acceptance_max_tokens"] == min(1024, turn["output_tokens"])
             for turn in session["turns"]
         )
+
+
+SPECIAL_TOKEN_RE = re.compile(r"<｜[^｜>]{1,40}｜>")
+
+
+def test_the_shipped_trace_and_histories_have_no_deepseek_special_tokens():
+    trace = DATA / "agentic-traces.jsonl"
+    if not trace.is_file():
+        pytest.skip("agentic traces not built in this checkout")
+    match = SPECIAL_TOKEN_RE.search(trace.read_text(encoding="utf-8"))
+    assert match is None, f"agentic-traces.jsonl has {match.group(0)!r}"
+
+    histories_path = (
+        DATA.parents[2] / "superinfer/reports/data/real-load/histories.json.gz"
+    )
+    if not histories_path.is_file():
+        pytest.skip("histories archive not present in this checkout")
+    with gzip.open(histories_path, "rt", encoding="utf-8") as handle:
+        histories = json.load(handle)
+    for traj_id, messages in histories.items():
+        for message in messages:
+            match = SPECIAL_TOKEN_RE.search(json.dumps(message, ensure_ascii=False))
+            assert match is None, f"histories[{traj_id}] has {match.group(0)!r}"
