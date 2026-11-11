@@ -1175,6 +1175,37 @@ def test_class_a_without_agentic_pairs_is_not_comparable(tmp_path, reference):
     assert "| A |" in markdown
 
 
+def test_natural_length_arm_beside_the_speed_arms_supplies_class_a(tmp_path, reference):
+    """The session's fixed-length arms keep the speed; its natural-length arm
+    at c=10 is the class-A token source (without it, NOT-COMPARABLE above)."""
+    baseline = make_run(tmp_path, "arms_base")
+    candidate = make_run(tmp_path, "arms_cand")
+    for run_dir in (baseline, candidate):
+        for concurrency in (1, 10):
+            path = run_dir / "replay" / f"c{concurrency}" / "summary.json"
+            summary = json.loads(path.read_text())
+            summary["natural_length"] = False
+            path.write_text(json.dumps(summary), encoding="utf-8")
+    for run_dir, scale in ((baseline, 1.0), (candidate, 0.9)):
+        natural = tmp_path / f"{run_dir.name}-natural"
+        _write_replay(natural, 10, speed_scale=5.0, token_scale=scale)
+        (natural / "replay" / "c10").rename(run_dir / "replay" / "natural-c10")
+
+    replay, errors = scorecard.load_replay(baseline / "replay")
+    assert errors == []
+    assert replay[10]["natural_length"] is True
+    assert replay[10]["token_source"] == "natural-length arm"
+    assert replay[10]["median_speed_tok_s"] == pytest.approx(
+        AGENTIC_OUTPUT / AGENTIC_TIME
+    )
+    assert replay[1]["natural_length"] is False
+
+    result = scorecard.compare_runs(candidate, baseline, reference, samples=20, seed=0)
+    token = result["per_concurrency"]["10"]["gates"]["token_profile"]
+    assert token["classes"]["A"]["status"] == "MEASURED"
+    assert token["classes"]["A"]["r"] == pytest.approx(0.9)
+
+
 def test_pairing_uses_task_id_not_dataset_index(tmp_path, reference):
     baseline = make_run(tmp_path, "id_base")
     candidate = make_run(tmp_path, "id_cand", token_scale=1.2)

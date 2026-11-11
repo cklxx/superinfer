@@ -52,6 +52,27 @@ Markov A/B) is removed: the serving sharded chain is Blackwell-only, so on H200 
 flag arms run the fused sampler and the A/B would be a null experiment (§3b). The
 1×H200 kernel pre-gate has been paid (2026-11-09); it is outside the SXM total.
 
+**Update 2026-11-11, after the DeepSeek V4.1 Flash API run
+(`superinfer/reports/aa-api-flash-2026-11-10.md`).** Two rows change:
+
+- **Suite.** The suite row is now measured, not guessed: the session's
+  340-task subset produced 1,026,084 output tokens (43% of them closed-book,
+  mostly cap hits) and 2.35M input tokens. At the c=10 rates above, that is
+  about **55 min** instead of 48.4.
+- **Natural-length replay (new step).** The session adds a natural-length
+  closed-loop replay at c=10 (`--natural-replay-concurrency`, default 10).
+  The scorecard's token ratio puts 84.7% on class A and takes its pairs only
+  from natural-length arms, so without this arm a later comparison against
+  this baseline is `NOT-COMPARABLE(token-ratio)`. Its output was 686k tokens
+  on the API (2.4x the traces' fixed lengths), which comes to **26–43 min**:
+  26 if it scales like §3c's c=10 arm with perfect reuse, 43 at the c=10
+  decode rate plus the uncached prefill.
+
+The schedule becomes **about 218–238 min (3.6–4.0 node-hours), $107–117 at
+$29.39/h** ($61–83 at $17–21/h). The hard cap (420 min) and the funding gate
+($205.7) are unchanged. Pass `--natural-replay-concurrency 0` to skip the
+arm, but the baseline is then speed-only.
+
 **Funding.** The last recorded Vast credit is **$5.53 (2026-11-09, after the 1×H200
 re-times)**. The launcher refuses to rent unless credit covers its **hard cap**,
 `dph × --max-min` = 29.39 × 420/60 = **$205.7** — not the expected spend. The top-up must

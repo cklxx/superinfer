@@ -143,6 +143,8 @@ with open(os.path.join(out, "summary.json"), "w") as handle:
             "client_invalid_rate": client,
             "concurrency": int(value("--concurrency")),
             "failed_sessions": 1 if rate or client else 0,
+            "natural_length": "--natural-length" in argv
+            and not os.environ.get("AA_REPLAY_NOT_NATURAL"),
         },
         handle,
     )
@@ -593,6 +595,7 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
         "sweep/summary.json",
         "agentic-replay-c1/summary.json",
         "agentic-replay-c10/summary.json",
+        "agentic-replay-natural-c10/summary.json",
         "suite/summary.json",
         "gpu-util.csv",
         "run-metadata.json",
@@ -610,6 +613,7 @@ def test_success_orders_steps_and_collects_evidence(work, rehearsal_image):
         result.stdout.index("STEP: serve2 PASS"),
         result.stdout.index("STEP: replay_c1 PASS"),
         result.stdout.index("STEP: replay_c10 PASS"),
+        result.stdout.index("STEP: replay_natural_c10 PASS"),
         result.stdout.index("STEP: suite PASS"),
     ]
     assert order == sorted(order)
@@ -822,6 +826,18 @@ def test_a_high_replay_error_rate_fails_the_session(work, rehearsal_image):
     assert status(work) == "1"
     assert "STEP: replay_c1 FAIL rc=3" in result.stdout
     assert "STEP: replay_c10 FAIL rc=3" in result.stdout
+    assert "STEP: suite PASS" in result.stdout
+
+
+def test_a_natural_arm_that_did_not_run_natural_fails(work, rehearsal_image):
+    """The class-A token source must be natural-length, or later comparisons
+    against this baseline have no class-A pairs."""
+    result = run_remote(work, {"AA_REPLAY_NOT_NATURAL": "1"})
+    assert result.returncode != 0
+    assert status(work) == "1"
+    assert "STEP: replay_c10 PASS" in result.stdout
+    reason = "STEP: replay_natural_c10 FAIL reason=natural_length_or_error_rate"
+    assert reason in result.stdout
     assert "STEP: suite PASS" in result.stdout
 
 

@@ -610,8 +610,14 @@ def compute_replay_stats(
 
 
 def load_replay(replay_dir: Path) -> tuple[dict[int, dict], list[str]]:
+    """Replay stats per concurrency.
+
+    A fixed-length (AA-shaped) arm supplies the speed. A natural-length arm at
+    the same concurrency supplies only the token sessions for the class-A
+    ratio; alone, it supplies both, as before.
+    """
     errors: list[str] = []
-    by_c: dict[int, dict] = {}
+    runs: dict[bool, dict[int, dict]] = {False: {}, True: {}}
     if not replay_dir.exists():
         return {}, [f"missing replay directory {replay_dir}"]
     for path in sorted(replay_dir.rglob("sessions.jsonl")):
@@ -638,17 +644,31 @@ def load_replay(replay_dir: Path) -> tuple[dict[int, dict], list[str]]:
         if not sessions:
             errors.append(f"{path}: no sessions")
             continue
-        if concurrency in by_c:
-            errors.append(f"duplicate replay concurrency {concurrency}")
+        natural = bool(summary.get("natural_length"))
+        kind = runs[natural]
+        if int(concurrency) in kind:
+            label = "natural-length " if natural else ""
+            errors.append(f"duplicate {label}replay concurrency {concurrency}")
             continue
         try:
-            by_c[int(concurrency)] = compute_replay_stats(
+            kind[int(concurrency)] = compute_replay_stats(
                 sessions,
                 wall_clock_s=summary.get("wall_clock_s"),
-                natural_length=bool(summary.get("natural_length")),
+                natural_length=natural,
             )
         except MissingInput as exc:
             errors.append(f"{path}: {exc}")
+    by_c = dict(runs[False])
+    for concurrency, stats in runs[True].items():
+        if concurrency in by_c:
+            by_c[concurrency] = {
+                **by_c[concurrency],
+                "natural_length": True,
+                "token_sessions": stats["token_sessions"],
+                "token_source": "natural-length arm",
+            }
+        else:
+            by_c[concurrency] = stats
     return by_c, errors
 
 

@@ -17,6 +17,8 @@
 #   3. sweep: tools/sweep/run_plan.py (it starts its own servers on port 8000)
 #   4. replay: tools/benchsuite/replay_traces.py at c=1 and c=10, closed-loop
 #      (the payload-shaping server is restarted first)
+#   4b. natural-length replay at c=10 (--natural-length): the class-A token
+#      source of the scorecard's token ratio; the arms above stay the speed input
 #   5. suite: run_suite.py on the integration suite, bounded by the remaining budget;
 #      accuracy and the token-ratio check only
 # GPU utilisation is sampled every second as a diagnostic; a run-metadata JSON
@@ -64,6 +66,8 @@ TOKENIZER=${AA_TOKENIZER:-$HOME/superinfer-logs/drafter-survey/tok/DeepSeek-V4.1
 SUITE_AA_SPEED=""
 REPLAY_CONCURRENCIES="1,10"
 REPLAY_DEADLINE_MIN=45
+NATURAL_REPLAY_C=10
+NATURAL_REPLAY_DEADLINE_MIN=60
 TASK_SUBSET=""
 FULL_SUITE=0
 DEFAULT_TASK_SUBSET="tools/benchsuite/data/task-subset-aa-session.json"
@@ -97,6 +101,10 @@ usage: scripts/aa-session-sxm.sh [options]
   --replay-concurrency LIST  replay session concurrencies, comma-separated
                         (default 1,10; the scorecard reports both)
   --replay-deadline-min N whole-run replay deadline (default 45)
+  --natural-replay-concurrency N  one more closed-loop replay at its natural
+                        length (--natural-length), the class-A token source of
+                        the scorecard's token ratio (default 10; 0 skips it)
+  --natural-replay-deadline-min N  its whole-run deadline (default 60)
   --task-subset FILE    use this committed seeded stratified suite subset
                         instead of the default (uploaded to the node)
   --full-suite          run the full suite; by default every session passes the
@@ -134,6 +142,8 @@ while (($#)); do
     --suite-aa-speed) SUITE_AA_SPEED=${2:?}; shift ;;
     --replay-concurrency) REPLAY_CONCURRENCIES=${2:?}; shift ;;
     --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
+    --natural-replay-concurrency) NATURAL_REPLAY_C=${2:?}; shift ;;
+    --natural-replay-deadline-min) NATURAL_REPLAY_DEADLINE_MIN=${2:?}; shift ;;
     --task-subset) TASK_SUBSET=${2:?}; shift ;;
     --full-suite) FULL_SUITE=1 ;;
     --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
@@ -162,6 +172,11 @@ python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$MAX_USD"
   die "--suite-aa-speed must be positive"
 python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$REPLAY_DEADLINE_MIN" ||
   die "--replay-deadline-min must be positive"
+case "$NATURAL_REPLAY_C" in
+  '' | *[!0-9]*) die "--natural-replay-concurrency must be a non-negative integer" ;;
+esac
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$NATURAL_REPLAY_DEADLINE_MIN" ||
+  die "--natural-replay-deadline-min must be positive"
 python3 -c '
 import sys
 
@@ -790,6 +805,8 @@ HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCIES=\${AA_REPLAY_CONCURRENCIES:-1,10}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
+NATURAL_REPLAY_C=\${AA_NATURAL_REPLAY_C-10}
+NATURAL_REPLAY_DEADLINE_MIN=\${AA_NATURAL_REPLAY_DEADLINE_MIN:-60}
 VASTAI_VERSION=$VASTAI_VERSION
 RENTED_DPH=\${AA_RENTED_DPH:-}
 TASK_SUBSET=\${AA_TASK_SUBSET-tools/benchsuite/data/task-subset-aa-session.json}
@@ -1660,6 +1677,48 @@ PY
   fi
 done
 
+# The class-A token source: the same closed-loop replay at its natural length
+# (no ignore_eos, the model's own stop). The two arms above stay the speed
+# input; aa_scorecard.py takes only this arm's token sessions, so a later
+# comparison has class-A pairs (without them the token ratio is
+# NOT-COMPARABLE, and class A carries 84.7% of it).
+if [ "\$NATURAL_REPLAY_C" -gt 0 ]; then
+  REPLAY_NAME="replay_natural_c\$NATURAL_REPLAY_C"
+  REPLAY_OUT="\$OUTROOT/agentic-replay-natural-c\$NATURAL_REPLAY_C"
+  measure_step "\$REPLAY_NAME" "\$VENV_PY" tools/benchsuite/replay_traces.py \\
+    --mode closed-loop --natural-length \\
+    --deadline-min "\$NATURAL_REPLAY_DEADLINE_MIN" \\
+    --max-error-rate 0.01 --price-profile deepseek-v4.1-flash-1017 \\
+    --url "http://127.0.0.1:\$PORT" --model "\$MODEL_ID" \\
+    --out "\$REPLAY_OUT" --concurrency "\$NATURAL_REPLAY_C" \\
+    --encoder "\$REPO/tools/benchsuite/vendor/deepseek_v41_encoding.py" \\
+    \$REPLAY_VERIFY_ARGS
+  if ! "\$VENV_PY" - "\$REPLAY_OUT/summary.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1]) as handle:
+        summary = json.load(handle)
+except (OSError, ValueError):
+    summary = {}
+rate = summary.get("endpoint_error_rate")
+client = summary.get("client_invalid_rate")
+natural = summary.get("natural_length")
+print(
+    f"REPLAY-GATE: natural_length={natural} endpoint_error_rate={rate} "
+    f"client_invalid_rate={client} failed_sessions={summary.get('failed_sessions')}"
+)
+ok = natural is True and rate is not None and rate <= 0.01 and client == 0
+sys.exit(0 if ok else 1)
+PY
+  then
+    gate_fail "\$REPLAY_NAME" natural_length_or_error_rate
+  fi
+else
+  echo "STEP: replay_natural SKIPPED reason=--natural-replay-concurrency=0"
+fi
+
 # The suite is last: it is the longest step and gets whatever budget is left on
 # this node minus the teardown/evidence margin. If that is not a useful window,
 # record the failure instead of taking GPU time for a truncated run.
@@ -2428,7 +2487,7 @@ fi
 printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
   "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
