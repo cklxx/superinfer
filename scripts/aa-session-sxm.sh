@@ -784,6 +784,21 @@ cat >"$TMP/runcrate-preflight.sh" <<'RCPRE'
 # (the container's / is a ~290 GB overlay; the weights alone are 510 GB).
 set -u
 need_gb=${1:?}
+# The Runcrate image's entrypoint runs apt-get update at boot (4+ min from
+# za/jnb/1); the remote's own apt-get fails on the lock if it starts first.
+apt_busy() {
+  grep -qxE 'apt-get|apt|dpkg|unattended-upgr' /proc/[0-9]*/comm 2>/dev/null
+}
+apt_wait=0
+while apt_busy; do
+  if [ "$apt_wait" -ge "${AA_RC_APT_WAIT_S:-1200}" ]; then
+    echo "RUNCRATE-PREFLIGHT: FAIL apt still running after ${apt_wait}s"
+    exit 1
+  fi
+  sleep 10
+  apt_wait=$((apt_wait + 10))
+done
+echo "RUNCRATE-PREFLIGHT: apt idle after ${apt_wait}s"
 names=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)
 h200=$(printf '%s\n' "$names" | grep -cx 'NVIDIA H200' || true)
 gpus=$(printf '%s\n' "$names" | grep -c . || true)
