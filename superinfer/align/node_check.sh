@@ -52,6 +52,7 @@ for name, want in pins.items():
         print(f"package {name} MISSING (pin {want})"); bad += 1; continue
     have = dist.version
     n = mism = skipped = 0
+    named = []
     for f in dist.files or []:
         if not f.hash or f.hash.mode != "sha256":
             continue
@@ -59,14 +60,17 @@ for name, want in pins.items():
             skipped += 1; continue
         try:
             data = f.locate().read_bytes()
-        except OSError:
-            mism += 1; continue
+        except OSError as e:
+            mism += 1; named.append(f"{f} unreadable {type(e).__name__}"); continue
         n += 1
-        mism += base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode() != f.hash.value
+        if base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode() != f.hash.value:
+            mism += 1; named.append(f"{f} hash size={len(data)}")
     ok = have == want and mism == 0
     bad += not ok
     extra = f", {skipped} overlaid" if skipped else ""
     print(f"package {name} {have} (pin {want}): {n} files, {mism} differ from RECORD{extra}{'' if ok else '  <-- FAIL'}")
+    for item in named[:20]:
+        print(f"  differs: {item}")
 sys.exit(1 if bad else 0)
 EOF
 
