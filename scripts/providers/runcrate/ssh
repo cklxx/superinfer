@@ -9,6 +9,11 @@
 set -euo pipefail
 STATE=${AA_RC_STATE:?AA_RC_STATE is not set}
 RC=${AA_RC_BIN:-runcrate}
+# runcrate itself runs ssh/scp from PATH: drop this directory so it reaches
+# the real ones, not these shims (which would call runcrate again, forever).
+SHIM_DIR=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$SHIM_DIR" | paste -sd: -)
+export PATH
 ID=$(cat "$STATE/instance" 2>/dev/null || true)
 [ -n "$ID" ] || { echo "ssh(runcrate): no instance recorded in $STATE/instance" >&2; exit 255; }
 while [ $# -gt 0 ]; do
@@ -25,4 +30,19 @@ shift # user@host: the instance comes from the state file
 if [ $# -eq 0 ]; then
   exec "$RC" ssh "$ID"
 fi
-exec "$RC" ssh "$ID" -- "$*"
+# The Runcrate API sometimes answers `instance "<id>" not found` for a running
+# instance. The CLI then fails before connecting and prints its usage text; only
+# that case is retried, so a command that ran on the node never runs twice.
+ERR=$(mktemp)
+trap 'rm -f "$ERR"' EXIT
+for attempt in 1 2 3 4 5 6; do
+  rc=0
+  "$RC" ssh "$ID" -- "$*" 2>"$ERR" || rc=$?
+  grep -v '^Update available' "$ERR" | sed '/^$/d' >&2 || true
+  if [ "$rc" -eq 0 ] || ! grep -q 'runcrate ssh <instance' "$ERR"; then
+    exit "$rc"
+  fi
+  echo "ssh(runcrate): CLI failed before connecting (attempt $attempt); retrying" >&2
+  sleep $((attempt * 5))
+done
+exit "$rc"

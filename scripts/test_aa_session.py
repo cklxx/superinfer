@@ -1687,7 +1687,6 @@ def test_the_replay_reserve_covers_both_arms():
 
 RUNCRATE = r"""#!/usr/bin/env bash
 R=${AA_FAKE_REMOTE:?}
-B=${AA_FAKE_BIN:?}
 echo "runcrate $*" >> "$R/runcrate.log"
 case "$1 $2" in
   "instances types")
@@ -1743,6 +1742,14 @@ print(d.datetime.fromtimestamp(t, d.timezone.utc).isoformat().replace("+00:00", 
     ;;
   "ssh rc-1")
     cmd="${!#}"
+    # The API's transient "not found" for a running instance, once.
+    if [ "${AA_FAKE_RC_FLAKY_SSH:-0}" = 1 ] && [ ! -f "$R/rc_flaked" ] &&
+      [[ "$cmd" == *"mkdir -p /data/repo"* ]]; then
+      touch "$R/rc_flaked"
+      echo 'Error: instance "rc-1" not found' >&2
+      printf 'Usage:\n  runcrate ssh <instance-name-or-id> [-- command] [flags]\n' >&2
+      exit 1
+    fi
     case "$cmd" in
       *runcrate-preflight.sh*)
         if [ "${AA_FAKE_PREFLIGHT_FAIL:-0}" = 1 ]; then
@@ -1753,7 +1760,8 @@ print(d.datetime.fromtimestamp(t, d.timezone.utc).isoformat().replace("+00:00", 
         exit 0
         ;;
     esac
-    exec "$B/ssh" root@127.0.0.1 "$cmd"
+    # Like the real CLI: ssh/scp come from PATH, where the shims sit first.
+    exec ssh root@127.0.0.1 "$cmd"
     ;;
   cp\ *)
     shift
@@ -1764,7 +1772,7 @@ print(d.datetime.fromtimestamp(t, d.timezone.utc).isoformat().replace("+00:00", 
         *) args+=("$a") ;;
       esac
     done
-    exec "$B/scp" "${args[@]}"
+    exec scp "${args[@]}"
     ;;
   *) echo "fake runcrate: unexpected $*" >&2; exit 2 ;;
 esac
@@ -1832,8 +1840,25 @@ def test_runcrate_preflight_failure_deletes_and_marks_the_host_bad(harness):
     out = result.stdout + result.stderr
     assert result.returncode != 0, out
     assert "STEP: runcrate_preflight FAIL" in out
+    # A command that ran on the node and failed is not retried.
+    rc = calls(harness, "runcrate")
+    assert len([c for c in rc if "runcrate-preflight.sh '" in c]) == 1, rc
     assert calls(harness, "destroy") == ["rc-1"]
     assert not any("nohup timeout" in c for c in calls(harness, "ssh"))
+
+
+def test_runcrate_cli_failure_before_connecting_is_retried(harness):
+    result = run_launcher(
+        harness,
+        "--provider",
+        "runcrate",
+        "--yes",
+        env=runcrate_env(harness, AA_FAKE_RC_FLAKY_SSH="1"),
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "CLI failed before connecting (attempt 1); retrying" in out
+    assert calls(harness, "destroy") == ["rc-1"]
 
 
 def test_runcrate_failed_listing_is_not_read_as_gone(harness, tmp_path):

@@ -25,6 +25,11 @@ STATE=${AA_RC_STATE:?AA_RC_STATE is not set (aa-session-sxm.sh --provider runcra
 REGIONS=${AA_RC_REGIONS:-za/jnb/1}
 ASSUMED_DRIVER=${AA_RC_ASSUMED_DRIVER:-580.196.07}
 RC=${AA_RC_BIN:-runcrate}
+# runcrate itself runs ssh/scp from PATH: drop this directory so it reaches
+# the real ones, not these shims (which would call runcrate again, forever).
+SHIM_DIR=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$SHIM_DIR" | paste -sd: -)
+export PATH
 mkdir -p "$STATE"
 
 die() {

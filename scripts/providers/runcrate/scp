@@ -9,6 +9,11 @@
 set -euo pipefail
 STATE=${AA_RC_STATE:?AA_RC_STATE is not set}
 RC=${AA_RC_BIN:-runcrate}
+# runcrate itself runs ssh/scp from PATH: drop this directory so it reaches
+# the real ones, not these shims (which would call runcrate again, forever).
+SHIM_DIR=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$SHIM_DIR" | paste -sd: -)
+export PATH
 ID=$(cat "$STATE/instance" 2>/dev/null || true)
 [ -n "$ID" ] || { echo "scp(runcrate): no instance recorded in $STATE/instance" >&2; exit 1; }
 RECURSIVE=()
@@ -32,6 +37,20 @@ map() {
 }
 LAST=$((${#ARGS[@]} - 1))
 TARGET=$(map "${ARGS[$LAST]}")
+# As in ./ssh: retry only when the CLI failed before copying (usage text).
+ERR=$(mktemp)
+trap 'rm -f "$ERR"' EXIT
 for ((i = 0; i < LAST; i++)); do
-  "$RC" cp ${RECURSIVE[@]+"${RECURSIVE[@]}"} "$(map "${ARGS[$i]}")" "$TARGET"
+  for attempt in 1 2 3 4 5 6; do
+    rc=0
+    "$RC" cp ${RECURSIVE[@]+"${RECURSIVE[@]}"} "$(map "${ARGS[$i]}")" "$TARGET" \
+      2>"$ERR" || rc=$?
+    grep -v '^Update available' "$ERR" | sed '/^$/d' >&2 || true
+    if [ "$rc" -eq 0 ] || ! grep -q 'runcrate cp ' "$ERR"; then
+      break
+    fi
+    echo "scp(runcrate): CLI failed before copying (attempt $attempt); retrying" >&2
+    sleep $((attempt * 5))
+  done
+  [ "$rc" -eq 0 ] || exit "$rc"
 done
