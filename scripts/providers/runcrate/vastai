@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# The `vastai` calls scripts/aa-session-sxm.sh makes, answered by Runcrate
+# (`--provider runcrate` puts this directory first on PATH). Only the
+# subcommands the launcher uses are implemented; anything else fails loudly.
+#
+#   search offers ... --raw   4-GPU H200 SXM types in $AA_RC_REGIONS, Vast-shaped
+#   show user --raw           {"credit": creditsBalance}
+#   create instance <type> ... --label <run> --raw
+#                             runcrate instances create --max-runtime
+#                             ${AA_RC_MAX_RUNTIME_MIN}m: Runcrate itself stops
+#                             the node at the hard cap
+#   attach ssh <id> <key>     no-op: runcrate ssh uses short-lived certificates
+#   show instance <id> --raw  info, Vast-shaped; records <id> for ./ssh and ./scp
+#   show instances --raw      ps, Vast-shaped ({"id", "label", ...})
+#   ssh-url <id>              none (exit 1): ./ssh reaches the node by id
+#   destroy instance <id> -y  runcrate instances delete
+#
+# The listing has no driver version; offers carry $AA_RC_ASSUMED_DRIVER (seen
+# on za/jnb/1, 2026-11-11), and the launcher's Runcrate preflight checks the
+# real driver, GPU model, NVLink and disk on the node before anything runs.
+set -euo pipefail
+STATE=${AA_RC_STATE:?AA_RC_STATE is not set (aa-session-sxm.sh --provider runcrate sets it)}
+REGIONS=${AA_RC_REGIONS:-za/jnb/1}
+ASSUMED_DRIVER=${AA_RC_ASSUMED_DRIVER:-580.196.07}
+RC=${AA_RC_BIN:-runcrate}
+mkdir -p "$STATE"
+
+die() {
+  echo "vastai(runcrate): $*" >&2
+  exit 2
+}
+# A failed or empty Runcrate call prints nothing and fails: the launcher reads
+# an unparsable listing as "unknown", never as proof that an instance is gone.
+rc_json() {
+  local out
+  out=$("$RC" "$@" --json 2>/dev/null) || return 3
+  [ -n "$out" ] || return 3
+  printf '%s\n' "$out"
+}
+# Vast-shaped instance rows from Runcrate rows (one object or a list) on stdin.
+vast_rows() {
+  python3 -c '
+import json
+import sys
+
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw) if raw.strip() else []
+except ValueError:
+    sys.exit(3)
+rows = data if isinstance(data, list) else [data]
+status_map = {"running": ("running", "running")}
+loading = {"deploying", "pending", "provisioning", "starting", "creating", "queued"}
+out = []
+for row in rows:
+    status = str(row.get("status") or "").lower()
+    if status in status_map:
+        actual, intended = status_map[status]
+    elif status in loading:
+        actual, intended = "loading", "running"
+    else:
+        actual, intended = "exited", "stopped"
+    out.append({
+        "id": row.get("id"),
+        "label": row.get("name"),
+        "public_ipaddr": row.get("ip") or "",
+        "ports": {"22/tcp": [{"HostPort": "22"}]} if row.get("ip") else {},
+        "actual_status": actual,
+        "intended_status": intended,
+        "dph_total": row.get("cost_per_hour"),
+        "machine_id": row.get("name"),
+        "gpu_name": row.get("gpu_type"),
+        "num_gpus": row.get("gpu_count"),
+        "runcrate_status": status,
+        "auto_stop_at": row.get("auto_stop_at"),
+    })
+print(json.dumps(out if isinstance(data, list) else out[0]))
+'
+}
+
+case "${1:-} ${2:-}" in
+  "search offers")
+    types=$(rc_json instances types --gpu H200 --gpu-count 4) || exit 3
+    printf '%s' "$types" |
+      python3 -c '
+import json
+import sys
+
+regions = set(sys.argv[1].split(","))
+driver = sys.argv[2]
+rows = json.load(sys.stdin)
+offers = []
+for row in rows:
+    region = str(row.get("region") or "")
+    if region not in regions:
+        continue
+    gpu = str(row.get("gpu_type") or "")
+    offers.append({
+        "id": row.get("id"),
+        # Vast spells the SXM part plain "H200"; Runcrate spells NVL "H200_nvl".
+        "gpu_name": "H200" if gpu.upper() == "H200" else gpu,
+        "num_gpus": row.get("gpu_count"),
+        "dph_total": row.get("hourly_rate"),
+        "disk_space": row.get("storage_gb"),
+        "driver_version": driver,
+        "compute_cap": 900,
+        "geolocation": region + ", " + region.split("/")[0].upper(),
+        "machine_id": row.get("id"),
+        "rentable": True,
+        "deployment_type": row.get("deployment_type"),
+    })
+offers.sort(key=lambda offer: float(offer["dph_total"] or 0))
+print(json.dumps(offers))
+' "$REGIONS" "$ASSUMED_DRIVER"
+    ;;
+  "show user")
+    balance=$(rc_json billing balance) || exit 3
+    printf '%s' "$balance" |
+      python3 -c 'import json, sys; print(json.dumps({"credit": float(json.load(sys.stdin).get("creditsBalance") or 0)}))'
+    ;;
+  "create instance")
+    TYPE=${3:?type id}
+    shift 3
+    LABEL=""
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --label) LABEL=${2:?}; shift ;;
+        --image | --disk) shift ;;
+      esac
+      shift
+    done
+    [ -n "$LABEL" ] || die "create needs --label"
+    MAX=${AA_RC_MAX_RUNTIME_MIN:?AA_RC_MAX_RUNTIME_MIN is not set}
+    status=0
+    out=$(rc_json instances create --name "$LABEL" --type-id "$TYPE" \
+      --max-runtime "${MAX}m") || status=$?
+    printf '%s' "$out" | python3 -c '
+import json
+import sys
+
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    data = {}
+print(json.dumps({
+    "success": bool(data.get("id")) and int(sys.argv[1]) == 0,
+    "new_contract": data.get("id"),
+    "label": data.get("name"),
+    "max_runtime_minutes": data.get("max_runtime_minutes"),
+}))
+' "$status"
+    id=$(printf '%s' "$out" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("id") or "")
+except Exception: print("")')
+    [ -z "$id" ] || printf '%s\n' "$id" >"$STATE/instance"
+    exit "$status"
+    ;;
+  "attach ssh")
+    echo "attach ssh: not needed on Runcrate (short-lived certificates)"
+    ;;
+  "show instance")
+    ID=${3:?instance id}
+    printf '%s\n' "$ID" >"$STATE/instance"
+    info=$(rc_json instances info "$ID") || exit 3
+    printf '%s' "$info" | vast_rows
+    ;;
+  "show instances")
+    rows=$(rc_json ps) || exit 3
+    printf '%s' "$rows" | vast_rows
+    ;;
+  "ssh-url "*)
+    exit 1
+    ;;
+  "destroy instance")
+    ID=${3:?instance id}
+    "$RC" instances delete "$ID"
+    ;;
+  *)
+    die "unsupported call: $*"
+    ;;
+esac

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# `ssh [options] user@host [command...]` for aa-session-sxm.sh --provider
+# runcrate: Runcrate containers take short-lived certificates through
+# `runcrate ssh <id>`, not our key on host:port, so options and the host are
+# dropped and the command goes to the instance ./vastai last created or showed
+# ($AA_RC_STATE/instance). The remote command's exit status is returned.
+set -euo pipefail
+STATE=${AA_RC_STATE:?AA_RC_STATE is not set}
+RC=${AA_RC_BIN:-runcrate}
+ID=$(cat "$STATE/instance" 2>/dev/null || true)
+[ -n "$ID" ] || { echo "ssh(runcrate): no instance recorded in $STATE/instance" >&2; exit 255; }
+while [ $# -gt 0 ]; do
+  case $1 in
+    -[BbcDEeFIiJLlmOoPpQRSWw]) shift 2 ;;
+    -[BbcDEeFIiJLlmOoPpQRSWw]?*) shift ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || { echo "ssh(runcrate): no destination" >&2; exit 255; }
+shift # user@host: the instance comes from the state file
+if [ $# -eq 0 ]; then
+  exec "$RC" ssh "$ID"
+fi
+exec "$RC" ssh "$ID" -- "$*"

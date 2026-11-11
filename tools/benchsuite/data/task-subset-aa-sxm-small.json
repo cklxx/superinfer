@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "workloads": {
+    "code-edit": [
+      "mbppplus-100",
+      "mbppplus-105",
+      "mbppplus-132",
+      "mbppplus-18",
+      "mbppplus-71",
+      "mbppplus-75",
+      "mbppplus-77",
+      "mbppplus-8",
+      "mbppplus-80",
+      "mbppplus-89",
+      "mbppplus-95",
+      "mbppplus-97"
+    ],
+    "math": [
+      "math-aime-004",
+      "math-aime-010",
+      "math-aime-016",
+      "math-aime-021",
+      "math-aime-032",
+      "math-aime-035",
+      "math-aime-037",
+      "math-amc-001",
+      "math-amc-012",
+      "math-amc-014",
+      "math-amc-015",
+      "math-amc-032",
+      "math-amc-036",
+      "math-amc-040"
+    ],
+    "science": [
+      "science-atkins-003",
+      "science-atkins-012",
+      "science-calculus-005",
+      "science-chemmc-004",
+      "science-class-006",
+      "science-diff-001",
+      "science-fund-006",
+      "science-fund-008",
+      "science-matter-004",
+      "science-quan-000",
+      "science-stat-004",
+      "science-stat-005",
+      "science-thermo-001",
+      "science-thermo-005"
+    ],
+    "tool-use": [
+      "calendar-002",
+      "calendar-009",
+      "calendar-011",
+      "filetree-009",
+      "filetree-010",
+      "inventory-008",
+      "inventory-009",
+      "inventory-013",
+      "tickets-003",
+      "tickets-005"
+    ],
+    "repo-qa-1k": [
+      "repo-qa-1k-00",
+      "repo-qa-1k-01",
+      "repo-qa-1k-02",
+      "repo-qa-1k-07",
+      "repo-qa-1k-09",
+      "repo-qa-1k-14",
+      "repo-qa-1k-23",
+      "repo-qa-1k-28"
+    ],
+    "repo-qa-10k": [
+      "repo-qa-10k-03",
+      "repo-qa-10k-06",
+      "repo-qa-10k-12",
+      "repo-qa-10k-19",
+      "repo-qa-10k-20",
+      "repo-qa-10k-21",
+      "repo-qa-10k-22",
+      "repo-qa-10k-23",
+      "repo-qa-10k-25",
+      "repo-qa-10k-26",
+      "repo-qa-10k-28",
+      "repo-qa-10k-29"
+    ],
+    "repo-qa-100k": [
+      "repo-qa-100k-03",
+      "repo-qa-100k-06",
+      "repo-qa-100k-09",
+      "repo-qa-100k-17",
+      "repo-qa-100k-19",
+      "repo-qa-100k-20",
+      "repo-qa-100k-22",
+      "repo-qa-100k-23",
+      "repo-qa-100k-24",
+      "repo-qa-100k-25",
+      "repo-qa-100k-26",
+      "repo-qa-100k-28"
+    ],
+    "repo-qa-closed": []
+  },
+  "dataset_hashes": {
+    "code-edit": "484ce5dd482ab97efc7c62decf1aeb3917b277fec167f2919576b955e74bc370",
+    "math": "8ff1d38399e454c68b49adafcd047ea63a2315b10cf16c0f2c5311f68d6b2618",
+    "science": "cacc3c295d1779b8928c97f16b07b33ff6dac3b8ad60666473c4a7afd6814f10",
+    "tool-use": "00f686afce3190b84c11ce8d83847d99b6292a0d70d9ea937e244d70fe87ece8",
+    "repo-qa-1k": "d6c57e6c1f0eb381d664e2a58c53f17653123b218c9e2a54613088c982c66993",
+    "repo-qa-10k": "bcfb847a570f196791fc3b5861b7f922d537f17a735e3c249f7687ebaaaec3d8",
+    "repo-qa-100k": "b81b6b388eca408f0004c3365ca0fcfd7c140e353ee652627a838f894f8abd4e",
+    "repo-qa-closed": "d05b4a2b7a27ced2e4f1eab0395789f13bd82cfdb8edb60b5e7d4004823ef47e"
+  },
+  "selection": {
+    "seed": 20261109,
+    "count_rule": "fixed per-workload counts (SMALL_COUNTS), 82 tasks; closed-book left out",
+    "rationale": "The first SXM run's small quality check at the aa profile; speed is measured by the sweep and the replay, not here.",
+    "allocation": "As the session subset: one seat per nonempty stratum, then the largest proportional deficit.",
+    "strata": {
+      "code-edit": {
+        "prompt-length-tertile-1": {
+          "available": 23,
+          "selected": 4
+        },
+        "prompt-length-tertile-2": {
+          "available": 23,
+          "selected": 4
+        },
+        "prompt-length-tertile-3": {
+          "available": 23,
+          "selected": 4
+        }
+      },
+      "math": {
+        "project-numina/aimo-validation-aime": {
+          "available": 52,
+          "selected": 7
+        },
+        "project-numina/aimo-validation-amc": {
+          "available": 48,
+          "selected": 7
+        }
+      },
+      "science": {
+        "atkins": {
+          "available": 15,
+          "selected": 2
+        },
+        "calculus": {
+          "available": 8,
+          "selected": 1
+        },
+        "chemmc": {
+          "available": 7,
+          "selected": 1
+        },
+        "class": {
+          "available": 9,
+          "selected": 1
+        },
+        "diff": {
+          "available": 9,
+          "selected": 1
+        },
+        "fund": {
+          "available": 13,
+          "selected": 2
+        },
+        "matter": {
+          "available": 8,
+          "selected": 1
+        },
+        "quan": {
+          "available": 6,
+          "selected": 1
+        },
+        "stat": {
+          "available": 13,
+          "selected": 2
+        },
+        "thermo": {
+          "available": 12,
+          "selected": 2
+        }
+      },
+      "tool-use": {
+        "calendar": {
+          "available": 13,
+          "selected": 3
+        },
+        "filetree": {
+          "available": 12,
+          "selected": 2
+        },
+        "inventory": {
+          "available": 13,
+          "selected": 3
+        },
+        "tickets": {
+          "available": 12,
+          "selected": 2
+        }
+      },
+      "repo-qa-1k": {
+        "base/middle": {
+          "available": 9,
+          "selected": 2
+        },
+        "base/start": {
+          "available": 1,
+          "selected": 1
+        },
+        "constant/end": {
+          "available": 9,
+          "selected": 2
+        },
+        "constant/middle": {
+          "available": 1,
+          "selected": 1
+        },
+        "default/end": {
+          "available": 1,
+          "selected": 1
+        },
+        "param_count/start": {
+          "available": 9,
+          "selected": 1
+        }
+      },
+      "repo-qa-10k": {
+        "base/end": {
+          "available": 2,
+          "selected": 1
+        },
+        "base/middle": {
+          "available": 3,
+          "selected": 1
+        },
+        "base/start": {
+          "available": 3,
+          "selected": 1
+        },
+        "constant/end": {
+          "available": 3,
+          "selected": 1
+        },
+        "constant/middle": {
+          "available": 3,
+          "selected": 1
+        },
+        "constant/start": {
+          "available": 2,
+          "selected": 1
+        },
+        "default/end": {
+          "available": 3,
+          "selected": 1
+        },
+        "default/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "default/start": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/end": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/start": {
+          "available": 3,
+          "selected": 1
+        }
+      },
+      "repo-qa-100k": {
+        "base/end": {
+          "available": 2,
+          "selected": 1
+        },
+        "base/middle": {
+          "available": 3,
+          "selected": 1
+        },
+        "base/start": {
+          "available": 3,
+          "selected": 1
+        },
+        "constant/end": {
+          "available": 3,
+          "selected": 1
+        },
+        "constant/middle": {
+          "available": 3,
+          "selected": 1
+        },
+        "constant/start": {
+          "available": 2,
+          "selected": 1
+        },
+        "default/end": {
+          "available": 3,
+          "selected": 1
+        },
+        "default/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "default/start": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/end": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/middle": {
+          "available": 2,
+          "selected": 1
+        },
+        "param_count/start": {
+          "available": 3,
+          "selected": 1
+        }
+      },
+      "repo-qa-closed": {}
+    }
+  }
+}

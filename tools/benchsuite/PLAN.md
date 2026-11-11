@@ -73,6 +73,27 @@ $29.39/h** ($61–83 at $17–21/h). The hard cap (420 min) and the funding gate
 ($205.7) are unchanged. Pass `--natural-replay-concurrency 0` to skip the
 arm, but the baseline is then speed-only.
 
+**First SXM run: the AA minimum on Runcrate (2026-11-11).** Vast had no
+4×H200 offers all day, so the first run is
+`aa-session-sxm.sh --provider runcrate --minimal` on the Johannesburg 4×H200
+SXM container ($21/h). `--provider runcrate` answers the launcher's
+`vastai`/`ssh`/`scp` calls through `scripts/providers/runcrate/`. Runcrate
+stops the node itself at `--max-min` (`--max-runtime`). Before the deadman,
+an on-node preflight checks for 4× "NVIDIA H200", driver ≥580, NVLink and
+≥600 GB free on `/data`, which is moved to `/root` because the container `/`
+is too small for the 510 GB of weights. `--minimal` keeps:
+
+- model 1017 with the AA sampling profile;
+- the 1k/10k/100k sweep at c=1 and c=10, with 4,000 fixed output tokens and
+  `max_error_rate 0`;
+- the fixed-length replay at c=1 and c=10 (prefix caching on);
+- the 82-task `task-subset-aa-sxm-small.json` (no closed-book).
+
+It drops the diagnostic concurrencies, the natural-length arm (the token
+ratio is then `NOT-COMPARABLE`) and the 340-task suite. The estimate is
+~30–40 min of boot and download, ~40–45 min of sweep, ~27 min of replay and
+~15 min of suite: **about 2–2.2 h, $42–47**. The hard cap is 180 min ($63).
+
 **Funding.** The last recorded Vast credit is **$5.53 (2026-11-09, after the 1×H200
 re-times)**. The launcher refuses to rent unless credit covers its **hard cap**,
 `dph × --max-min` = 29.39 × 420/60 = **$205.7** — not the expected spend. The top-up must

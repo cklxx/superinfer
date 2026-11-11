@@ -15,6 +15,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SUITE = ROOT / "tools/benchsuite/suite.json"
 OUTPUT = ROOT / "tools/benchsuite/data/task-subset-aa-session.json"
+SMALL_OUTPUT = ROOT / "tools/benchsuite/data/task-subset-aa-sxm-small.json"
+# The first SXM run's quality check (82 tasks): every scored workload with
+# context, stratified the same way; closed-book is left out (the no-context
+# control, whose reasoning loops are most of the suite's output tokens).
+# repo-qa 10k/100k have 12 strata (kind x depth), so 12 keeps one of each.
+SMALL_COUNTS = {
+    "code-edit": 12,
+    "math": 14,
+    "science": 14,
+    "tool-use": 10,
+    "repo-qa-1k": 8,
+    "repo-qa-10k": 12,
+    "repo-qa-100k": 12,
+    "repo-qa-closed": 0,
+}
 SEED = 20261109
 RATIO = min(0.70, 250 / 359)
 MIN_TASKS = 20
@@ -89,10 +104,13 @@ def group_rows(name: str, rows: list[dict]) -> dict[str, list[dict]]:
     return dict(groups)
 
 
-def stratified_ids(name: str, rows: list[dict], seed: int) -> tuple[list[str], dict]:
+def stratified_ids(
+    name: str, rows: list[dict], seed: int, count: int | None = None
+) -> tuple[list[str], dict]:
     """Allocate proportional seats with a one-per-stratum floor, then sample IDs."""
     groups = group_rows(name, rows)
-    count = max(MIN_TASKS, int(len(rows) * RATIO))
+    if count is None:
+        count = max(MIN_TASKS, int(len(rows) * RATIO))
     if len(groups) > count:
         raise ValueError(f"{name}: too many strata for {count} tasks")
     quotas = {label: 1 for label in groups}
@@ -182,20 +200,52 @@ def build_subset(seed: int = SEED) -> dict:
     }
 
 
-def render_subset(seed: int = SEED) -> bytes:
+def build_small_subset(seed: int = SEED) -> dict:
+    """The first SXM run's quality check: SMALL_COUNTS per workload, stratified."""
+    datasets, hashes = load_datasets()
+    selected = {}
+    strata = {}
+    for name in WORKLOADS:
+        count = SMALL_COUNTS[name]
+        if count == 0:
+            selected[name], strata[name] = [], {}
+            continue
+        selected[name], strata[name] = stratified_ids(name, datasets[name], seed, count)
+    return {
+        "schema_version": 1,
+        "workloads": selected,
+        "dataset_hashes": hashes,
+        "selection": {
+            "seed": seed,
+            "count_rule": "fixed per-workload counts (SMALL_COUNTS), "
+            f"{sum(SMALL_COUNTS.values())} tasks; closed-book left out",
+            "rationale": "The first SXM run's small quality check at the aa "
+            "profile; speed is measured by the sweep and the replay, not here.",
+            "allocation": "As the session subset: one seat per nonempty "
+            "stratum, then the largest proportional deficit.",
+            "strata": strata,
+        },
+    }
+
+
+def render_subset(seed: int = SEED, small: bool = False) -> bytes:
     """Serialize the reproducible artifact without timestamps or local paths."""
-    return (
-        json.dumps(build_subset(seed), indent=2, ensure_ascii=False) + "\n"
-    ).encode()
+    subset = build_small_subset(seed) if small else build_subset(seed)
+    return (json.dumps(subset, indent=2, ensure_ascii=False) + "\n").encode()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=SEED)
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument(
+        "--small", action="store_true", help="the ~80-task SXM quality check"
+    )
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args(argv)
-    expected = render_subset(args.seed)
+    if args.output is None:
+        args.output = SMALL_OUTPUT if args.small else OUTPUT
+    expected = render_subset(args.seed, small=args.small)
     if args.check_only:
         if not args.output.is_file() or args.output.read_bytes() != expected:
             print(f"Subset missing or stale: {args.output}")

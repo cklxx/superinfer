@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# `scp [options] source... target` for aa-session-sxm.sh --provider runcrate:
+# every `user@host:path` becomes `<instance>:path` and each source is copied
+# with `runcrate cp` (one source per call; -r is kept). The instance is the one
+# ./vastai last created or showed ($AA_RC_STATE/instance). Any failed copy
+# fails the whole call.
+set -euo pipefail
+STATE=${AA_RC_STATE:?AA_RC_STATE is not set}
+RC=${AA_RC_BIN:-runcrate}
+ID=$(cat "$STATE/instance" 2>/dev/null || true)
+[ -n "$ID" ] || { echo "scp(runcrate): no instance recorded in $STATE/instance" >&2; exit 1; }
+RECURSIVE=()
+ARGS=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -[cFiJloPSX]) shift 2; continue ;;
+    -r) RECURSIVE=(-r) ;;
+    --) shift; ARGS+=("$@"); break ;;
+    -*) ;;
+    *) ARGS+=("$1") ;;
+  esac
+  shift
+done
+[ "${#ARGS[@]}" -ge 2 ] || { echo "scp(runcrate): need a source and a target" >&2; exit 1; }
+map() {
+  case $1 in
+    *@*:*) printf '%s:%s' "$ID" "${1#*:}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+LAST=$((${#ARGS[@]} - 1))
+TARGET=$(map "${ARGS[$LAST]}")
+for ((i = 0; i < LAST; i++)); do
+  "$RC" cp ${RECURSIVE[@]+"${RECURSIVE[@]}"} "$(map "${ARGS[$i]}")" "$TARGET"
+done

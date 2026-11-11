@@ -697,6 +697,35 @@ def test_diagnostic_sweep_cells_run_when_the_budget_leaves_room(work, rehearsal_
     assert {cell["concurrency"] for cell in metadata["sweep_cells"]} == {1, 4, 10}
 
 
+def test_minimal_sweep_knobs_reach_the_executed_plan(work, rehearsal_image):
+    # --minimal: 4,000-token answers, c=1/c=10 only, and no failed request
+    # tolerated, even when the budget would leave room for diagnostics.
+    result = run_remote(
+        work,
+        {
+            "AA_DEADLINE_EPOCH": str(int(time.time()) + 7200),
+            "AA_REPLAY_RESERVE_MIN": "0",
+            "AA_SUITE_MIN_MIN": "0",
+            "AA_TEARDOWN_MIN": "0",
+            "AA_HEADLINE_SWEEP_MIN": "1",
+            "AA_DIAGNOSTIC_SWEEP_MIN": "1",
+            "AA_SWEEP_OUTPUT_LEN": "4000",
+            "AA_SWEEP_HEADLINE_ONLY": "1",
+            "AA_SWEEP_MAX_ERROR_RATE": "0",
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "reason=AA_SWEEP_HEADLINE_ONLY" in result.stdout
+    plan = json.loads((work.data / "tmp/sweep-plan.json").read_text())
+    assert plan["max_error_rate"] == 0
+    assert plan["aa"]["concurrency"] == [1, 10]
+    lengths = {
+        w["id"]: (w["output_len"], w["min_output"]) for w in plan["aa"]["workloads"]
+    }
+    for workload in ("1k", "10k", "100k"):
+        assert lengths[workload] == (4000, 4000)
+
+
 def test_the_suite_deadline_is_the_remaining_budget_minus_margin(work, rehearsal_image):
     result = run_remote(work)
     assert result.returncode == 0, result.stdout + result.stderr

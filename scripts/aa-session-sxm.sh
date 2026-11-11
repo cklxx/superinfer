@@ -55,6 +55,9 @@ PRINT_DEADMAN=0
 MAX_MIN=420
 MAX_USD=210
 ASSUME_DPH=29.39
+ASSUME_DPH_SET=0
+PROVIDER=vast
+MIN_FREE_GB=600
 DISK_GB=700
 IMAGE=$DEFAULT_IMAGE
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
@@ -68,6 +71,12 @@ REPLAY_CONCURRENCIES="1,10"
 REPLAY_DEADLINE_MIN=45
 NATURAL_REPLAY_C=10
 NATURAL_REPLAY_DEADLINE_MIN=60
+SWEEP_OUTPUT_LEN=""
+SWEEP_HEADLINE_ONLY=0
+SWEEP_MAX_ERROR_RATE=""
+MINIMAL=0
+MAX_MIN_SET=0
+NATURAL_SET=0
 TASK_SUBSET=""
 FULL_SUITE=0
 DEFAULT_TASK_SUBSET="tools/benchsuite/data/task-subset-aa-session.json"
@@ -105,6 +114,22 @@ usage: scripts/aa-session-sxm.sh [options]
                         length (--natural-length), the class-A token source of
                         the scorecard's token ratio (default 10; 0 skips it)
   --natural-replay-deadline-min N  its whole-run deadline (default 60)
+  --sweep-output-len N  fixed output tokens for the 1k/10k/100k cells (default:
+                        the plan's 1000/1500/2000)
+  --sweep-headline-only run only the headline concurrencies (1 and 10)
+  --sweep-max-error-rate R  the sweep cells' error limit (default 0.01)
+  --provider vast|runcrate  where to rent (default vast). runcrate answers the
+                        same calls through scripts/providers/runcrate (4x H200
+                        SXM in za/jnb/1; Runcrate stops the node at --max-min
+                        itself), then checks GPUs, driver, NVLink and free disk
+                        on the node before anything else runs
+  --min-free-gb N       runcrate: free disk /data needs (default 600; the
+                        weights are 510 GB)
+  --minimal             the first SXM run, AA-matched and nothing else: speed
+                        cells at 4000 fixed output tokens, c=1 and c=10 only,
+                        zero errors allowed; the replay at c=1 and c=10; the
+                        82-task quality subset at the aa profile; no
+                        natural-length arm; --max-min 180 unless given
   --task-subset FILE    use this committed seeded stratified suite subset
                         instead of the default (uploaded to the node)
   --full-suite          run the full suite; by default every session passes the
@@ -130,9 +155,11 @@ while (($#)); do
     --print-remote) PRINT_REMOTE=1 ;;
     --print-deadman) PRINT_DEADMAN=1 ;;
     --yes) CONFIRM=1 ;;
-    --max-min) MAX_MIN=${2:?}; shift ;;
+    --max-min) MAX_MIN=${2:?}; MAX_MIN_SET=1; shift ;;
     --max-usd) MAX_USD=${2:?}; shift ;;
-    --assume-dph) ASSUME_DPH=${2:?}; shift ;;
+    --assume-dph) ASSUME_DPH=${2:?}; ASSUME_DPH_SET=1; shift ;;
+    --provider) PROVIDER=${2:?}; shift ;;
+    --min-free-gb) MIN_FREE_GB=${2:?}; shift ;;
     --disk) DISK_GB=${2:?}; shift ;;
     --image) IMAGE=${2:?}; shift ;;
     --run-id) RUN_ID=${2:?}; shift ;;
@@ -142,8 +169,12 @@ while (($#)); do
     --suite-aa-speed) SUITE_AA_SPEED=${2:?}; shift ;;
     --replay-concurrency) REPLAY_CONCURRENCIES=${2:?}; shift ;;
     --replay-deadline-min) REPLAY_DEADLINE_MIN=${2:?}; shift ;;
-    --natural-replay-concurrency) NATURAL_REPLAY_C=${2:?}; shift ;;
+    --natural-replay-concurrency) NATURAL_REPLAY_C=${2:?}; NATURAL_SET=1; shift ;;
     --natural-replay-deadline-min) NATURAL_REPLAY_DEADLINE_MIN=${2:?}; shift ;;
+    --sweep-output-len) SWEEP_OUTPUT_LEN=${2:?}; shift ;;
+    --sweep-headline-only) SWEEP_HEADLINE_ONLY=1 ;;
+    --sweep-max-error-rate) SWEEP_MAX_ERROR_RATE=${2:?}; shift ;;
+    --minimal) MINIMAL=1 ;;
     --task-subset) TASK_SUBSET=${2:?}; shift ;;
     --full-suite) FULL_SUITE=1 ;;
     --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
@@ -162,6 +193,32 @@ done
 
 case $MAX_MIN in '' | *[!0-9]*) die "--max-min must be a positive integer" ;; esac
 [ "$MAX_MIN" -ge 20 ] || die "--max-min must be at least 20"
+case $PROVIDER in
+  vast) ;;
+  runcrate)
+    [ "$ASSUME_DPH_SET" = 1 ] || ASSUME_DPH=21.00
+    PATH="$ROOT/scripts/providers/runcrate:$PATH"
+    export PATH
+    ;;
+  *) die "--provider must be vast or runcrate" ;;
+esac
+case $MIN_FREE_GB in '' | *[!0-9]*) die "--min-free-gb must be a positive integer" ;; esac
+# --minimal fills only what was not given explicitly.
+if [ "$MINIMAL" = 1 ]; then
+  [ -n "$SWEEP_OUTPUT_LEN" ] || SWEEP_OUTPUT_LEN=4000
+  SWEEP_HEADLINE_ONLY=1
+  [ -n "$SWEEP_MAX_ERROR_RATE" ] || SWEEP_MAX_ERROR_RATE=0
+  [ "$NATURAL_SET" = 1 ] || NATURAL_REPLAY_C=0
+  [ "$MAX_MIN_SET" = 1 ] || MAX_MIN=180
+  if [ -z "$TASK_SUBSET" ] && [ "$FULL_SUITE" != 1 ]; then
+    TASK_SUBSET=$ROOT/tools/benchsuite/data/task-subset-aa-sxm-small.json
+  fi
+fi
+case $SWEEP_OUTPUT_LEN in '' | [1-9]*) ;; *) die "--sweep-output-len must be a positive integer" ;; esac
+case $SWEEP_OUTPUT_LEN in *[!0-9]*) die "--sweep-output-len must be a positive integer" ;; esac
+[ -z "$SWEEP_MAX_ERROR_RATE" ] ||
+  python3 -c 'import sys; v=float(sys.argv[1]); sys.exit(0 if 0 <= v < 1 else 1)' "$SWEEP_MAX_ERROR_RATE" ||
+  die "--sweep-max-error-rate must be in [0, 1)"
 case $DISK_GB in '' | *[!0-9]*) die "--disk must be a positive integer" ;; esac
 python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$ASSUME_DPH" ||
   die "--assume-dph must be positive"
@@ -195,6 +252,9 @@ if [ -z "$RUN_ID" ]; then
   RUN_ID="aa-session-$(date -u +%Y%m%d-%H%M%S)"
 fi
 OUT="$OUT_ROOT/$RUN_ID"
+if [ "$PROVIDER" = runcrate ]; then
+  export AA_RC_STATE="$OUT/runcrate" AA_RC_MAX_RUNTIME_MIN="$MAX_MIN"
+fi
 GIT_SHA=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo HEAD)
 GIT_SHA_FULL=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "$GIT_SHA")
 RUN_STARTED_AT="$(date +%s)"
@@ -716,6 +776,39 @@ if [ "$PRINT_DEADMAN" = 1 ]; then
   cat "$TMP/deadman.sh"
   exit 0
 fi
+
+cat >"$TMP/runcrate-preflight.sh" <<'RCPRE'
+#!/usr/bin/env bash
+# --provider runcrate: what the Runcrate listing cannot prove, checked on the
+# node before the deadman or any payload. /data goes on the large /root volume
+# (the container's / is a ~290 GB overlay; the weights alone are 510 GB).
+set -u
+need_gb=${1:?}
+names=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)
+h200=$(printf '%s\n' "$names" | grep -cx 'NVIDIA H200' || true)
+gpus=$(printf '%s\n' "$names" | grep -c . || true)
+driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+major=${driver%%.*}
+case $major in '' | *[!0-9]*) major=0 ;; esac
+# SXM: GPU0 has an NVLink to each of the other three (NV18); NVL pairs show one.
+links=$(nvidia-smi topo -m 2>/dev/null | awk '$1 == "GPU0"' | grep -o 'NV[0-9][0-9]*' | wc -l | tr -d ' ')
+if [ ! -e /data ]; then
+  mkdir -p /root/aa-data && ln -s /root/aa-data /data
+fi
+avail=$(df -BG --output=avail /data/ 2>/dev/null | tail -1 | tr -dc '0-9')
+avail=${avail:-0}
+echo "RUNCRATE-PREFLIGHT: gpus=$gpus h200_sxm=$h200 driver=${driver:-none} gpu0_nvlinks=$links data=$(readlink -f /data) avail_gb=$avail need_gb=$need_gb"
+fail=""
+[ "$gpus" -eq 4 ] && [ "$h200" -eq 4 ] || fail="$fail gpus"
+[ "$major" -ge 580 ] || fail="$fail driver"
+[ "${links:-0}" -ge 3 ] || fail="$fail nvlink"
+[ "$avail" -ge "$need_gb" ] || fail="$fail disk"
+if [ -n "$fail" ]; then
+  echo "RUNCRATE-PREFLIGHT: FAIL$fail"
+  exit 1
+fi
+echo "RUNCRATE-PREFLIGHT: PASS"
+RCPRE
 
 cat >"$FILTER_PY" <<'PY'
 import json
@@ -1573,6 +1666,7 @@ REPLAY_RESERVE_MIN=\${AA_REPLAY_RESERVE_MIN:-\$((REPLAY_DEADLINE_MIN * 2))}
   "\${AA_TEARDOWN_MIN:-10}" "\${AA_HEADLINE_SWEEP_MIN:-20}" \\
   "\${AA_DIAGNOSTIC_SWEEP_MIN:-27}" <<'PY'
 import json
+import os
 import sys
 import time
 
@@ -1583,17 +1677,39 @@ deadline, replay_reserve, suite_min, teardown, headline_est, diag_est = map(
 with open(plan_path) as handle:
     plan = json.load(handle)
 plan["self_destruct"] = False
-plan["max_error_rate"] = 0.01
+max_error_rate = float(os.environ.get("AA_SWEEP_MAX_ERROR_RATE") or 0.01)
+plan["max_error_rate"] = max_error_rate
 extras = plan.get("extra") or []
 plan["extra"] = []
 aa = plan.get("aa") or {}
+output_len = os.environ.get("AA_SWEEP_OUTPUT_LEN") or ""
+if output_len:
+    for workload in aa.get("workloads") or []:
+        if workload.get("id") in ("1k", "10k", "100k"):
+            workload["output_len"] = int(output_len)
+            workload["min_output"] = int(output_len)
+            workload["definition"] = (
+                f"~{workload['input_len']:,} input tokens; {int(output_len):,} "
+                "fixed output tokens (AA_SWEEP_OUTPUT_LEN; ours, not AA)"
+            )
+    print(f"SWEEP-PLAN: output_len={int(output_len)} for 1k/10k/100k")
+headline_only = os.environ.get("AA_SWEEP_HEADLINE_ONLY") == "1"
 headline = set(
     aa.get("headline_concurrency")
     or [aa.get("single_concurrency", 1), aa.get("parallel_concurrency", 10)]
 )
 concurrencies = list(aa.get("concurrency") or [])
 diagnostic = [c for c in concurrencies if c not in headline]
-if deadline:
+if headline_only and diagnostic:
+    aa["concurrency"] = [c for c in concurrencies if c in headline]
+    print(
+        f"SWEEP-PLAN: diagnostic_cells=dropped concurrencies={diagnostic} "
+        "reason=AA_SWEEP_HEADLINE_ONLY"
+    )
+    diagnostic = []
+if not diagnostic:
+    pass
+elif deadline:
     room = (deadline - time.time()) / 60.0 - (
         replay_reserve + suite_min + teardown
     )
@@ -1617,7 +1733,7 @@ with open(out_path, "w") as handle:
 print(
     "SWEEP-PLAN: self_destruct=false (launcher owns teardown) "
     f"extras=0 (dropped {len(extras)} optional: real160-p95/gsm8k-c1; AA-only) "
-    f"max_error_rate=0.01 headline={sorted(headline)}"
+    f"max_error_rate={max_error_rate:g} headline={sorted(headline)}"
 )
 PY
 # The sweep prices its manifest from this env; the scorecard needs the same
@@ -1782,7 +1898,9 @@ fi
 # line for every suite workload at c=10 (the only concurrency run). Real SUITE
 # lines put concurrency last, after the long metric list.
 if [ -f "\$EVIDENCE/suite.log" ]; then
-  if grep -q 'NOT-RUN' "\$EVIDENCE/suite.log"; then
+  # A workload the subset leaves empty on purpose (status=SELECTED-EMPTY) is
+  # not a missing dataset.
+  if grep 'NOT-RUN' "\$EVIDENCE/suite.log" | grep -qv 'status=SELECTED-EMPTY'; then
     gate_fail suite NOT-RUN
   fi
   if ! "\$VENV_PY" - "\$REPO/tools/benchsuite/suite.json" "\$EVIDENCE/suite.log" <<'PYGATE'
@@ -1840,6 +1958,10 @@ print_plan() {
   local dph=$1
   printf 'PLAN: run=%s out=%s model=%s@%s max_min=%s disk=%sGB image=%s\n' \
     "$RUN_ID" "$OUT" "$MODEL_ID" "$MODEL_REV" "$MAX_MIN" "$DISK_GB" "$IMAGE"
+  printf 'SETTINGS: provider=%s minimal=%s sweep_output_len=%s sweep_headline_only=%s sweep_max_error_rate=%s replay=c%s natural_replay=c%s suite_subset=%s\n' \
+    "$PROVIDER" "$MINIMAL" "${SWEEP_OUTPUT_LEN:-plan}" "$SWEEP_HEADLINE_ONLY" \
+    "${SWEEP_MAX_ERROR_RATE:-0.01}" "$REPLAY_CONCURRENCIES" "$NATURAL_REPLAY_C" \
+    "$(if [ "$FULL_SUITE" = 1 ]; then echo full; else basename "${TASK_SUBSET:-$DEFAULT_TASK_SUBSET}"; fi)"
   printf 'NOTIFIER: hourly + start/exit (SUPERINFER_NOTIFY_WEBHOOK or --notify); SUPERINFER_RUN_STARTED_AT=%s\n' "$RUN_STARTED_AT"
   printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
   cost_line "$dph"
@@ -1897,6 +2019,8 @@ fi
 for tool in vastai ssh scp git python3 tar; do
   command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
+[ "$PROVIDER" != runcrate ] || command -v "${AA_RC_BIN:-runcrate}" >/dev/null ||
+  die "missing tool: runcrate (--provider runcrate)"
 [ -f "$SSH_KEY" ] || die "SSH public key not found: $SSH_KEY"
 if [ ! -f "$TOKENIZER" ]; then
   [ "$ALLOW_UNVERIFIED" = 1 ] ||
@@ -2442,6 +2566,18 @@ fi
 # this host's, and a duration is the same in both clocks.
 DEADMAN_DELAY=$((HARD_DEADLINE - $(date +%s)))
 [ "$DEADMAN_DELAY" -ge 1 ] || DEADMAN_DELAY=1
+if [ "$PROVIDER" = runcrate ]; then
+  printf '+ runcrate preflight: 4x H200 SXM, driver >= 580, NVLink, >= %s GB free for /data\n' \
+    "$MIN_FREE_GB"
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" \
+    "$TMP/runcrate-preflight.sh" root@"$HOST":/root/runcrate-preflight.sh
+  if ! ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+    "bash /root/runcrate-preflight.sh '$MIN_FREE_GB'" | tee "$OUT/runcrate-preflight.log"; then
+    echo "STEP: runcrate_preflight FAIL"
+    printf '%s\n' "$OFFER_ID" >>"$BAD_HOSTS"
+    die "the Runcrate node failed the preflight (offer $OFFER_ID added to $BAD_HOSTS)"
+  fi
+fi
 printf '+ scp deadman and start it (delay %ss, this host epoch %s)\n' \
   "$DEADMAN_DELAY" "$HARD_DEADLINE"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
@@ -2487,7 +2623,7 @@ fi
 printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
   "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 

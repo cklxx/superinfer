@@ -1683,3 +1683,159 @@ def test_the_replay_reserve_covers_both_arms():
         "REPLAY_RESERVE_MIN=${AA_REPLAY_RESERVE_MIN:-$((REPLAY_DEADLINE_MIN * 2))}"
         in (result.stdout.replace("\\$", "$"))
     )
+
+
+RUNCRATE = r"""#!/usr/bin/env bash
+R=${AA_FAKE_REMOTE:?}
+B=${AA_FAKE_BIN:?}
+echo "runcrate $*" >> "$R/runcrate.log"
+case "$1 $2" in
+  "instances types")
+    echo '[{"id": "t-sxm", "gpu_type": "H200", "gpu_count": 4,
+      "storage_gb": 2000, "region": "za/jnb/1", "deployment_type": "container",
+      "hourly_rate": 21.0},
+     {"id": "t-nvl", "gpu_type": "H200_nvl", "gpu_count": 4,
+      "storage_gb": 2000, "region": "za/jnb/1", "deployment_type": "container",
+      "hourly_rate": 15.0},
+     {"id": "t-far", "gpu_type": "H200", "gpu_count": 4,
+      "storage_gb": 2000, "region": "us/jxn/1", "deployment_type": "container",
+      "hourly_rate": 18.0}]'
+    ;;
+  "billing balance") echo '{"creditsBalance": 123.82}' ;;
+  "instances create")
+    name=""
+    prev=""
+    for arg in "$@"; do
+      [ "$prev" = "--name" ] && name=$arg
+      prev=$arg
+    done
+    echo "$name" > "$R/rc_instance"
+    echo "{\"id\": \"rc-1\", \"name\": \"$name\", \"status\": \"deploying\"}"
+    ;;
+  "instances info")
+    [ -f "$R/rc_instance" ] || exit 1
+    printf '{"id": "rc-1", "name": "%s", "status": "running", "ip": "127.0.0.1", ' \
+      "$(cat "$R/rc_instance")"
+    echo '"cost_per_hour": 21.0, "gpu_type": "H200", "gpu_count": 4}'
+    ;;
+  "ps --json")
+    [ "${AA_FAKE_RC_PS_FAIL:-0}" = 1 ] && exit 1
+    if [ -f "$R/rc_instance" ]; then
+      printf '[{"id": "rc-1", "name": "%s", "status": "running"}]\n' \
+        "$(cat "$R/rc_instance")"
+    else
+      echo '[]'
+    fi
+    ;;
+  "instances delete")
+    echo "$3" >> "$R/destroy.log"
+    rm -f "$R/rc_instance"
+    ;;
+  "ssh rc-1")
+    cmd="${!#}"
+    case "$cmd" in
+      *runcrate-preflight.sh*)
+        if [ "${AA_FAKE_PREFLIGHT_FAIL:-0}" = 1 ]; then
+          echo "RUNCRATE-PREFLIGHT: FAIL gpu"
+          exit 1
+        fi
+        echo "RUNCRATE-PREFLIGHT: PASS"
+        exit 0
+        ;;
+    esac
+    exec "$B/ssh" root@127.0.0.1 "$cmd"
+    ;;
+  cp\ *)
+    shift
+    args=()
+    for a in "$@"; do
+      case "$a" in
+        rc-1:*) args+=("root@127.0.0.1:${a#rc-1:}") ;;
+        *) args+=("$a") ;;
+      esac
+    done
+    exec "$B/scp" "${args[@]}"
+    ;;
+  *) echo "fake runcrate: unexpected $*" >&2; exit 2 ;;
+esac
+"""
+
+
+def runcrate_env(h: SimpleNamespace, **extra: str) -> dict[str, str]:
+    _write(h.bin / "runcrate", RUNCRATE)
+    return launcher_env(
+        h,
+        AA_RC_BIN=str(h.bin / "runcrate"),
+        AA_FAKE_BIN=str(h.bin),
+        **extra,
+    )
+
+
+def test_runcrate_rents_with_a_server_side_cap_preflights_and_deletes(harness):
+    result = run_launcher(
+        harness, "--provider", "runcrate", "--yes", env=runcrate_env(harness)
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    rc = calls(harness, "runcrate")
+    creates = [c for c in rc if c.startswith("runcrate instances create")]
+    # The cheaper NVL and the out-of-region SXM are never picked.
+    assert creates == [
+        "runcrate instances create --name run --type-id t-sxm --max-runtime 20m --json"
+    ], rc
+    assert any("runcrate-preflight.sh" in c for c in rc), rc
+    assert "RUNCRATE-PREFLIGHT: PASS" in out
+    assert calls(harness, "destroy") == ["rc-1"]
+    assert not (harness.remote / "rc_instance").exists()
+    assert "CLEANUP: DESTROYED" in out
+
+
+def test_runcrate_preflight_failure_deletes_and_marks_the_host_bad(harness):
+    result = run_launcher(
+        harness,
+        "--provider",
+        "runcrate",
+        "--yes",
+        env=runcrate_env(harness, AA_FAKE_PREFLIGHT_FAIL="1"),
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "STEP: runcrate_preflight FAIL" in out
+    assert calls(harness, "destroy") == ["rc-1"]
+    assert not any("nohup timeout" in c for c in calls(harness, "ssh"))
+
+
+def test_runcrate_failed_listing_is_not_read_as_gone(harness, tmp_path):
+    shim = REPO / "scripts/providers/runcrate/vastai"
+    env = runcrate_env(
+        harness, AA_RC_STATE=str(tmp_path / "rc"), AA_FAKE_RC_PS_FAIL="1"
+    )
+    result = subprocess.run(
+        ["bash", str(shim), "show", "instances", "--raw"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+
+
+def test_minimal_preset_prints_the_aa_minimum_settings(harness):
+    env = runcrate_env(harness)
+    result = subprocess.run(
+        ["bash", str(LAUNCHER), "--provider", "runcrate", "--minimal", "--dry-run"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert (
+        "SETTINGS: provider=runcrate minimal=1 sweep_output_len=4000 "
+        "sweep_headline_only=1 sweep_max_error_rate=0"
+    ) in out
+    assert "natural_replay=c0" in out
+    assert "suite_subset=task-subset-aa-sxm-small.json" in out
+    assert "hard cap 180m" in out
