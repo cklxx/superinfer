@@ -1710,13 +1710,23 @@ case "$1 $2" in
       prev=$arg
     done
     echo "$name" > "$R/rc_instance"
+    # Runcrate's auto-stop: create time + --max-runtime, shifted for tests.
+    minutes=$(printf '%s\n' "$*" | sed -n 's/.*--max-runtime \([0-9]*\)m.*/\1/p')
+    python3 -c 'import datetime as d, sys, time
+t = time.time() + int(sys.argv[1]) * 60 + int(sys.argv[2])
+print(d.datetime.fromtimestamp(t, d.timezone.utc).isoformat().replace("+00:00", "Z"))' \
+      "$minutes" "${AA_FAKE_RC_AUTO_STOP_SHIFT_S:-0}" > "$R/rc_auto_stop"
+    [ "${AA_FAKE_RC_NO_AUTO_STOP:-0}" = 1 ] && echo null > "$R/rc_auto_stop"
     echo "{\"id\": \"rc-1\", \"name\": \"$name\", \"status\": \"deploying\"}"
     ;;
   "instances info")
     [ -f "$R/rc_instance" ] || exit 1
     printf '{"id": "rc-1", "name": "%s", "status": "running", "ip": "127.0.0.1", ' \
       "$(cat "$R/rc_instance")"
-    echo '"cost_per_hour": 21.0, "gpu_type": "H200", "gpu_count": 4}'
+    stop=$(cat "$R/rc_auto_stop")
+    [ "$stop" = null ] || stop="\"$stop\""
+    printf '"cost_per_hour": 21.0, "gpu_type": "H200", "gpu_count": 4, '
+    echo "\"auto_stop_at\": $stop}"
     ;;
   "ps --json")
     [ "${AA_FAKE_RC_PS_FAIL:-0}" = 1 ] && exit 1
@@ -1785,9 +1795,29 @@ def test_runcrate_rents_with_a_server_side_cap_preflights_and_deletes(harness):
     ], rc
     assert any("runcrate-preflight.sh" in c for c in rc), rc
     assert "RUNCRATE-PREFLIGHT: PASS" in out
+    # Runcrate's auto-stop stands in for the Vast deadman the remote requires.
+    ssh = calls(harness, "ssh")
+    assert any("DEADMAN: ARMED provider=runcrate" in c for c in ssh), ssh
+    assert not any("deadman.sh" in c for c in ssh), ssh
     assert calls(harness, "destroy") == ["rc-1"]
     assert not (harness.remote / "rc_instance").exists()
     assert "CLEANUP: DESTROYED" in out
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [{"AA_FAKE_RC_NO_AUTO_STOP": "1"}, {"AA_FAKE_RC_AUTO_STOP_SHIFT_S": "-600"}],
+    ids=["missing", "before-the-hard-deadline"],
+)
+def test_runcrate_without_a_usable_auto_stop_is_deleted_before_launch(harness, fault):
+    result = run_launcher(
+        harness, "--provider", "runcrate", "--yes", env=runcrate_env(harness, **fault)
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "STEP: runcrate_autostop FAIL" in out
+    assert calls(harness, "destroy") == ["rc-1"]
+    assert not any("nohup timeout" in c for c in calls(harness, "ssh"))
 
 
 def test_runcrate_preflight_failure_deletes_and_marks_the_host_bad(harness):

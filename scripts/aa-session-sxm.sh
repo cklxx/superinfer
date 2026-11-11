@@ -792,6 +792,10 @@ major=${driver%%.*}
 case $major in '' | *[!0-9]*) major=0 ;; esac
 # SXM: GPU0 has an NVLink to each of the other three (NV18); NVL pairs show one.
 links=$(nvidia-smi topo -m 2>/dev/null | awk '$1 == "GPU0"' | grep -o 'NV[0-9][0-9]*' | wc -l | tr -d ' ')
+if [ -d /data ] && [ ! -L /data ] && ! mountpoint -q /data 2>/dev/null &&
+  [ -z "$(ls -A /data 2>/dev/null)" ]; then
+  rmdir /data
+fi
 if [ ! -e /data ]; then
   mkdir -p /root/aa-data && ln -s /root/aa-data /data
 fi
@@ -1963,7 +1967,11 @@ print_plan() {
     "${SWEEP_MAX_ERROR_RATE:-0.01}" "$REPLAY_CONCURRENCIES" "$NATURAL_REPLAY_C" \
     "$(if [ "$FULL_SUITE" = 1 ]; then echo full; else basename "${TASK_SUBSET:-$DEFAULT_TASK_SUBSET}"; fi)"
   printf 'NOTIFIER: hourly + start/exit (SUPERINFER_NOTIFY_WEBHOOK or --notify); SUPERINFER_RUN_STARTED_AT=%s\n' "$RUN_STARTED_AT"
-  printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
+  if [ "$PROVIDER" = runcrate ]; then
+    printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), Runcrate stops the node at its --max-runtime (%sm, checked before launch); delete it by hand with runcrate instances delete.\n' "$MAX_MIN"
+  else
+    printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), the on-box deadman stops compute at the hard deadline; storage keeps billing until someone destroys the instance. If the box cannot reach Vast or has no instance key, destroy it by hand.\n'
+  fi
   cost_line "$dph"
   cat <<EOF
 + vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
@@ -2578,15 +2586,39 @@ if [ "$PROVIDER" = runcrate ]; then
     die "the Runcrate node failed the preflight (offer $OFFER_ID added to $BAD_HOSTS)"
   fi
 fi
-printf '+ scp deadman and start it (delay %ss, this host epoch %s)\n' \
-  "$DEADMAN_DELAY" "$HARD_DEADLINE"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'mkdir -p /data/repo /data/hf /data/tmp /data/evidence'
-run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/deadman.sh" \
-  root@"$HOST":/data/deadman.sh
-ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "nohup bash /data/deadman.sh '$DEADMAN_DELAY' '$INSTANCE_ID' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
-note "deadman started delay=${DEADMAN_DELAY}s until=$HARD_DEADLINE"
+if [ "$PROVIDER" = runcrate ]; then
+  # No Vast key on a Runcrate node: the deadman is Runcrate's own auto-stop
+  # (--max-runtime at create). It must exist, must not cut into the evidence
+  # pull before HARD_DEADLINE, and must not run long past it.
+  AUTO_STOP=$(run_timeout 60 vastai show instance "$INSTANCE_ID" --raw 2>/dev/null | python3 -c '
+import datetime, json, sys
+try:
+    raw = json.load(sys.stdin).get("auto_stop_at") or ""
+    stamp = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    print(int(stamp.timestamp()))
+except Exception:
+    print("")
+') || AUTO_STOP=""
+  AUTO_STOP_SLACK_S=${AA_RC_AUTO_STOP_SLACK_S:-1200}
+  if [ -z "$AUTO_STOP" ] || [ "$AUTO_STOP" -lt "$HARD_DEADLINE" ] ||
+    [ "$AUTO_STOP" -gt $((HARD_DEADLINE + AUTO_STOP_SLACK_S)) ]; then
+    echo "STEP: runcrate_autostop FAIL auto_stop=${AUTO_STOP:-none} hard_deadline=$HARD_DEADLINE slack_s=$AUTO_STOP_SLACK_S"
+    die "Runcrate auto-stop is missing or outside [hard deadline, +${AUTO_STOP_SLACK_S}s]"
+  fi
+  ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+    "echo 'DEADMAN: ARMED provider=runcrate auto_stop_epoch=$AUTO_STOP hard_deadline=$HARD_DEADLINE' >/data/deadman.log"
+  note "deadman = runcrate auto-stop at $AUTO_STOP (hard deadline $HARD_DEADLINE)"
+else
+  printf '+ scp deadman and start it (delay %ss, this host epoch %s)\n' \
+    "$DEADMAN_DELAY" "$HARD_DEADLINE"
+  run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/deadman.sh" \
+    root@"$HOST":/data/deadman.sh
+  ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
+    "nohup bash /data/deadman.sh '$DEADMAN_DELAY' '$INSTANCE_ID' >/data/deadman.log 2>&1 & echo DEADMAN-STARTED"
+  note "deadman started delay=${DEADMAN_DELAY}s until=$HARD_DEADLINE"
+fi
 
 printf '+ scp packs, tokenizer and remote script\n'
 run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$TMP/pack.tgz" "$TMP/tools.tgz" \
