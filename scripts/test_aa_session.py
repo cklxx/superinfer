@@ -1791,7 +1791,8 @@ def test_runcrate_rents_with_a_server_side_cap_preflights_and_deletes(harness):
     creates = [c for c in rc if c.startswith("runcrate instances create")]
     # The cheaper NVL and the out-of-region SXM are never picked.
     assert creates == [
-        "runcrate instances create --name run --type-id t-sxm --max-runtime 20m --json"
+        "runcrate instances create --name run --type-id t-sxm --gpu-count 4 "
+        "--max-runtime 20m --json"
     ], rc
     assert any("runcrate-preflight.sh" in c for c in rc), rc
     assert "RUNCRATE-PREFLIGHT: PASS" in out

@@ -35,7 +35,10 @@ die() {
 # an unparsable listing as "unknown", never as proof that an instance is gone.
 rc_json() {
   local out
-  out=$("$RC" "$@" --json 2>/dev/null) || return 3
+  out=$("$RC" "$@" --json 2>"$STATE/last.err") || {
+    grep -v '^Update available' "$STATE/last.err" | sed '/^$/d' >&2
+    return 3
+  }
   [ -n "$out" ] || return 3
   printf '%s\n' "$out"
 }
@@ -134,8 +137,9 @@ print(json.dumps(offers))
     [ -n "$LABEL" ] || die "create needs --label"
     MAX=${AA_RC_MAX_RUNTIME_MIN:?AA_RC_MAX_RUNTIME_MIN is not set}
     status=0
+    # The CLI defaults --gpu-count to 1, which a 4-GPU type rejects (HTTP 400).
     out=$(rc_json instances create --name "$LABEL" --type-id "$TYPE" \
-      --max-runtime "${MAX}m") || status=$?
+      --gpu-count "${AA_RC_GPU_COUNT:-4}" --max-runtime "${MAX}m") || status=$?
     printf '%s' "$out" | python3 -c '
 import json
 import sys
