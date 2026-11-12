@@ -28,10 +28,12 @@ case "$1 $2" in
     cat <<JSON
 [{"id": 111, "num_gpus": 4, "gpu_name": "H200",
   "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",
-  "rentable": true, "disk_space": 2000, "dph_total": 29.39, "machine_id": 7},
+  "rentable": true, "disk_space": 2000, "dph_total": 29.39, "machine_id": 7,
+  "inet_down": 6000},
  {"id": 222, "num_gpus": 4, "gpu_name": "H200 NVL",
   "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",
-  "rentable": true, "disk_space": 2000, "dph_total": 19.0, "machine_id": 8}]
+  "rentable": true, "disk_space": 2000, "dph_total": 19.0, "machine_id": 8,
+  "inet_down": 6000}]
 JSON
     ;;
   "show user") echo "{\"credit\": ${AA_FAKE_CREDIT:-500.0}}" ;;
@@ -780,7 +782,8 @@ def test_no_matching_offer_refuses_before_create(harness):
     offers.write_text(
         '[{"id": 9, "num_gpus": 4, "gpu_name": "NVIDIA H200 NVL",'
         ' "driver_version": "580.65.06", "compute_cap": 90, "geolocation": "US",'
-        ' "rentable": true, "disk_space": 2000, "dph_total": 19.0}]\n'
+        ' "rentable": true, "disk_space": 2000, "dph_total": 19.0,'
+        ' "inet_down": 6000}]\n'
     )
     result = run_launcher(
         harness, "--yes", env=launcher_env(harness, AA_FAKE_OFFERS=str(offers))
@@ -1644,6 +1647,7 @@ def test_the_offer_filter_accepts_the_real_h200_shape(tmp_path):
             "compute_cap": 900,
             "geolocation": "US",
             "rentable": True,
+            "inet_down": 6000,
             "disk_space": 2000,
             "dph_total": 21.0,
             "machine_id": 11,
@@ -1656,6 +1660,7 @@ def test_the_offer_filter_accepts_the_real_h200_shape(tmp_path):
             "compute_cap": 900,
             "geolocation": "US",
             "rentable": True,
+            "inet_down": 6000,
             "disk_space": 2000,
             "dph_total": 18.0,
             "machine_id": 12,
@@ -1748,6 +1753,7 @@ def test_the_offer_filter_compares_the_dotted_driver_string(tmp_path):
             "compute_cap": 900,
             "geolocation": "US",
             "rentable": True,
+            "inet_down": 6000,
             "disk_space": 2000,
             "dph_total": 21.0,
             "machine_id": 11,
@@ -1774,6 +1780,7 @@ def _offers(harness, **overrides):
         "compute_cap": 90,
         "geolocation": "US",
         "rentable": True,
+        "inet_down": 6000,
         "disk_space": 2000,
         "dph_total": 29.39,
         "machine_id": 7,
@@ -2128,6 +2135,7 @@ def test_a_cheap_setup_host_rents_one_small_gpu(harness):
                     "compute_cap": 90,
                     "geolocation": "US",
                     "rentable": True,
+                    "inet_down": 6000,
                     "disk_space": 2000,
                     "dph_total": 29.39,
                     "machine_id": 7,
@@ -2140,6 +2148,7 @@ def test_a_cheap_setup_host_rents_one_small_gpu(harness):
                     "compute_cap": 86,
                     "geolocation": "Ontario, CA",
                     "rentable": True,
+                    "inet_down": 6000,
                     "disk_space": 200,
                     "dph_total": 0.075,
                     "machine_id": 9,

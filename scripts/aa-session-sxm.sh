@@ -285,6 +285,8 @@ pin() { grep -m1 -E "^[[:space:]]*$1:" "$ROOT/superinfer/pins.yaml" |
   sed -E "s/^[[:space:]]*$1:[[:space:]]*//; s/[[:space:]]*#.*//; s/[[:space:]]+$//"; }
 MODEL_ID=$(pin id)
 MODEL_REV=$(pin revision)
+UV_VERSION=${AA_UV_VERSION:-$(pin uv_version)}
+[ -n "$UV_VERSION" ] || die "cannot read tools.uv_version from superinfer/pins.yaml"
 [ -n "$MODEL_ID" ] && [ -n "$MODEL_REV" ] || die "cannot read the model id/revision from superinfer/pins.yaml"
 
 if [ -z "$RUN_ID" ]; then
@@ -797,7 +799,7 @@ echo "DEADMAN: ARMED instance=$cid delay_s=$DELAY"
 echo "DEADMAN: fire at $(date -u +%FT%TZ) delay_s=$DELAY"
 UV=/data/venv.dl/uv/uv
 if [ ! -x "$UV" ]; then
-  curl -LsSf https://astral.sh/uv/install.sh |
+  curl -LsSf "https://astral.sh/uv/@UV_VERSION@/install.sh" |
     env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
 fi
 if [ ! -x "$UV" ]; then
@@ -827,7 +829,8 @@ else
   exit 1
 fi
 DEADMAN
-sed "s/@VASTAI_VERSION@/$VASTAI_VERSION/g" "$TMP/deadman.sh" >"$TMP/deadman.sh.new"
+sed -e "s/@VASTAI_VERSION@/$VASTAI_VERSION/g" -e "s/@UV_VERSION@/$UV_VERSION/g" \
+  "$TMP/deadman.sh" >"$TMP/deadman.sh.new"
 mv "$TMP/deadman.sh.new" "$TMP/deadman.sh"
 chmod +x "$TMP/deadman.sh"
 if [ "$PRINT_DEADMAN" = 1 ]; then
@@ -1353,9 +1356,15 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
     echo "SETUP-PKGS: image already has python3 gcc curl git headers"
   fi
   if [ ! -x /data/venv.dl/uv/uv ]; then
-    curl -LsSf https://astral.sh/uv/install.sh |
+    curl -LsSf "https://astral.sh/uv/\$AA_UV_VERSION/install.sh" |
       env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
   fi
+  UV_GOT=\$(/data/venv.dl/uv/uv --version 2>/dev/null | awk '{print \$2}')
+  if [ "\$UV_GOT" != "\$AA_UV_VERSION" ]; then
+    echo "STEP: uv FAIL reason=version-mismatch want=\$AA_UV_VERSION got=\${UV_GOT:-none}"
+    exit 1
+  fi
+  echo "UV: \$UV_GOT (pinned)"
   # Every tee below captures its command's rc explicitly: with pipefail, a
   # failing command would otherwise abort before the STEP FAIL line is printed.
   rc=0
@@ -2582,7 +2591,7 @@ if [ -f "$BAD_HOSTS" ]; then
   echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"
 fi
 FILTERED=$(AA_ANY_GPU=$([ "$SETUP_HOST" = cheap ] && echo 1 || echo 0) \
-  AA_MIN_INET_MBPS="$MIN_INET_MBPS" \
+  AA_MIN_INET_MBPS="$([ "$PROVIDER" = vast ] && echo "$MIN_INET_MBPS" || echo 0)" \
   python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB" "$BAD_HOSTS") ||
   die "no $([ "$SETUP_HOST" = cheap ] && echo "1-GPU" || echo "4x H200 SXM") offer with driver >= 580, disk >= ${DISK_GB} GB, downlink >= ${MIN_INET_MBPS} Mbps, outside CN"
 IFS='|' read -r OFFER_ID OFFER_DPH OFFER_NAME OFFER_DRIVER OFFER_DISK OFFER_INET <<<"$FILTERED"
@@ -2975,7 +2984,7 @@ fi
 printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
   "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_WORKLOADS='$SWEEP_WORKLOADS' AA_SWEEP_NUM_PROMPTS='$SWEEP_NUM_PROMPTS' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_UV_VERSION='$UV_VERSION' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_WORKLOADS='$SWEEP_WORKLOADS' AA_SWEEP_NUM_PROMPTS='$SWEEP_NUM_PROMPTS' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
