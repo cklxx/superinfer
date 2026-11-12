@@ -1390,6 +1390,26 @@ VENV_BIN=\$(dirname "\$VENV_PY")
 GRADER_PY=\${AA_GRADER_PY:-/data/grader-venv/bin/python}
 export VENV_PY
 export PATH="\$VENV_BIN:\$PATH"
+# The pinned stack is CUDA 13 (torch cu130) but the image's LD_LIBRARY_PATH
+# points at its own CUDA 12.8, and NVRTC 13 searches that path for
+# libnvrtc-builtins.so.13.0: without the wheel's lib dir every JIT compile
+# fails ("failed to open libnvrtc-builtins.so.13.0") and the humming MoE
+# kernels take all 4 workers down at serve start. Exported here so the sweep's
+# own servers and every child inherit it.
+CU13_LIB=\${AA_CU13_LIB:-}
+[ -n "\$CU13_LIB" ] || CU13_LIB=\$("\$VENV_PY" -c 'import glob, os, sysconfig
+for root in {sysconfig.get_paths()["purelib"], sysconfig.get_paths()["platlib"]}:
+    hit = glob.glob(os.path.join(root, "nvidia", "cu13", "lib"))
+    if hit:
+        print(hit[0])
+        break' 2>/dev/null || true)
+if [ -n "\$CU13_LIB" ] && [ -d "\$CU13_LIB" ]; then
+  export LD_LIBRARY_PATH="\$CU13_LIB\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+  echo "NVRTC-PATH: PASS cu13_lib=\$CU13_LIB"
+else
+  echo "NVRTC-PATH: FAIL reason=no-nvidia-cu13-lib-in-venv"
+  exit 1
+fi
 command -v python3 >/dev/null ||
   { echo "STEP: python3 FAIL reason=missing-after-setup"; exit 1; }
 python3 --version
@@ -1594,6 +1614,7 @@ import os
 import sys
 
 pid, required, shim = sys.argv[1], sys.argv[2].split(), sys.argv[3]
+cu13 = sys.argv[4] if len(sys.argv) > 4 else ""
 try:
     with open(f"/proc/{pid}/environ", "rb") as handle:
         raw = handle.read().decode("utf-8", "replace")
@@ -1604,6 +1625,9 @@ env = dict(part.split("=", 1) for part in raw.split("\0") if "=" in part)
 missing = [name for name in required if env.get(name) != "1"]
 if shim not in env.get("PYTHONPATH", "").split(":"):
     missing.append("PYTHONPATH-shim")
+# Without the cu13 lib dir the humming MoE kernels cannot JIT-compile.
+if cu13 and cu13 not in env.get("LD_LIBRARY_PATH", "").split(":"):
+    missing.append("LD_LIBRARY_PATH-cu13")
 if importlib.util.find_spec("superinfer") is None:
     print("FLAG-PROBE: FAIL reason=superinfer-not-importable")
     sys.exit(1)
@@ -1611,7 +1635,8 @@ from vllm import superinfer_flags
 
 off = [name for name in required if not superinfer_flags.flag(name)]
 print(
-    f"FLAG-PROBE: required={len(required)} server_env={len(required) - len(missing)}"
+    f"FLAG-PROBE: cu13={'yes' if cu13 and 'LD_LIBRARY_PATH-cu13' not in missing else 'no'} "
+    f"required={len(required)} server_env={len(required) - len(missing)}"
     f"/{len(required)} resolved_on={len(required) - len(off)}/{len(required)}"
 )
 if missing:
@@ -1688,7 +1713,7 @@ PYCACHE
 check_serve_flags() {
   PYTHONPATH="\$OUTROOT/serving/python\${AA_PROBE_PATH:+:\$AA_PROBE_PATH}" \\
     "\$VENV_PY" /data/flag_probe.py "\$SERVE_PID" "\$REQUIRED_FLAGS" \\
-    "\$OUTROOT/serving/python"
+    "\$OUTROOT/serving/python" "\$CU13_LIB"
 }
 
 # Measurement steps record their own failure and let the session continue; setup

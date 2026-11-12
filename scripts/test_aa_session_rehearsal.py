@@ -491,6 +491,8 @@ def work(tmp_path, rehearsal_image):
     venv_bin.mkdir(parents=True)
     (venv_bin / "python").symlink_to("/opt/py/bin/python3")
     (venv_bin / "python3").symlink_to("/opt/py/bin/python3")
+    (root / "cu13").mkdir()
+    (root / "cu13" / "libnvrtc-builtins.so.13.0").write_text("")
     (venv_bin / "vllm").write_text(VLLM)
     (venv_bin / "vllm").chmod(0o755)
     shims = root / "shims"
@@ -548,6 +550,7 @@ def docker_env(work: SimpleNamespace, **extra: str) -> list[str]:
         "AA_PULLED_TRIES": "0",
         "AA_HEALTH_TRIES": "20",
         "AA_FAKE": "1",
+        "AA_CU13_LIB": "/w/cu13",
     }
     values.update(extra)
     args: list[str] = []
@@ -1119,3 +1122,22 @@ def test_a_stage_runs_only_its_own_steps(work, rehearsal_image, stage, ran, skip
         assert line in result.stdout, (line, out[-3000:])
     for line in skipped:
         assert line not in result.stdout, (line, out[-3000:])
+
+
+def test_the_cuda13_nvrtc_lib_is_on_the_library_path(work, rehearsal_image):
+    # The pinned stack is cu130 while the image's LD_LIBRARY_PATH is CUDA 12.8;
+    # without the wheel's lib dir every JIT compile fails and serve dies.
+    result = run_remote(work)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "NVRTC-PATH: PASS cu13_lib=/w/cu13" in result.stdout
+    # The probe reads the serving process's own environ, not ours.
+    assert "FLAG-PROBE: cu13=yes" in result.stdout
+
+
+def test_a_venv_without_the_cuda13_nvrtc_lib_fails_before_measuring(
+    work, rehearsal_image
+):
+    result = run_remote(work, {"AA_CU13_LIB": "/w/missing-cu13"})
+    assert result.returncode != 0
+    assert "NVRTC-PATH: FAIL reason=no-nvidia-cu13-lib-in-venv" in result.stdout
+    assert "STEP: serve start" not in result.stdout
