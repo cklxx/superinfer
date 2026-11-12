@@ -59,9 +59,40 @@ Steps 4 and 5 are the two that killed the paid runs; both are now a
 `jit_probe` step that runs **before** the 510 GB download, so a broken
 toolchain costs seconds instead of 16 minutes of weights plus a model load.
 
+## Cheap-run evidence (stage A/B, 2026-11-12)
+
+Both cheap stages were satisfied by **one** $0.068/h single-GPU Vast box
+(GTX 1660 Ti, driver 580.95.05) inside `vllm/vllm-openai:v0.32.0`; the desktop
+could not host it (PyPI at 25 KB/s there makes the pinned venv a ~17-hour
+install, and Docker Hub is blocked). Spend: **$0.06**.
+
+| Checked | Result |
+| --- | --- |
+| Image supplies CUDA 13 | image vllm 0.32.0, image torch cuda 13.0, `/usr/local/cuda -> cuda-13.0`, real `nvcc` present |
+| Pinned venv | `RUNTIME-VENV PASS` `0.32.1rc1.dev537+g51d2a8559`, about a minute |
+| Integrity | `ALIGN-NODE PASS`; flashinfer-python 0.7.2.post1, 10223 files, 0 differ; overlay 67 vLLM files, all 3679 byte-identical |
+| NVRTC JIT | `JIT-PROBE: humming=PASS sm_90a` |
+| NVCC JIT | `JIT-PROBE: nvcc=PASS sm_90a` from the venv's own `nvidia/cu13/bin/nvcc` |
+| Serve + one cell | `serve: UP after 110s`, 8/8 requests, 16.86 output tok/s (a 0.5B model on a 6 GB card — a plumbing number, not an AA number) |
+
+The two failures that killed the paid attempts (missing `libnvrtc-builtins.so.13.0`,
+missing nvcc) are exactly what this proves fixed, so `DEFAULT_IMAGE` is now the
+official image.
+
 ## Cost cap and stop rules
 
-- **Stage A:** $0. **Stage B:** one box, 30-min cap, under $1.
+- **Stage A/B:** done, $0.06 (see above).
+- **Vast only.** No Runcrate; no other provider backend is to be built.
+- **Stage C sizing (credit $28.31, 2026-11-12).** Cheapest rentable 4xH200 SXM
+  is $20.79/h, so the hard cap is 75 min =**$25.99**, leaving $2.32. Setup
+  (boot, venv, integrity, JIT probes, 510 GB of weights, TP4 load) costs
+  roughly 40 min of that, so only about 30 min is measurement time. A full
+  headline sweep (three input lengths x c=1,10 at 32/16 prompts) needs over an
+  hour of cells, so this run measures **1K and 10K only, 10 prompts per cell**
+  (`--sweep-workloads 1k,10k --sweep-num-prompts 10`): four cells, a smaller
+  sample than the plan's, stated in the result. 100K is marked NOT-AA with the
+  reason. 8xH200 ($68.95/h) and 8xB200 ($79.91/h) buy under 25 min of credit --
+  less than the download -- and B200 is `sm_100`, which no cheap run has proven.
 - **Stage C:** only after A and B pass on the same commit, stated in the launch
   report. 4xH200 SXM at the listed rate, `--max-min` sized so
   `rate x cap <= credit`, one stage per rental (`--stage sweep`, then

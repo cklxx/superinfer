@@ -498,6 +498,94 @@ def test_dry_run_makes_no_vastai_call_and_prints_the_plan(harness):
     assert "\nCLEANUP: DESTROYED" not in result.stdout
 
 
+def test_a_short_rental_can_drop_input_lengths_and_shrink_the_sample(harness, tmp_path):
+    # 32 prompts x 4,000 output tokens at c=1 outlasts a one-hour box. Both
+    # knobs must still leave a plan run_plan.py accepts: the workload ids are
+    # fixed in id and order, so a dropped length has to be marked NOT-AA.
+    remote = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert remote.returncode == 0, remote.stderr
+    bodies = [
+        block.split("\nPY\n", 1)[0]
+        for block in remote.stdout.split("<<'PY'\n")[1:]
+        if "AA_SWEEP_WORKLOADS" in block.split("\nPY\n", 1)[0]
+    ]
+    assert len(bodies) == 1, "one plan-rewrite block"
+    rewrite = tmp_path / "plan_rewrite.py"
+    rewrite.write_text(bodies[0])
+    out = tmp_path / "sweep-plan.json"
+    deadline = time.time() + 3600
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(rewrite),
+            str(REPO / "tools/sweep/plan.json"),
+            str(out),
+            str(deadline),
+            "70",
+            "120",
+            "10",
+            "20",
+            "27",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            **os.environ,
+            "AA_SWEEP_OUTPUT_LEN": "4000",
+            "AA_SWEEP_HEADLINE_ONLY": "1",
+            "AA_SWEEP_MAX_ERROR_RATE": "0",
+            "AA_SWEEP_WORKLOADS": "1k,10k",
+            "AA_SWEEP_NUM_PROMPTS": "10",
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "dropped=['100k']" in result.stdout
+    assert "num_prompts=10" in result.stdout
+    # The sweep's own timeout must end inside the box's window, not at the
+    # plan's 165 minutes.
+    assert "SWEEP-PLAN: budget_min=50 (was 165" in result.stdout
+    plan = json.loads(out.read_text())
+    runnable = [w for w in plan["aa"]["workloads"] if not w.get("not_aa")]
+    assert [w["id"] for w in runnable] == ["1k", "10k"]
+    assert [w["num_prompts"] for w in runnable] == [10, 10]
+    assert [w["output_len"] for w in runnable] == [4000, 4000]
+    assert plan["aa"]["concurrency"] == [1, 10]
+    assert plan["budget_min"] == 50
+    # And run_plan.py still accepts it.
+    check = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "tools/sweep/run_plan.py"),
+            "--plan",
+            str(out),
+            "--out",
+            str(tmp_path / "sweepout"),
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert check.returncode == 0, check.stdout + check.stderr
+    assert "PLAN: workloads=4 runnable=2" in check.stdout
+    assert "cells=4" in check.stdout
+
+
+def test_the_default_image_is_the_official_vllm_cuda13_image(harness):
+    # AGENTS.md section 3: benchmark on the project's own image. A
+    # nvidia/cuda:*-base image has no nvcc, which killed two paid serve runs.
+    result = run_launcher(harness, "--dry-run", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    create = next(
+        line for line in result.stdout.splitlines() if "vastai create instance" in line
+    )
+    assert "--image vllm/vllm-openai:" in create
+    assert "nvidia/cuda:" not in create
+    remote = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert "SETUP-PKGS: image already has" in remote.stdout
+
+
 def test_print_remote_emits_only_the_remote_script(harness):
     result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
     assert result.returncode == 0, result.stderr

@@ -46,7 +46,11 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-DEFAULT_IMAGE="nvidia/cuda:12.8.1-base-ubuntu24.04"
+# The project's own official image (AGENTS.md section 3). It ships the CUDA 13
+# toolkit the pinned torch 2.14.0+cu130 stack needs -- a nvidia/cuda:12.8-base
+# image has no nvcc at all, which killed two paid serve attempts. The pinned
+# wheel still installs into its own venv; the image only supplies the toolchain.
+DEFAULT_IMAGE="vllm/vllm-openai:v0.32.0"
 
 DRY_RUN=0
 CONFIRM=0
@@ -73,6 +77,8 @@ NATURAL_REPLAY_C=10
 NATURAL_REPLAY_DEADLINE_MIN=60
 SWEEP_OUTPUT_LEN=""
 SWEEP_HEADLINE_ONLY=0
+SWEEP_WORKLOADS=""
+SWEEP_NUM_PROMPTS=""
 SWEEP_MAX_ERROR_RATE=""
 MINIMAL=0
 STAGE=all
@@ -129,6 +135,12 @@ usage: scripts/aa-session-sxm.sh [options]
                         on the node before anything else runs
   --min-free-gb N       runcrate: free disk /data needs (default 600; the
                         weights are 510 GB)
+  --sweep-workloads IDS comma-separated AA input lengths to measure (e.g.
+                        1k,10k); the others are dropped from the plan. For a
+                        rental too short to pay for every length.
+  --sweep-num-prompts N requests per cell instead of the plan's (32 at 1k, 16
+                        at 10k/100k); must be >= the highest concurrency. A
+                        smaller sample, printed in the plan line.
   --minimal             the first SXM run, AA-matched and nothing else: speed
                         cells at 4000 fixed output tokens, c=1 and c=10 only,
                         zero errors allowed; the replay at c=1 and c=10; the
@@ -187,6 +199,8 @@ while (($#)); do
     --natural-replay-concurrency) NATURAL_REPLAY_C=${2:?}; NATURAL_SET=1; shift ;;
     --natural-replay-deadline-min) NATURAL_REPLAY_DEADLINE_MIN=${2:?}; shift ;;
     --sweep-output-len) SWEEP_OUTPUT_LEN=${2:?}; shift ;;
+    --sweep-workloads) SWEEP_WORKLOADS=${2:?}; shift ;;
+    --sweep-num-prompts) SWEEP_NUM_PROMPTS=${2:?}; shift ;;
     --sweep-headline-only) SWEEP_HEADLINE_ONLY=1 ;;
     --sweep-max-error-rate) SWEEP_MAX_ERROR_RATE=${2:?}; shift ;;
     --minimal) MINIMAL=1 ;;
@@ -1305,12 +1319,25 @@ print("FREEZE-DIFF: added " + " ".join(added) if added else "FREEZE-DIFF: added 
 sys.exit(1 if changed else 0)
 PYFREEZE
 
-# The base image has no python3; everything below that needs it runs after the
-# setup block (or the rehearsal's venv shim is on PATH).
+# Everything below that needs python3 runs after the setup block (or the
+# rehearsal's venv shim is on PATH). The official vLLM image already has the
+# build tools; a nvidia/cuda:*-base image has none, so apt only runs for what
+# is actually missing.
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
-  timeout -k 60 300 apt-get update -qq
-  timeout -k 60 900 apt-get install -y -qq python3 python3.12-dev gcc libc6-dev \
-    curl ca-certificates git
+  NEED=
+  for tool in python3 gcc curl git; do
+    command -v "\$tool" >/dev/null 2>&1 || NEED="\$NEED \$tool"
+  done
+  ls /usr/include/python3.12/Python.h >/dev/null 2>&1 ||
+    NEED="\$NEED python3.12-dev libc6-dev"
+  if [ -n "\$NEED" ]; then
+    echo "SETUP-PKGS: installing\$NEED"
+    timeout -k 60 300 apt-get update -qq
+    # shellcheck disable=SC2086 # deliberate word split of the missing list
+    timeout -k 60 900 apt-get install -y -qq ca-certificates \$NEED
+  else
+    echo "SETUP-PKGS: image already has python3 gcc curl git headers"
+  fi
   if [ ! -x /data/venv.dl/uv/uv ]; then
     curl -LsSf https://astral.sh/uv/install.sh |
       env UV_INSTALL_DIR=/data/venv.dl/uv UV_NO_MODIFY_PATH=1 sh
@@ -1868,6 +1895,45 @@ if output_len:
                 "fixed output tokens (AA_SWEEP_OUTPUT_LEN; ours, not AA)"
             )
     print(f"SWEEP-PLAN: output_len={int(output_len)} for 1k/10k/100k")
+# A short rental cannot pay for every input length or a 32-prompt cell: 32
+# requests x 4,000 output tokens at c=1 is half an hour on its own. Both knobs
+# shrink the measurement honestly (fewer cells, smaller sample) instead of
+# letting the window kill a cell halfway and report nothing.
+wanted = [w for w in (os.environ.get("AA_SWEEP_WORKLOADS") or "").split(",") if w]
+if wanted:
+    # The plan's workload list is fixed in id and order, so an unwanted length
+    # is marked NOT-AA (the plan's own seam for "cannot be issued") instead of
+    # being removed. The parallel scenario's workload must stay runnable.
+    ids = {w["id"] for w in aa.get("workloads") or []}
+    missing = sorted(set(wanted) - ids)
+    if missing:
+        raise SystemExit(f"AA_SWEEP_WORKLOADS has no such workload: {missing}")
+    if aa.get("parallel_workload") not in wanted:
+        raise SystemExit(
+            f"AA_SWEEP_WORKLOADS must keep parallel_workload "
+            f"{aa.get('parallel_workload')!r}"
+        )
+    dropped = []
+    for workload in aa.get("workloads") or []:
+        if workload["id"] not in wanted and not workload.get("not_aa"):
+            workload["not_aa"] = (
+                "dropped by AA_SWEEP_WORKLOADS: this rental is too short to "
+                "measure every input length"
+            )
+            dropped.append(workload["id"])
+    print(
+        f"SWEEP-PLAN: workloads={sorted(wanted)} dropped={dropped} "
+        "reason=AA_SWEEP_WORKLOADS"
+    )
+num_prompts = os.environ.get("AA_SWEEP_NUM_PROMPTS") or ""
+if num_prompts:
+    for workload in aa.get("workloads") or []:
+        if workload.get("id") in ("1k", "10k", "100k"):
+            workload["num_prompts"] = int(num_prompts)
+    print(
+        f"SWEEP-PLAN: num_prompts={int(num_prompts)} for 1k/10k/100k "
+        "(AA_SWEEP_NUM_PROMPTS; a smaller sample than the plan's)"
+    )
 headline_only = os.environ.get("AA_SWEEP_HEADLINE_ONLY") == "1"
 headline = set(
     aa.get("headline_concurrency")
@@ -1903,6 +1969,18 @@ elif deadline:
         )
 else:
     print("SWEEP-PLAN: diagnostic_cells=kept reason=no-deadline")
+# The sweep's own timeout is its budget_min. The plan's 165 minutes outlives a
+# short rental, so clamp it to what is left of this box's window: the sweep then
+# stops itself with results on disk instead of being killed at teardown.
+if deadline:
+    room = (deadline - time.time()) / 60.0 - teardown
+    budget = max(5.0, min(float(plan["budget_min"]), room))
+    if budget < float(plan["budget_min"]):
+        print(
+            f"SWEEP-PLAN: budget_min={budget:.0f} (was {plan['budget_min']}; "
+            f"room_min={room:.1f} teardown={teardown:.0f})"
+        )
+    plan["budget_min"] = round(budget)
 with open(out_path, "w") as handle:
     json.dump(plan, handle, indent=2)
 print(
@@ -2877,7 +2955,7 @@ fi
 printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
   "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_WORKLOADS='$SWEEP_WORKLOADS' AA_SWEEP_NUM_PROMPTS='$SWEEP_NUM_PROMPTS' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
