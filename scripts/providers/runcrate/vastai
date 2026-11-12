@@ -135,7 +135,7 @@ print(json.dumps(offers))
     while [ $# -gt 0 ]; do
       case $1 in
         --label) LABEL=${2:?}; shift ;;
-        --image | --disk) shift ;;
+        --image | --disk | --onstart-cmd) shift ;;
       esac
       shift
     done

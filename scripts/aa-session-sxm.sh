@@ -2443,8 +2443,15 @@ printf '+ vastai create instance %s --image %s --disk %s --ssh --direct\n' \
 # is interrupted or its response is lost.
 CREATE_ATTEMPTED=1
 CREATE_RC=0
+# Vast hosts often leave /root or /root/.ssh with ownership or modes sshd's
+# StrictModes rejects ("bad ownership or modes for file
+# /root/.ssh/authorized_keys"), so every key is refused. Three hosts did it in a
+# row on 2026-11-12; this loop (as root, at container start, for 10 min so it
+# also covers the key `attach ssh` writes later) made ssh work at once.
+# shellcheck disable=SC2016 # expands on the box, not here
+SSH_PERMS_FIX='(for i in $(seq 1 120); do chown root:root /root 2>/dev/null; chmod 700 /root; mkdir -p /root/.ssh; chown -R root:root /root/.ssh; chmod 700 /root/.ssh; [ -f /root/.ssh/authorized_keys ] && chmod 600 /root/.ssh/authorized_keys; sleep 5; done) >/dev/null 2>&1 &'
 CREATE_JSON=$(vastai create instance "$OFFER_ID" --image "$IMAGE" --disk "$DISK_GB" \
-  --ssh --direct --label "$RUN_ID" --raw) || CREATE_RC=$?
+  --ssh --direct --onstart-cmd "$SSH_PERMS_FIX" --label "$RUN_ID" --raw) || CREATE_RC=$?
 # `create --raw` includes the instance API key. Persist only the fields needed
 # to recover from a lost response; the key must never reach a file or a log.
 CREATE_SANITIZED=$(printf '%s' "$CREATE_JSON" | python3 -c '

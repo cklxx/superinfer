@@ -1999,3 +1999,12 @@ def test_a_cheap_setup_host_rents_one_small_gpu(harness):
     assert search and "num_gpus=1" in search[0], search
     create = [c for c in calls(harness, "vastai") if "create instance" in c]
     assert create and "create instance 333" in create[0] and "--disk 80" in create[0]
+
+
+def test_create_fixes_root_ssh_permissions_at_container_start(harness):
+    # Vast hosts that leave /root/.ssh with modes sshd rejects refuse every key.
+    result = run_launcher(harness, "--yes")
+    assert result.returncode == 0, result.stdout + result.stderr
+    create = [c for c in calls(harness, "vastai") if "create instance" in c]
+    assert create and "--onstart-cmd" in create[0], create
+    assert "chmod 600 /root/.ssh/authorized_keys" in create[0]
