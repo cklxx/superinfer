@@ -493,6 +493,18 @@ def work(tmp_path, rehearsal_image):
     (venv_bin / "python3").symlink_to("/opt/py/bin/python3")
     (root / "cu13").mkdir()
     (root / "cu13" / "libnvrtc-builtins.so.13.0").write_text("")
+    # The remote script picks the first CUDA toolkit whose nvcc major matches
+    # torch's, so the fake venv toolkit needs an nvcc that answers --version.
+    (root / "cu13" / "bin").mkdir()
+    nvcc = root / "cu13" / "bin" / "nvcc"
+    nvcc.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *--version*) echo "Cuda compilation tools, release 13.0, V13.0.88" ;;\n'
+        "  *) exit 0 ;;\n"
+        "esac\n"
+    )
+    nvcc.chmod(0o755)
     (venv_bin / "vllm").write_text(VLLM)
     (venv_bin / "vllm").chmod(0o755)
     shims = root / "shims"
@@ -551,6 +563,10 @@ def docker_env(work: SimpleNamespace, **extra: str) -> list[str]:
         "AA_HEALTH_TRIES": "20",
         "AA_FAKE": "1",
         "AA_CU13_LIB": "/w/cu13",
+        # The probe needs a real NVRTC and a real nvcc; the container has
+        # neither. Its own gate is covered by the unit tests and by
+        # test_the_matching_cuda_toolkit_is_chosen below.
+        "AA_SKIP_JIT_PROBE": "1",
     }
     values.update(extra)
     args: list[str] = []
@@ -1132,6 +1148,43 @@ def test_the_cuda13_nvrtc_lib_is_on_the_library_path(work, rehearsal_image):
     assert "NVRTC-PATH: PASS cu13_lib=/w/cu13" in result.stdout
     # The probe reads the serving process's own environ, not ours.
     assert "FLAG-PROBE: cu13=yes" in result.stdout
+
+
+def test_the_matching_cuda_toolkit_is_chosen_over_a_mismatched_one(work):
+    # DeepGEMM compiles with CUDA_HOME/bin/nvcc and that toolkit's own CCCL
+    # headers. The venv pairs nvcc 13.4 with CCCL 13.3, which CCCL rejects, so
+    # a $17.56/h box died after loading 510 GB of weights. The image's
+    # self-consistent toolkit must win whenever its major matches torch's.
+    old = work.root / "oldcuda"
+    (old / "bin").mkdir(parents=True)
+    nvcc = old / "bin" / "nvcc"
+    nvcc.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *--version*) echo "Cuda compilation tools, release 12.8, V12.8.61" ;;\n'
+        "  *) exit 0 ;;\n"
+        "esac\n"
+    )
+    nvcc.chmod(0o755)
+
+    # torch is cu130: the 12.8 toolkit must be skipped and the venv's taken.
+    result = run_remote(
+        work, {"AA_TORCH_CUDA_MAJOR": "13", "AA_CUDA_HOME": "/w/oldcuda"}
+    )
+    assert "NVCC-PATH: skip /w/oldcuda (nvcc 12, torch cuda 13)" in result.stdout
+    assert "NVCC-PATH: PASS cuda_home=/w/cu13 nvcc=13.0" in result.stdout
+
+    # And with no matching toolkit at all it stops before the weights.
+    only_old = run_remote(
+        work,
+        {
+            "AA_TORCH_CUDA_MAJOR": "99",
+            "AA_CUDA_HOME": "/w/oldcuda",
+        },
+    )
+    assert only_old.returncode != 0
+    assert "NVCC-PATH: FAIL reason=no-nvcc-matching-torch" in only_old.stdout
+    assert "STEP: weights" not in only_old.stdout
 
 
 def test_a_venv_without_the_cuda13_nvrtc_lib_fails_before_measuring(

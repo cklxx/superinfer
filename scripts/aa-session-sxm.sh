@@ -1472,18 +1472,34 @@ else
   echo "NVRTC-PATH: FAIL reason=no-nvidia-cu13-lib-in-venv"
   exit 1
 fi
-# DeepGEMM's deep_jit shells out to nvcc and resolves it as CUDA_HOME/bin/nvcc,
-# then 'which nvcc', then /usr/local/cuda (the image's CUDA 12.8, which has no
-# nvcc at all): without this the MoE path asserts at the first dummy run, after
-# the weights are already loaded.
-export CUDA_HOME="\${CU13_LIB%/lib}"
-export PATH="\$CUDA_HOME/bin:\$PATH"
-if [ -x "\$CUDA_HOME/bin/nvcc" ]; then
-  echo "NVCC-PATH: PASS cuda_home=\$CUDA_HOME"
-else
-  echo "NVCC-PATH: FAIL reason=no-nvcc-at-cuda-home cuda_home=\$CUDA_HOME"
+# DeepGEMM's deep_jit shells out to CUDA_HOME/bin/nvcc, and its kernels include
+# CCCL headers from that toolkit's own include/. The venv's pip toolchain pairs
+# nvcc 13.4 with CCCL 13.3, which fails cuda_toolkit.h's compatibility guard
+# ("CUDA compiler and CUDA toolkit headers are incompatible") at the first MoE
+# GEMM -- after the 510 GB of weights are loaded. The official image ships a
+# self-consistent toolkit, so prefer it whenever its major matches torch's, and
+# fall back to the venv only when it does not (a base image with no nvcc).
+TORCH_CUDA_MAJOR=\${AA_TORCH_CUDA_MAJOR:-\$("\$VENV_PY" -c 'import torch; print((torch.version.cuda or "").split(".")[0])' 2>/dev/null || true)}
+VENV_CUDA_HOME="\${CU13_LIB%/lib}"
+CUDA_HOME=
+for cand in "\${AA_CUDA_HOME:-}" /usr/local/cuda "\$VENV_CUDA_HOME"; do
+  [ -n "\$cand" ] && [ -x "\$cand/bin/nvcc" ] || continue
+  cand_major=\$("\$cand/bin/nvcc" --version 2>/dev/null |
+    sed -nE 's/.*release ([0-9]+)\..*/\1/p' | head -1)
+  if [ -n "\$TORCH_CUDA_MAJOR" ] && [ "\$cand_major" != "\$TORCH_CUDA_MAJOR" ]; then
+    echo "NVCC-PATH: skip \$cand (nvcc \$cand_major, torch cuda \$TORCH_CUDA_MAJOR)"
+    continue
+  fi
+  CUDA_HOME=\$cand
+  break
+done
+if [ -z "\$CUDA_HOME" ]; then
+  echo "NVCC-PATH: FAIL reason=no-nvcc-matching-torch torch_cuda=\${TORCH_CUDA_MAJOR:-unknown}"
   exit 1
 fi
+export CUDA_HOME
+export PATH="\$CUDA_HOME/bin:\$PATH"
+echo "NVCC-PATH: PASS cuda_home=\$CUDA_HOME nvcc=\$("\$CUDA_HOME/bin/nvcc" --version | sed -nE 's/.*release ([0-9.]+).*/\1/p' | head -1) torch_cuda=\${TORCH_CUDA_MAJOR:-unknown}"
 
 # Both JIT backends compile for the serving arch here, before the weights:
 # every JIT break so far (nvrtc builtins, then nvcc) surfaced only after a
@@ -1496,6 +1512,14 @@ import tempfile
 
 arch = sys.argv[1] if len(sys.argv) > 1 else "90a"
 src = 'extern "C" __global__ void k(float* o){ o[threadIdx.x] = 1.0f; }'
+# The nvcc probe must include a CCCL header the way DeepGEMM's kernels do:
+# cuda_toolkit.h compares the compiler against the toolkit headers, and a
+# trivial kernel never pulls it in. A venv pairing nvcc 13.4 with CCCL 13.3
+# compiled this file's predecessor happily and then failed inside the engine.
+nvcc_src = (
+    "#include <cuda/std/utility>\n"
+    'extern "C" __global__ void k(float* o){ o[threadIdx.x] = 1.0f; }\n'
+)
 ok = True
 
 try:
@@ -1513,7 +1537,7 @@ with tempfile.TemporaryDirectory() as work:
     cu = os.path.join(work, "k.cu")
     cubin = os.path.join(work, "k.cubin")
     with open(cu, "w") as handle:
-        handle.write(src)
+        handle.write(nvcc_src)
     try:
         proc = subprocess.run(
             [nvcc, f"-arch=sm_{arch}", "-cubin", "-o", cubin, cu],
@@ -2010,7 +2034,7 @@ else:
 # The sweep's own timeout is its budget_min. The plan's 165 minutes outlives a
 # short rental, so clamp it to what is left of this box's window: the sweep then
 # stops itself with results on disk instead of being killed at teardown.
-if deadline:
+if deadline and plan.get("budget_min"):
     room = (deadline - time.time()) / 60.0 - teardown
     budget = max(5.0, min(float(plan["budget_min"]), room))
     if budget < float(plan["budget_min"]):
