@@ -498,6 +498,59 @@ def test_dry_run_makes_no_vastai_call_and_prints_the_plan(harness):
     assert "\nCLEANUP: DESTROYED" not in result.stdout
 
 
+def test_the_offer_filter_skips_a_cheap_offer_on_a_slow_link(tmp_path):
+    # Live 2026-11-12: a $14.74/h 4xH200 on an 888 Mbit link is the cheapest
+    # offer, but 510 GB of weights take ~77 min at that rate -- more than the
+    # whole credit buys. The filter must take the dearer, faster host.
+    offers = [
+        {
+            "id": 1,
+            "machine_id": 155284,
+            "gpu_name": "H200",
+            "num_gpus": 4,
+            "driver_version": "580.95.05",
+            "compute_cap": 900,
+            "geolocation": "Romania, RO",
+            "rentable": True,
+            "dph_total": 14.74,
+            "disk_space": 1838,
+            "inet_down": 888,
+        },
+        {
+            "id": 2,
+            "machine_id": 155083,
+            "gpu_name": "H200",
+            "num_gpus": 4,
+            "driver_version": "580.95.05",
+            "compute_cap": 900,
+            "geolocation": "Texas, US",
+            "rentable": True,
+            "dph_total": 20.79,
+            "disk_space": 21172,
+            "inet_down": 7266,
+        },
+    ]
+    path = tmp_path / "offers.json"
+    path.write_text(json.dumps(offers))
+    script = _filter_script(tmp_path)
+
+    def pick(min_inet: str) -> str:
+        proc = subprocess.run(
+            [sys.executable, str(script), str(path), "700", ""],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**os.environ, "AA_MIN_INET_MBPS": min_inet},
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    assert pick("2000").startswith("2|20.7900|H200|")
+    assert "inet=7266Mbps" in pick("2000")
+    # Without a floor the cheap slow host wins, which is the bug.
+    assert pick("0").startswith("1|14.7400|H200|")
+
+
 def test_a_short_rental_can_drop_input_lengths_and_shrink_the_sample(harness, tmp_path):
     # 32 prompts x 4,000 output tokens at c=1 outlasts a one-hour box. Both
     # knobs must still leave a plan run_plan.py accepts: the workload ids are

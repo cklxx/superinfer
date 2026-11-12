@@ -62,6 +62,7 @@ ASSUME_DPH=29.39
 ASSUME_DPH_SET=0
 PROVIDER=vast
 MIN_FREE_GB=600
+MIN_INET_MBPS=2000
 DISK_GB=700
 IMAGE=$DEFAULT_IMAGE
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
@@ -133,6 +134,10 @@ usage: scripts/aa-session-sxm.sh [options]
                         SXM in za/jnb/1; Runcrate stops the node at --max-min
                         itself), then checks GPUs, driver, NVLink and free disk
                         on the node before anything else runs
+  --min-inet-mbps N     skip offers whose advertised downlink is below N
+                        (default 2000): the 510 GB of weights dominate a short
+                        rental, so a cheap offer on a slow link spends the
+                        credit before any cell runs
   --min-free-gb N       runcrate: free disk /data needs (default 600; the
                         weights are 510 GB)
   --sweep-workloads IDS comma-separated AA input lengths to measure (e.g.
@@ -187,6 +192,7 @@ while (($#)); do
     --assume-dph) ASSUME_DPH=${2:?}; ASSUME_DPH_SET=1; shift ;;
     --provider) PROVIDER=${2:?}; shift ;;
     --min-free-gb) MIN_FREE_GB=${2:?}; shift ;;
+    --min-inet-mbps) MIN_INET_MBPS=${2:?}; shift ;;
     --disk) DISK_GB=${2:?}; DISK_SET=1; shift ;;
     --image) IMAGE=${2:?}; shift ;;
     --run-id) RUN_ID=${2:?}; shift ;;
@@ -235,6 +241,7 @@ case $PROVIDER in
   *) die "--provider must be vast or runcrate" ;;
 esac
 case $MIN_FREE_GB in '' | *[!0-9]*) die "--min-free-gb must be a positive integer" ;; esac
+case $MIN_INET_MBPS in '' | *[!0-9]*) die "--min-inet-mbps must be a non-negative integer" ;; esac
 # --minimal fills only what was not given explicitly.
 if [ "$MINIMAL" = 1 ]; then
   [ -n "$SWEEP_OUTPUT_LEN" ] || SWEEP_OUTPUT_LEN=4000
@@ -917,6 +924,11 @@ with open(sys.argv[1]) as handle:
     rows = json.load(handle)
 
 any_gpu = os.environ.get("AA_ANY_GPU") == "1"
+# The 510 GB of weights dominate a short rental, so the cheapest offer can be
+# the worst one: a $14.74/h 4xH200 on an 888 Mbit link spends more than the
+# whole credit downloading before a single cell runs. Offers below the floor
+# are not considered at all.
+min_inet = float(os.environ.get("AA_MIN_INET_MBPS") or 0)
 ok = [
     row
     for row in rows
@@ -933,6 +945,7 @@ ok = [
     and row.get("dph_total") is not None
     and float(row.get("dph_total") or 0) > 0
     and float(row.get("disk_space", 0) or 0) >= disk_gb
+    and float(row.get("inet_down") or 0) >= min_inet
 ]
 ok.sort(key=lambda row: float(row["dph_total"]))
 if not ok:
@@ -946,6 +959,7 @@ print(
             str(offer.get("gpu_name")),
             f'driver={offer.get("driver_version")}',
             f'disk={offer.get("disk_space")}',
+            f'inet={int(float(offer.get("inet_down") or 0))}Mbps',
         ]
     )
 )
@@ -2236,7 +2250,7 @@ print_plan() {
   cost_line "$dph"
   cat <<EOF
 + vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
-+ python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, machine_id not in bad-hosts
++ python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, downlink >= $MIN_INET_MBPS Mbps, machine_id not in bad-hosts
 + vastai show user --raw   # credit must cover dph x hard cap; cap must be <= --max-usd
 + vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw   # instance_api_key redacted before it is written
 + vastai attach ssh "\$INSTANCE_ID" "\$(cat $SSH_KEY)"
@@ -2563,10 +2577,11 @@ if [ -f "$BAD_HOSTS" ]; then
   echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"
 fi
 FILTERED=$(AA_ANY_GPU=$([ "$SETUP_HOST" = cheap ] && echo 1 || echo 0) \
+  AA_MIN_INET_MBPS="$MIN_INET_MBPS" \
   python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB" "$BAD_HOSTS") ||
-  die "no $([ "$SETUP_HOST" = cheap ] && echo "1-GPU" || echo "4x H200 SXM") offer with driver >= 580, disk >= ${DISK_GB} GB outside CN"
-IFS='|' read -r OFFER_ID OFFER_DPH OFFER_NAME OFFER_DRIVER OFFER_DISK <<<"$FILTERED"
-echo "OFFER: id=$OFFER_ID dph=\$$OFFER_DPH/h gpu=$OFFER_NAME $OFFER_DRIVER $OFFER_DISK"
+  die "no $([ "$SETUP_HOST" = cheap ] && echo "1-GPU" || echo "4x H200 SXM") offer with driver >= 580, disk >= ${DISK_GB} GB, downlink >= ${MIN_INET_MBPS} Mbps, outside CN"
+IFS='|' read -r OFFER_ID OFFER_DPH OFFER_NAME OFFER_DRIVER OFFER_DISK OFFER_INET <<<"$FILTERED"
+echo "OFFER: id=$OFFER_ID dph=\$$OFFER_DPH/h gpu=$OFFER_NAME $OFFER_DRIVER $OFFER_DISK $OFFER_INET"
 python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$OFFER_DPH" ||
   die "refusing an offer with dph_total <= 0 (dph=$OFFER_DPH)"
 cost_line "$OFFER_DPH" | tee "$OUT/cost.txt"
