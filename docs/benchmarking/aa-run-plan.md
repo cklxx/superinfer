@@ -85,11 +85,21 @@ The 2026-11-12 stage A above ran a **hand-written** remote script: the same
 pack, but only `runtime_venv.sh`, `node_check.sh --overlay`, a JIT probe and a
 hand-rolled serve plus one `vllm bench serve`. The launcher's setup block does
 more -- `uv pip compile`/`install --require-hashes` for pandas, the freeze
-diff, the grader venv, the cache probes -- and none of it ran cheaply. The
-first 4xH200 rental then died in that block: `uv pip install --require-hashes`
-re-resolved against the installed torch and refused `nvidia-nccl-cu13==2.30.7`,
-which has a hash in the runtime lock but not in `pandas.lock`. Cost: $1.05,
-and it would have cost $0.10 on a 1-GPU box.
+diff, the grader venv, the cache probes -- and none of it ran cheaply.
+
+The first 4xH200 rental then died in that block, and the cause was the new
+image: `vllm/vllm-openai` sets `UV_OVERRIDE=/etc/uv-overrides.txt`, an
+**unhashed** `nvidia-nccl-cu13` pin the image needs for its own DeepEP build
+(`docker/Dockerfile`). uv applies an override to every resolution, so
+`--require-hashes` can never be satisfied. `runtime_venv.sh` is immune only
+because it unsets the image's `UV_*` first -- its comment records the same bug
+biting once before. The setup block now does the same.
+
+The earlier cheap `--stage setup` passed because it ran on the old
+`nvidia/cuda` base image, which sets no override; the uv version differed
+between the two runs and was a red herring. Cost of the lesson: $2.49 on
+H200s, versus $0.14 for the cheap run that reproduced it exactly and $0 for
+the local `UV_OVERRIDE` repro that explained it.
 
 **Rule:** the cheap gate is `--stage setup --setup-host cheap` with the same
 `--pack`, i.e. the launcher's own generated script, not a hand-written subset.

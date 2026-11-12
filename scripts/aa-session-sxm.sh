@@ -1341,6 +1341,13 @@ PYFREEZE
 # build tools; a nvidia/cuda:*-base image has none, so apt only runs for what
 # is actually missing.
 if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
+  # The official vLLM image exports UV_OVERRIDE=/etc/uv-overrides.txt, an
+  # unhashed nvidia-nccl pin it needs for its own build (docker/Dockerfile).
+  # uv applies it to every resolution, so --require-hashes can never be
+  # satisfied; runtime_venv.sh drops the image's UV_* for the same reason.
+  for v in \$(compgen -e | grep '^UV_' || true); do unset "\$v"; done
+  export UV_HTTP_TIMEOUT=500 UV_NO_CONFIG=1
+  echo "UV-ENV: dropped the image's UV_* (UV_OVERRIDE would defeat --require-hashes)"
   NEED=
   for tool in python3 gcc curl git; do
     command -v "\$tool" >/dev/null 2>&1 || NEED="\$NEED \$tool"

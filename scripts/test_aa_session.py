@@ -500,6 +500,25 @@ def test_dry_run_makes_no_vastai_call_and_prints_the_plan(harness):
     assert "\nCLEANUP: DESTROYED" not in result.stdout
 
 
+def test_the_setup_drops_the_images_uv_environment_before_installing(harness):
+    # vllm/vllm-openai sets UV_OVERRIDE=/etc/uv-overrides.txt (an unhashed
+    # nvidia-nccl pin for its own build). uv applies an override to every
+    # resolution, so --require-hashes cannot be satisfied and the setup block
+    # died on a $20.98/h box. runtime_venv.sh drops UV_* for the same reason.
+    result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    dropped = next(
+        i for i, line in enumerate(lines) if "compgen -e" in line and "UV_" in line
+    )
+    first_uv = next(
+        i
+        for i, line in enumerate(lines)
+        if "astral.sh/uv" in line or ("UVBIN" in line and "pip" in line)
+    )
+    assert dropped < first_uv, "UV_* must be dropped before the first uv call"
+
+
 def test_the_pandas_install_does_not_re_resolve_the_serving_venv(harness):
     # Live failure on a $20.98/h 4xH200 (2026-11-12): pandas.lock is the full
     # compiled closure, but without --no-deps uv re-resolved against the

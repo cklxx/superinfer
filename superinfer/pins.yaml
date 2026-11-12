@@ -68,7 +68,6 @@ benchmark:
     --additional-config '{"decode_backend":"latency_specialized"}'
 
 tools:                      # installed on the node at run time, so pinned here
-  uv_version: 0.13.8        # uv 0.13.8 made `pip install --require-hashes`
-                            # re-resolve the whole environment; an unpinned uv
-                            # means the cheap pre-check and the H200 run can
-                            # execute different install logic
+  uv_version: 0.13.8        # the node downloaded whatever was newest, so the
+                            # cheap pre-check and the H200 run could install
+                            # with different tools; checked on the box
