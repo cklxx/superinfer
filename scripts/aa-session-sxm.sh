@@ -1537,13 +1537,6 @@ with tempfile.TemporaryDirectory() as work:
 print("JIT-PROBE: PASS" if ok else "JIT-PROBE: FAIL")
 sys.exit(0 if ok else 1)
 PYJIT
-if [ "\${AA_SKIP_JIT_PROBE:-0}" = 1 ]; then
-  echo "JIT-PROBE: SKIPPED (AA_SKIP_JIT_PROBE)"
-else
-  run_step jit_probe "\$VENV_PY" /data/jit_probe.py "\${AA_JIT_ARCH:-90a}"
-  grep -q '^JIT-PROBE: PASS' "\$EVIDENCE/jit_probe.log" ||
-    { echo "STEP: jit_probe FAIL reason=no-jit-probe-pass"; exit 1; }
-fi
 command -v python3 >/dev/null ||
   { echo "STEP: python3 FAIL reason=missing-after-setup"; exit 1; }
 python3 --version
@@ -1684,6 +1677,16 @@ PYREQ
 [ -n "\$REQUIRED_FLAGS" ] ||
   { echo "STEP: serve_config FAIL reason=no-required-superinfer-flags"; exit 1; }
 echo "SERVE-CONFIG: required_flags=\$(echo \$REQUIRED_FLAGS | wc -w)"
+
+# Both JIT compilers before the 510 GB download: a broken toolchain then
+# costs seconds, not the weights plus a model load.
+if [ "\${AA_SKIP_JIT_PROBE:-0}" = 1 ]; then
+  echo "JIT-PROBE: SKIPPED (AA_SKIP_JIT_PROBE)"
+else
+  run_step jit_probe "\$VENV_PY" /data/jit_probe.py "\${AA_JIT_ARCH:-90a}"
+  grep -q '^JIT-PROBE: PASS' "\$EVIDENCE/jit_probe.log" ||
+    { echo "STEP: jit_probe FAIL reason=no-jit-probe-pass"; exit 1; }
+fi
 
 run_step node_check bash superinfer/align/node_check.sh --overlay
 grep -q '^ALIGN-NODE PASS' "\$EVIDENCE/node_check.log" ||

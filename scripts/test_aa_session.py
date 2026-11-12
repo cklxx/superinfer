@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import regex as re
 
 REPO = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO / "scripts/aa-session-sxm.sh"
@@ -498,6 +499,42 @@ def test_dry_run_makes_no_vastai_call_and_prints_the_plan(harness):
     assert "REMOTE-SCRIPT-BEGIN" in result.stdout
     assert "local watchdog" in result.stdout
     assert "\nCLEANUP: DESTROYED" not in result.stdout
+
+
+def test_every_remote_helper_is_defined_before_it_is_called(harness):
+    # The jit_probe step called run_step 50 lines before run_step existed, and
+    # `bash -n` cannot see it: the box died with "run_step: command not found"
+    # after the setup block had already been paid for.
+    result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    defined: dict[str, int] = {}
+    for i, line in enumerate(lines):
+        match = re.match(r"^([a-z_][a-z0-9_]*)\(\) \{", line)
+        if match:
+            defined.setdefault(match.group(1), i)
+    # Only top-level calls matter: bash resolves a name inside a function body
+    # when that function runs, so stage_done() may call stop_serving above it.
+    called: dict[str, int] = {}
+    in_body = False
+    for i, line in enumerate(lines):
+        if re.match(r"^[a-z_][a-z0-9_]*\(\) \{", line):
+            in_body = True
+            continue
+        if in_body:
+            in_body = line != "}"
+            continue
+        if line.strip().startswith("#"):
+            continue
+        for name in defined:
+            if re.search(rf"(^|[|&;( ]){name}(\s|$)", line):
+                called.setdefault(name, i)
+    too_early = {
+        name: (call, defined[name])
+        for name, call in called.items()
+        if call < defined[name]
+    }
+    assert not too_early, f"called before defined: {too_early}"
 
 
 def test_the_setup_drops_the_images_uv_environment_before_installing(harness):
