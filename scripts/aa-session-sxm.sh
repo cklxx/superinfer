@@ -1383,8 +1383,13 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
       -o /data/pandas.lock - || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=compile rc=\$rc"; exit 1; }
   rc=0
-  timeout -k 60 600 "\$UVBIN" pip install -q --python /data/venv/bin/python --require-hashes \
-    -r /data/pandas.lock || rc=\$?
+  # --no-deps: pandas.lock is already the complete compiled closure, so there
+  # is nothing left to resolve. Without it uv re-resolves against the live
+  # environment, pulls in the installed torch's own requirements, and refuses
+  # the run because nvidia-nccl-cu13 has no hash in *this* file (it has one in
+  # the runtime lock). Hashes are still enforced for everything installed.
+  timeout -k 60 600 "\$UVBIN" pip install -q --python /data/venv/bin/python \
+    --no-deps --require-hashes -r /data/pandas.lock || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: pandas FAIL reason=install rc=\$rc"; exit 1; }
   timeout -k 60 60 "\$UVBIN" pip freeze --python /data/venv/bin/python >/data/runtime-freeze.after
   rc=0
@@ -1411,7 +1416,7 @@ if [ "\${AA_SKIP_SETUP:-0}" != 1 ]; then
   [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=compile rc=\$rc"; exit 1; }
   rc=0
   timeout -k 60 600 "\$UVBIN" pip install -q --python /data/grader-venv/bin/python \
-    --require-hashes -r /data/grader.lock || rc=\$?
+    --no-deps --require-hashes -r /data/grader.lock || rc=\$?
   [ "\$rc" -eq 0 ] || { echo "STEP: grader FAIL reason=install rc=\$rc"; exit 1; }
   # The on-box stop path runs this exact CLI; a floating version made its
   # success:false handling untestable.

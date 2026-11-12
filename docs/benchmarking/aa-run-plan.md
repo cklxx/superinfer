@@ -79,6 +79,23 @@ The two failures that killed the paid attempts (missing `libnvrtc-builtins.so.13
 missing nvcc) are exactly what this proves fixed, so `DEFAULT_IMAGE` is now the
 official image.
 
+### The cheap gate must run the launcher's own script
+
+The 2026-11-12 stage A above ran a **hand-written** remote script: the same
+pack, but only `runtime_venv.sh`, `node_check.sh --overlay`, a JIT probe and a
+hand-rolled serve plus one `vllm bench serve`. The launcher's setup block does
+more -- `uv pip compile`/`install --require-hashes` for pandas, the freeze
+diff, the grader venv, the cache probes -- and none of it ran cheaply. The
+first 4xH200 rental then died in that block: `uv pip install --require-hashes`
+re-resolved against the installed torch and refused `nvidia-nccl-cu13==2.30.7`,
+which has a hash in the runtime lock but not in `pandas.lock`. Cost: $1.05,
+and it would have cost $0.10 on a 1-GPU box.
+
+**Rule:** the cheap gate is `--stage setup --setup-host cheap` with the same
+`--pack`, i.e. the launcher's own generated script, not a hand-written subset.
+Both hash-locked installs now pass `--no-deps` (each lock is already a complete
+compiled closure, so nothing is left to resolve).
+
 ## Cost cap and stop rules
 
 - **Stage A/B:** done, $0.06 (see above).

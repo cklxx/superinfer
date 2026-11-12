@@ -498,6 +498,24 @@ def test_dry_run_makes_no_vastai_call_and_prints_the_plan(harness):
     assert "\nCLEANUP: DESTROYED" not in result.stdout
 
 
+def test_the_pandas_install_does_not_re_resolve_the_serving_venv(harness):
+    # Live failure on a $20.98/h 4xH200 (2026-11-12): pandas.lock is the full
+    # compiled closure, but without --no-deps uv re-resolved against the
+    # installed torch and refused the run because nvidia-nccl-cu13 has no hash
+    # in that file. Hashes must still be enforced.
+    result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    installs = [
+        line
+        for line in result.stdout.splitlines()
+        if "pip install" in line and "--require-hashes" in line
+    ]
+    assert len(installs) == 2, installs  # the serving venv's pandas, the grader's
+    for install in installs:
+        assert ".lock" in install, install
+        assert "--no-deps" in install, install
+
+
 def test_the_offer_filter_skips_a_cheap_offer_on_a_slow_link(tmp_path):
     # Live 2026-11-12: a $14.74/h 4xH200 on an 888 Mbit link is the cheapest
     # offer, but 510 GB of weights take ~77 min at that rate -- more than the
