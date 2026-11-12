@@ -77,6 +77,8 @@ SWEEP_MAX_ERROR_RATE=""
 MINIMAL=0
 STAGE=all
 RERUN_STAGE=0
+SETUP_HOST=h200
+DISK_SET=0
 MAX_MIN_SET=0
 NATURAL_SET=0
 TASK_SUBSET=""
@@ -139,6 +141,10 @@ usage: scripts/aa-session-sxm.sh [options]
                         all. A passed stage is recorded in
                         ~/superinfer-logs/aa-stages.tsv and is not run again
   --rerun-stage         run --stage even if the ledger has it as passed
+  --setup-host h200|cheap  --stage setup only: cheap rents the cheapest 1-GPU
+                        host (driver >= 580, not CN, 80 GB disk) instead of
+                        4x H200: setup measures nothing, so it proves the
+                        bring-up and node_check for cents
   --task-subset FILE    use this committed seeded stratified suite subset
                         instead of the default (uploaded to the node)
   --full-suite          run the full suite; by default every session passes the
@@ -169,7 +175,7 @@ while (($#)); do
     --assume-dph) ASSUME_DPH=${2:?}; ASSUME_DPH_SET=1; shift ;;
     --provider) PROVIDER=${2:?}; shift ;;
     --min-free-gb) MIN_FREE_GB=${2:?}; shift ;;
-    --disk) DISK_GB=${2:?}; shift ;;
+    --disk) DISK_GB=${2:?}; DISK_SET=1; shift ;;
     --image) IMAGE=${2:?}; shift ;;
     --run-id) RUN_ID=${2:?}; shift ;;
     --out-dir) OUT_ROOT=${2:?}; shift ;;
@@ -186,6 +192,7 @@ while (($#)); do
     --minimal) MINIMAL=1 ;;
     --stage) STAGE=${2:?}; shift ;;
     --rerun-stage) RERUN_STAGE=1 ;;
+    --setup-host) SETUP_HOST=${2:?}; shift ;;
     --task-subset) TASK_SUBSET=${2:?}; shift ;;
     --full-suite) FULL_SUITE=1 ;;
     --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
@@ -337,6 +344,16 @@ STAGE_LEDGER="$OUT_ROOT/aa-stages.tsv"
 case $STAGE in
   all | setup | sweep | replay | suite) ;;
   *) die "--stage must be setup, sweep, replay, suite or all" ;;
+esac
+case $SETUP_HOST in
+  h200) ;;
+  cheap)
+    [ "$STAGE" = setup ] || die "--setup-host cheap is only for --stage setup"
+    [ "$PROVIDER" = vast ] || die "--setup-host cheap is only for --provider vast"
+    [ "$DISK_SET" = 1 ] || DISK_GB=80
+    [ "$ASSUME_DPH_SET" = 1 ] || ASSUME_DPH=1.00
+    ;;
+  *) die "--setup-host must be h200 or cheap" ;;
 esac
 if [ "$STAGE" != all ] && [ "$RERUN_STAGE" = 0 ] && [ -f "$STAGE_LEDGER" ] &&
   awk -F'\t' -v s="$STAGE" '$1 == s && $2 == "PASS"' "$STAGE_LEDGER" | grep -q .; then
@@ -885,15 +902,17 @@ def country(value):
 with open(sys.argv[1]) as handle:
     rows = json.load(handle)
 
+any_gpu = os.environ.get("AA_ANY_GPU") == "1"
 ok = [
     row
     for row in rows
     # Vast names the SXM part plain "H200" (the NVL part is "H200 NVL"), so an
-    # exact match selects the SXM host and excludes NVL.
-    if str(row.get("gpu_name", "")).strip().upper() == "H200"
-    and int(row.get("num_gpus", 0)) == 4
+    # exact match selects the SXM host and excludes NVL. --setup-host cheap
+    # (AA_ANY_GPU=1) takes any single GPU the pinned cu130 stack runs on.
+    if (any_gpu or str(row.get("gpu_name", "")).strip().upper() == "H200")
+    and int(row.get("num_gpus", 0)) == (1 if any_gpu else 4)
     and major(row.get("driver_version")) >= 580
-    and compute_cap(row.get("compute_cap")) >= 9.0
+    and compute_cap(row.get("compute_cap")) >= (8.0 if any_gpu else 9.0)
     and country(row.get("geolocation")) != "CN"
     and str(row.get("machine_id", "")) not in exclude
     and row.get("rentable", True)
@@ -2359,13 +2378,18 @@ then
 fi
 
 printf '+ vastai search offers ...\n'
-vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' \
-  -o dph_total --raw >"$TMP/offers.json"
+if [ "$SETUP_HOST" = cheap ]; then
+  OFFER_QUERY='num_gpus=1 rentable=true driver_version>=580.0.0 inet_down>=500 reliability>0.98'
+else
+  OFFER_QUERY='gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0'
+fi
+vastai search offers "$OFFER_QUERY" -o dph_total --raw >"$TMP/offers.json"
 if [ -f "$BAD_HOSTS" ]; then
   echo "OFFERS: excluding machine_ids from $BAD_HOSTS: $(tr '\n' ' ' <"$BAD_HOSTS")"
 fi
-FILTERED=$(python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB" "$BAD_HOSTS") ||
-  die "no 4x H200 SXM offer with driver >= 580, disk >= ${DISK_GB} GB outside CN"
+FILTERED=$(AA_ANY_GPU=$([ "$SETUP_HOST" = cheap ] && echo 1 || echo 0) \
+  python3 "$FILTER_PY" "$TMP/offers.json" "$DISK_GB" "$BAD_HOSTS") ||
+  die "no $([ "$SETUP_HOST" = cheap ] && echo "1-GPU" || echo "4x H200 SXM") offer with driver >= 580, disk >= ${DISK_GB} GB outside CN"
 IFS='|' read -r OFFER_ID OFFER_DPH OFFER_NAME OFFER_DRIVER OFFER_DISK <<<"$FILTERED"
 echo "OFFER: id=$OFFER_ID dph=\$$OFFER_DPH/h gpu=$OFFER_NAME $OFFER_DRIVER $OFFER_DISK"
 python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$OFFER_DPH" ||

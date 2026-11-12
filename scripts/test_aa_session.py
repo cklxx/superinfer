@@ -1954,3 +1954,48 @@ def test_ssh_waits_for_the_port_mapping_instead_of_guessing_22(harness):
     argv = calls(harness, "ssh-argv")
     assert argv and not any(" -p 22 " in f" {a} " for a in argv), argv
     assert "BAD-HOST: " not in out
+
+
+def test_a_cheap_setup_host_rents_one_small_gpu(harness):
+    offers = harness.tmp / "offers.json"
+    offers.write_text(
+        json.dumps(
+            [
+                {
+                    "id": 111,
+                    "num_gpus": 4,
+                    "gpu_name": "H200",
+                    "driver_version": "580.65.06",
+                    "compute_cap": 90,
+                    "geolocation": "US",
+                    "rentable": True,
+                    "disk_space": 2000,
+                    "dph_total": 29.39,
+                    "machine_id": 7,
+                },
+                {
+                    "id": 333,
+                    "num_gpus": 1,
+                    "gpu_name": "RTX 3060",
+                    "driver_version": "580.178.04",
+                    "compute_cap": 86,
+                    "geolocation": "Ontario, CA",
+                    "rentable": True,
+                    "disk_space": 200,
+                    "dph_total": 0.075,
+                    "machine_id": 9,
+                },
+            ]
+        )
+    )
+    env = launcher_env(harness, AA_FAKE_OFFERS=str(offers))
+    result = run_launcher(
+        harness, "--stage", "setup", "--setup-host", "cheap", "--yes", env=env
+    )
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "OFFER: id=333" in out
+    search = [c for c in calls(harness, "vastai") if "search offers" in c]
+    assert search and "num_gpus=1" in search[0], search
+    create = [c for c in calls(harness, "vastai") if "create instance" in c]
+    assert create and "create instance 333" in create[0] and "--disk 80" in create[0]
