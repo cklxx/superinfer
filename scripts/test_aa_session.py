@@ -1043,11 +1043,32 @@ def test_an_unreachable_host_fails_after_consecutive_ssh_failures(harness):
         AA_FAKE_STATUS="hold",
         AA_FAKE_UNREACHABLE="1",
         AA_SSH_FAIL_LIMIT="3",
+        AA_SSH_FAIL_LIMIT_RUNNING="3",
     )
     result = run_launcher(harness, "--yes", env=env, timeout=60)
     assert result.returncode != 0
     assert "REMOTE: unreachable after 3 consecutive ssh failures" in result.stdout
     assert "REMOTE: status=unreachable" in result.stdout
+    assert any("destroy instance" in line for line in calls(harness, "vastai"))
+
+
+def test_a_flaky_ssh_proxy_does_not_destroy_a_running_box(harness):
+    # A $0.22/h box was torn down mid-run after five proxy failures while
+    # `show instance` still said running. While the provider says running the
+    # launcher tolerates more failures, and it re-resolves the endpoint.
+    env = launcher_env(
+        harness,
+        AA_POLL_SECONDS="0",
+        AA_DEADLINE_SECONDS="120",
+        AA_FAKE_STATUS="hold",
+        AA_FAKE_UNREACHABLE="1",
+        AA_SSH_FAIL_LIMIT="3",
+        AA_SSH_FAIL_LIMIT_RUNNING="9",
+    )
+    result = run_launcher(harness, "--yes", env=env, timeout=120)
+    assert "REMOTE: ssh poll failed (3/9) provider=running" in result.stdout
+    # It still ends rather than billing the whole cap.
+    assert "REMOTE: unreachable after 9 consecutive ssh failures" in result.stdout
     assert any("destroy instance" in line for line in calls(harness, "vastai"))
 
 

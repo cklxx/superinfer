@@ -342,6 +342,9 @@ EVIDENCE_PRESENT=0
 EVIDENCE_OK=1
 SSH_FAILS=0
 SSH_FAIL_LIMIT=${AA_SSH_FAIL_LIMIT:-5}
+# While the provider still reports the instance running, tolerate more:
+# the ssh proxy flaps far more often than a host dies.
+SSH_FAIL_LIMIT_RUNNING=${AA_SSH_FAIL_LIMIT_RUNNING:-$((SSH_FAIL_LIMIT * 4))}
 
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o ConnectTimeout=10 -o ServerAliveInterval=30)
@@ -3056,8 +3059,41 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   [ -n "$STATUS" ] && break
   if [ "$ALIVE_RC" -ne 0 ] || [ "$ALIVE" = "unknown" ]; then
     SSH_FAILS=$((SSH_FAILS + 1))
-    echo "REMOTE: ssh poll failed (${SSH_FAILS}/${SSH_FAIL_LIMIT})"
-    if [ "$SSH_FAILS" -ge "$SSH_FAIL_LIMIT" ]; then
+    # A flaky ssh proxy is not a dead host: a running $0.22/h box was torn down
+    # mid-run while the provider still reported it running. Ask the provider and
+    # re-resolve the endpoint (proxy host and port can both move), and allow
+    # more failures while it says running -- but still give up eventually, so a
+    # box we can never reach does not bill for the whole cap.
+    POLL_LIMIT=$SSH_FAIL_LIMIT
+    POLL_NOTE=
+    if [ "$PROVIDER" = vast ]; then
+      POLL_STATE=$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null |
+        python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("actual_status") or "unknown")
+except Exception:
+    print("unknown")' 2>/dev/null || echo unknown)
+      if [ "$POLL_STATE" = running ]; then
+        POLL_LIMIT=$SSH_FAIL_LIMIT_RUNNING
+        POLL_NOTE=" provider=running"
+        NEW_URL=$(vastai ssh-url "$INSTANCE_ID" 2>/dev/null || true)
+        case "$NEW_URL" in
+          ssh://*)
+            NEW_HP=${NEW_URL#ssh://root@}
+            NEW_HOST=${NEW_HP%:*}
+            NEW_PORT=${NEW_HP##*:}
+            if [ -n "$NEW_HOST" ] && [ -n "$NEW_PORT" ] &&
+              { [ "$NEW_HOST" != "$HOST" ] || [ "$NEW_PORT" != "$PORT" ]; }; then
+              echo "REMOTE: endpoint moved to root@$NEW_HOST:$NEW_PORT; re-resolved"
+              HOST=$NEW_HOST
+              PORT=$NEW_PORT
+            fi
+            ;;
+        esac
+      fi
+    fi
+    echo "REMOTE: ssh poll failed (${SSH_FAILS}/${POLL_LIMIT})${POLL_NOTE}"
+    if [ "$SSH_FAILS" -ge "$POLL_LIMIT" ]; then
       UNREACHABLE=1
       echo "REMOTE: unreachable after ${SSH_FAILS} consecutive ssh failures"
       break
