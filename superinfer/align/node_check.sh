@@ -44,6 +44,15 @@ for line in open(sys.argv[1]):
     elif section == "python_packages" and (g := re.match(r"^\s+([\w.-]+):\s*([^\s#]+)", line)):
         pins[g[1]] = g[2]
 overlaid = set(open(sys.argv[2]).read().split())
+# A path two installed wheels both list (e.g. a stray top-level build_backend.py)
+# holds whichever was installed last; uv installs in parallel, so the winner
+# varies by node. Such a file is a collision, not a modified package, when it
+# matches the other wheel's RECORD hash exactly; anything else still fails.
+owners = {}
+for other in m.distributions():
+    for f in other.files or []:
+        if f.hash and f.hash.mode == "sha256":
+            owners.setdefault(str(f), []).append((other.metadata["Name"] or "?", f.hash.value))
 bad = 0
 for name, want in pins.items():
     try:
@@ -52,7 +61,7 @@ for name, want in pins.items():
         print(f"package {name} MISSING (pin {want})"); bad += 1; continue
     have = dist.version
     n = mism = skipped = 0
-    named = []
+    named, shared = [], []
     for f in dist.files or []:
         if not f.hash or f.hash.mode != "sha256":
             continue
@@ -63,14 +72,21 @@ for name, want in pins.items():
         except OSError as e:
             mism += 1; named.append(f"{f} unreadable {type(e).__name__}"); continue
         n += 1
-        if base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode() != f.hash.value:
-            mism += 1; named.append(f"{f} hash size={len(data)}")
+        got = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        if got != f.hash.value:
+            winner = [o for o, h in owners.get(str(f), []) if h == got and o.lower() != name.lower()]
+            if winner:
+                shared.append(f"{f} matches {winner[0]}'s RECORD (both wheels ship it)")
+            else:
+                mism += 1; named.append(f"{f} hash size={len(data)}")
     ok = have == want and mism == 0
     bad += not ok
     extra = f", {skipped} overlaid" if skipped else ""
     print(f"package {name} {have} (pin {want}): {n} files, {mism} differ from RECORD{extra}{'' if ok else '  <-- FAIL'}")
     for item in named[:20]:
         print(f"  differs: {item}")
+    for item in shared[:20]:
+        print(f"  shared: {item}")
 sys.exit(1 if bad else 0)
 EOF
 
