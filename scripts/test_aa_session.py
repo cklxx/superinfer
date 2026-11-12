@@ -63,7 +63,12 @@ JSON
   "ssh-url "*) [ "${AA_FAKE_NO_SSH_URL:-0}" = 1 ] || echo "ssh://root@127.0.0.1:2222" ;;
   "show instance")
     [ -f "$R/instance" ] || exit 1
-    if [ "${AA_FAKE_EXITED:-0}" = 1 ]; then
+    shown=$(cat "$R/shown" 2>/dev/null || echo 0)
+    echo $((shown + 1)) > "$R/shown"
+    if [ "$shown" -lt "${AA_FAKE_PORTS_LATE_N:-0}" ]; then
+      # The ip is known before the port mapping is.
+      sed 's/"ports": {"22\/tcp": \[{"HostPort": "2222"}\]}/"ports": {}/' "$R/instance"
+    elif [ "${AA_FAKE_EXITED:-0}" = 1 ]; then
       sed -e 's/"actual_status": "running"/"actual_status": "exited"/' \
         -e 's/"intended_status": "running"/"intended_status": "stopped"/' \
         "$R/instance"
@@ -122,6 +127,9 @@ SSH = r"""#!/usr/bin/env bash
 R=${AA_FAKE_REMOTE:?}
 cmd="${!#}"
 echo "ssh $cmd" >> "$R/ssh.log"
+echo "$*" >> "$R/ssh-argv.log"
+# Port 22 on a Vast host's public ip is the host's sshd, not the container.
+case " $* " in *" -p 22 "*) exit 255 ;; esac
 # A box whose sshd refuses every connection (bad authorized_keys ownership).
 if [ "${AA_FAKE_SSH_REFUSED:-0}" = 1 ]; then exit 255; fi
 # A host that stops answering only after the remote was launched.
@@ -1934,3 +1942,15 @@ def test_a_failed_stage_is_not_recorded(harness):
     )
     assert result.returncode != 0
     assert not (harness.out / "aa-stages.tsv").exists()
+
+
+def test_ssh_waits_for_the_port_mapping_instead_of_guessing_22(harness):
+    env = launcher_env(harness, AA_FAKE_PORTS_LATE_N="3", AA_FAKE_NO_SSH_URL="1")
+    result = run_launcher(harness, "--yes", env=env)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    ssh_lines = [line for line in out.splitlines() if line.startswith("SSH")]
+    assert "SSH: root@127.0.0.1:2222 (show instance)" in ssh_lines, ssh_lines
+    argv = calls(harness, "ssh-argv")
+    assert argv and not any(" -p 22 " in f" {a} " for a in argv), argv
+    assert "BAD-HOST: " not in out

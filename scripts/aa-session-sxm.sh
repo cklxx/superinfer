@@ -2587,9 +2587,11 @@ PY
 }
 for ((i = 0; i < SSH_URL_RETRIES; i++)); do
   instance_state_ok
-  if [ -n "$PUB_IP" ]; then
+  # The ip can appear before the port mapping. Port 22 on a Vast host's public
+  # ip is the host's own sshd, not this container, so never guess it.
+  if [ -n "$PUB_IP" ] && [ -n "$PUB_PORT" ]; then
     HOST=$PUB_IP
-    PORT=${PUB_PORT:-22}
+    PORT=$PUB_PORT
     echo "SSH: root@$HOST:$PORT (show instance)"
     break
   fi
@@ -2612,9 +2614,34 @@ done
 READY=0
 for ((i = 0; i < SSH_READY_RETRIES; i++)); do
   instance_state_ok
+  if [ "$HOST" = "$PUB_IP" ] && [ -n "$PUB_PORT" ] && [ "$PUB_PORT" != "$PORT" ]; then
+    PORT=$PUB_PORT
+    echo "SSH: root@$HOST:$PORT (port mapping changed)"
+  fi
   if ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" true 2>/dev/null; then
     READY=1
     break
+  fi
+  # After a few misses on the direct endpoint, try Vast's ssh proxy once per
+  # poll; the box may answer there while the direct mapping does not.
+  if [ "$i" -ge 3 ]; then
+    URL=$(vastai ssh-url "$INSTANCE_ID" 2>/dev/null || true)
+    case "$URL" in
+      ssh://*)
+        read -r PHOST PPORT <<<"$(python3 -c \
+          'import sys,urllib.parse as u; p=u.urlparse(sys.stdin.read().strip()); print(p.hostname or "", p.port or "")' \
+          <<<"$URL")"
+        PPORT=${PPORT:-22}
+        if [ -n "$PHOST" ] && [ "$PHOST:$PPORT" != "$HOST:$PORT" ] &&
+          ssh "${SSH_OPTS[@]}" -p "$PPORT" root@"$PHOST" true 2>/dev/null; then
+          HOST=$PHOST
+          PORT=$PPORT
+          echo "SSH: root@$HOST:$PORT (ssh-url proxy; direct endpoint did not answer)"
+          READY=1
+          break
+        fi
+        ;;
+    esac
   fi
   sleep "$SSH_READY_WAIT"
 done
