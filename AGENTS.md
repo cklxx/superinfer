@@ -144,6 +144,33 @@ Signed-off-by: Your Name <your.email@example.com>
 
 ---
 
+## 3. Renting GPUs (Mandatory)
+
+Benchmark and GPU work in `superinfer/` and `scripts/aa-session-*` rents real
+hosts. Nine 4xH200 rentals on 2026-11-11/12 cost ~$42 and produced no
+benchmark number: every failure was tooling or container plumbing a cheap
+machine would have caught.
+
+- **Cheap first, expensive last.** Do not rent above ~$2/h (H200/H100/B200)
+  until the whole pipeline passes end to end on a cheap machine — the ssh
+  `desktop` (RTX 4070 Ti SUPER, free) or a sub-$1/h Vast box: install,
+  `superinfer/align/node_check.sh`, both JIT compilers (NVRTC and NVCC),
+  server start with a small model, and one benchmark cell. No script or
+  watcher may auto-rent an expensive host while any step is unproven, and
+  every expensive rental states its cheap-run evidence (run, commit, what it
+  proved) first.
+- **State experiment -> decision -> gate -> cost before renting.** If no
+  decision depends on the outcome, do not rent.
+- **Benchmark on the official vLLM image.** Use the `vllm/vllm-openai` CUDA 13
+  build matching `superinfer/pins.yaml`, not a `nvidia/cuda:*-base` image with
+  CUDA paths patched in one at a time; the pinned wheel still installs into its
+  own venv. If the pins cannot run on that image, say why in one line in the
+  run plan.
+- The current plan, caps and stop rules live in
+  [`docs/benchmarking/aa-run-plan.md`](docs/benchmarking/aa-run-plan.md).
+
+---
+
 ## Domain-Specific Guides
 
 Do not modify code in these areas without first reading and following the

@@ -1410,6 +1410,78 @@ else
   echo "NVRTC-PATH: FAIL reason=no-nvidia-cu13-lib-in-venv"
   exit 1
 fi
+# DeepGEMM's deep_jit shells out to nvcc and resolves it as CUDA_HOME/bin/nvcc,
+# then 'which nvcc', then /usr/local/cuda (the image's CUDA 12.8, which has no
+# nvcc at all): without this the MoE path asserts at the first dummy run, after
+# the weights are already loaded.
+export CUDA_HOME="\${CU13_LIB%/lib}"
+export PATH="\$CUDA_HOME/bin:\$PATH"
+if [ -x "\$CUDA_HOME/bin/nvcc" ]; then
+  echo "NVCC-PATH: PASS cuda_home=\$CUDA_HOME"
+else
+  echo "NVCC-PATH: FAIL reason=no-nvcc-at-cuda-home cuda_home=\$CUDA_HOME"
+  exit 1
+fi
+
+# Both JIT backends compile for the serving arch here, before the weights:
+# every JIT break so far (nvrtc builtins, then nvcc) surfaced only after a
+# 9-16 minute download and a full model load.
+cat >/data/jit_probe.py <<'PYJIT'
+import os
+import subprocess
+import sys
+import tempfile
+
+arch = sys.argv[1] if len(sys.argv) > 1 else "90a"
+src = 'extern "C" __global__ void k(float* o){ o[threadIdx.x] = 1.0f; }'
+ok = True
+
+try:
+    from humming.jit.compiler import NVRTCCompiler
+
+    out = NVRTCCompiler().compile(src, arch, "k")
+    print(f"JIT-PROBE: humming=PASS sm_{arch} {out}")
+except Exception as exc:
+    ok = False
+    print(f"JIT-PROBE: humming=FAIL {type(exc).__name__} {str(exc)[:300]}")
+
+home = os.environ.get("CUDA_HOME", "")
+nvcc = os.path.join(home, "bin", "nvcc")
+with tempfile.TemporaryDirectory() as work:
+    cu = os.path.join(work, "k.cu")
+    cubin = os.path.join(work, "k.cubin")
+    with open(cu, "w") as handle:
+        handle.write(src)
+    try:
+        proc = subprocess.run(
+            [nvcc, f"-arch=sm_{arch}", "-cubin", "-o", cubin, cu],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        size = os.path.getsize(cubin) if os.path.exists(cubin) else 0
+        if proc.returncode == 0 and size > 0:
+            print(f"JIT-PROBE: nvcc=PASS sm_{arch} {size} bytes {nvcc}")
+        else:
+            ok = False
+            print(
+                f"JIT-PROBE: nvcc=FAIL rc={proc.returncode} {nvcc} "
+                f"{(proc.stderr or proc.stdout).strip()[:300]}"
+            )
+    except (OSError, subprocess.SubprocessError) as exc:
+        ok = False
+        print(f"JIT-PROBE: nvcc=FAIL {type(exc).__name__} {str(exc)[:200]}")
+
+print("JIT-PROBE: PASS" if ok else "JIT-PROBE: FAIL")
+sys.exit(0 if ok else 1)
+PYJIT
+if [ "\${AA_SKIP_JIT_PROBE:-0}" = 1 ]; then
+  echo "JIT-PROBE: SKIPPED (AA_SKIP_JIT_PROBE)"
+else
+  run_step jit_probe "\$VENV_PY" /data/jit_probe.py "\${AA_JIT_ARCH:-90a}"
+  grep -q '^JIT-PROBE: PASS' "\$EVIDENCE/jit_probe.log" ||
+    { echo "STEP: jit_probe FAIL reason=no-jit-probe-pass"; exit 1; }
+fi
 command -v python3 >/dev/null ||
   { echo "STEP: python3 FAIL reason=missing-after-setup"; exit 1; }
 python3 --version
