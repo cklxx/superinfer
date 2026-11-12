@@ -94,6 +94,24 @@ ratio is then `NOT-COMPARABLE`) and the 340-task suite. The estimate is
 ~30–40 min of boot and download, ~40–45 min of sweep, ~27 min of replay and
 ~15 min of suite: **about 2–2.2 h, $42–47**. The hard cap is 180 min ($63).
 
+**Split into short runs (2026-11-12, owner instruction).** Seven Runcrate
+attempts failed before measuring anything, so no single long session is run.
+Each piece is its own `--stage` run, with its own `--max-min` cap, deadman and
+teardown. Evidence is pulled before the destroy, and a passed stage goes into
+`~/superinfer-logs/aa-stages.tsv`, so it is not rented again. At Vast's 4×H200
+SXM ($26.84/h, Japan):
+
+| Stage | What runs | Estimate | Cap (credit gate) |
+| --- | --- | --- | --- |
+| `setup` | bring-up, `node_check` (names any file differing from RECORD); no weights | ~10–15 min | 30 min ($13.42) |
+| `sweep` | + weights, serve, probes, 1K/10K/100K at c=1/c=10 | ~100–110 min | 120 min ($53.68) |
+| `suite` | + weights, serve, probes, 82 quality tasks | ~70–80 min | 90 min ($40.26) |
+| `replay` | + weights, serve, probes, agent sessions at c=1/c=10 | ~85–95 min | 105 min ($46.97) |
+
+Every stage after `setup` downloads the 510 GB of weights again (~35 min,
+~$16) because each node is destroyed. The scorecard needs every stage's
+evidence and is assembled locally after the last one.
+
 **Funding.** The last recorded Vast credit is **$5.53 (2026-11-09, after the 1×H200
 re-times)**. The launcher refuses to rent unless credit covers its **hard cap**,
 `dph × --max-min` = 29.39 × 420/60 = **$205.7** — not the expected spend. The top-up must

@@ -1099,3 +1099,23 @@ def test_full_suite_option_drops_the_task_subset(work, rehearsal_image):
         line for line in result.stdout.splitlines() if "SUITE-ARGS: PASS" in line
     )
     assert "subset=None" in line
+
+
+@pytest.mark.parametrize(
+    ("stage", "ran", "skipped"),
+    [
+        ("setup", ["STEP: node_check PASS"], ["STEP: serve start", "STEP: weights"]),
+        ("sweep", ["STEP: sweep PASS"], ["STEP: replay_c1 start", "SUITE-ARGS"]),
+        ("replay", ["STEP: replay_c1 PASS"], ["STEP: sweep start", "SUITE-ARGS"]),
+        ("suite", ["SUITE-ARGS: PASS"], ["STEP: sweep start", "STEP: replay_c1"]),
+    ],
+)
+def test_a_stage_runs_only_its_own_steps(work, rehearsal_image, stage, ran, skipped):
+    result = run_remote(work, {"AA_STAGE": stage, "AA_NATURAL_REPLAY_C": "0"})
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert f"STAGE: {stage} DONE" in result.stdout or stage == "suite", out
+    for line in ran:
+        assert line in result.stdout, (line, out[-3000:])
+    for line in skipped:
+        assert line not in result.stdout, (line, out[-3000:])

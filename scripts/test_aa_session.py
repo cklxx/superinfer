@@ -1895,3 +1895,42 @@ def test_minimal_preset_prints_the_aa_minimum_settings(harness):
     assert "natural_replay=c0" in out
     assert "suite_subset=task-subset-aa-sxm-small.json" in out
     assert "hard cap 180m" in out
+
+
+def test_a_stage_run_skips_the_scorecard_and_records_itself(harness):
+    result = run_launcher(harness, "--stage", "setup", "--yes")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    launch = [c for c in calls(harness, "ssh") if "nohup timeout" in c]
+    assert launch and "AA_STAGE='setup'" in launch[0], launch
+    assert "SCORECARD: SKIPPED stage=setup" in out
+    assert "STAGE-DONE: stage=setup" in out
+    ledger = (harness.out / "aa-stages.tsv").read_text().splitlines()
+    assert [line.split("\t")[:3] for line in ledger] == [["setup", "PASS", "run"]]
+    assert calls(harness, "destroy") == ["123456"]
+
+
+def test_a_passed_stage_is_not_rented_again(harness):
+    (harness.out / "aa-stages.tsv").write_text(
+        "sweep\tPASS\tearlier-run\tabc\t2026-11-12T00:00:00Z\n"
+    )
+    result = run_launcher(harness, "--stage", "sweep", "--yes")
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, out
+    assert "stage sweep already passed (earlier-run)" in out
+    assert not any("create instance" in c for c in calls(harness, "vastai"))
+    # A different stage still runs.
+    result = run_launcher(harness, "--stage", "setup", "--yes")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_failed_stage_is_not_recorded(harness):
+    result = run_launcher(
+        harness,
+        "--stage",
+        "setup",
+        "--yes",
+        env=launcher_env(harness, AA_FAKE_STATUS="1"),
+    )
+    assert result.returncode != 0
+    assert not (harness.out / "aa-stages.tsv").exists()

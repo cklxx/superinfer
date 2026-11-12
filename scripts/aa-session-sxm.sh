@@ -75,6 +75,8 @@ SWEEP_OUTPUT_LEN=""
 SWEEP_HEADLINE_ONLY=0
 SWEEP_MAX_ERROR_RATE=""
 MINIMAL=0
+STAGE=all
+RERUN_STAGE=0
 MAX_MIN_SET=0
 NATURAL_SET=0
 TASK_SUBSET=""
@@ -130,6 +132,13 @@ usage: scripts/aa-session-sxm.sh [options]
                         zero errors allowed; the replay at c=1 and c=10; the
                         82-task quality subset at the aa profile; no
                         natural-length arm; --max-min 180 unless given
+  --stage NAME          one short run per piece instead of the whole session:
+                        setup (bring-up + node_check, no weights), sweep,
+                        replay or suite (default all). Each stage has its own
+                        --max-min cap and teardown; the scorecard runs only for
+                        all. A passed stage is recorded in
+                        ~/superinfer-logs/aa-stages.tsv and is not run again
+  --rerun-stage         run --stage even if the ledger has it as passed
   --task-subset FILE    use this committed seeded stratified suite subset
                         instead of the default (uploaded to the node)
   --full-suite          run the full suite; by default every session passes the
@@ -175,6 +184,8 @@ while (($#)); do
     --sweep-headline-only) SWEEP_HEADLINE_ONLY=1 ;;
     --sweep-max-error-rate) SWEEP_MAX_ERROR_RATE=${2:?}; shift ;;
     --minimal) MINIMAL=1 ;;
+    --stage) STAGE=${2:?}; shift ;;
+    --rerun-stage) RERUN_STAGE=1 ;;
     --task-subset) TASK_SUBSET=${2:?}; shift ;;
     --full-suite) FULL_SUITE=1 ;;
     --allow-unverified-replay) ALLOW_UNVERIFIED=1 ;;
@@ -322,6 +333,15 @@ SSH_READY_WAIT=${AA_SSH_READY_WAIT:-10}
 # launch is alive, not dead.
 REMOTE_START_GRACE=${AA_REMOTE_START_GRACE:-120}
 BAD_HOSTS="$OUT_ROOT/bad-hosts.txt"
+STAGE_LEDGER="$OUT_ROOT/aa-stages.tsv"
+case $STAGE in
+  all | setup | sweep | replay | suite) ;;
+  *) die "--stage must be setup, sweep, replay, suite or all" ;;
+esac
+if [ "$STAGE" != all ] && [ "$RERUN_STAGE" = 0 ] && [ -f "$STAGE_LEDGER" ] &&
+  awk -F'\t' -v s="$STAGE" '$1 == s && $2 == "PASS"' "$STAGE_LEDGER" | grep -q .; then
+  die "stage $STAGE already passed ($(awk -F'\t' -v s="$STAGE" '$1 == s && $2 == "PASS" {print $3}' "$STAGE_LEDGER" | tail -1)); pass --rerun-stage to run it again"
+fi
 
 # "yes" when the id is still listed, "no" when the listing proves it gone, and
 # empty when the listing itself failed (never treat that as proof).
@@ -916,6 +936,20 @@ PORT=\${AA_PORT:-8000}
 HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCIES=\${AA_REPLAY_CONCURRENCIES:-1,10}
+# --stage: one short run per piece (setup | sweep | replay | suite); all = the
+# whole session. A stage ends the run right after its own gates.
+AA_STAGE=\${AA_STAGE:-all}
+stage_runs() { [ "\$AA_STAGE" = all ] || [ "\$AA_STAGE" = "\$1" ]; }
+stage_done() {
+  stop_serving
+  if [ -n "\$MEASURE_FAILED" ]; then
+    echo "REMOTE: MEASUREMENT-FAILED\$MEASURE_FAILED"
+    exit 1
+  fi
+  echo "STAGE: \$1 DONE"
+  echo "REMOTE: DONE \$(date -u +%FT%TZ)"
+  exit 0
+}
 REPLAY_DEADLINE_MIN=\${AA_REPLAY_DEADLINE_MIN:-45}
 NATURAL_REPLAY_C=\${AA_NATURAL_REPLAY_C-10}
 NATURAL_REPLAY_DEADLINE_MIN=\${AA_NATURAL_REPLAY_DEADLINE_MIN:-60}
@@ -1481,6 +1515,11 @@ echo "SERVE-CONFIG: required_flags=\$(echo \$REQUIRED_FLAGS | wc -w)"
 run_step node_check bash superinfer/align/node_check.sh --overlay
 grep -q '^ALIGN-NODE PASS' "\$EVIDENCE/node_check.log" ||
   { echo "STEP: node_check FAIL reason=no-align-node-pass"; exit 1; }
+if [ "\$AA_STAGE" = setup ]; then
+  echo "STAGE: setup DONE"
+  echo "REMOTE: DONE \$(date -u +%FT%TZ)"
+  exit 0
+fi
 
 if [ "\${AA_SKIP_WEIGHTS:-0}" = 1 ]; then
   echo "WEIGHTS-HASH: SKIPPED (rehearsal)"
@@ -1667,6 +1706,7 @@ run_step cache_probe "\$VENV_PY" /data/cache_probe.py \
 grep -q '^CACHE-PROBE: PASS' "\$EVIDENCE/cache_probe.log" ||
   { echo "STEP: cache_probe FAIL reason=cache-probe"; exit 1; }
 
+if stage_runs sweep; then
 # Teardown ownership: the launcher owns destroy. The sweep's own self_destruct
 # is an instance-scoped stop, so it is disabled in a plan copy for this run;
 # no VAST_INSTANCE_ID filtering is needed. The sweep starts and stops its own
@@ -1768,8 +1808,15 @@ grep -q '^SWEEP-RUN: PASS' "\$EVIDENCE/sweep.log" ||
 grep -q '^AA-CELL: ' "\$EVIDENCE/sweep.log" ||
   gate_fail sweep no-AA-CELL
 
-stop_serving
-start_or_die serve2 start_serving
+fi
+[ "\$AA_STAGE" != sweep ] || stage_done sweep
+# The sweep ran its own servers: start ours again. Without it (a replay or
+# suite stage) the server from the probes is still up.
+if stage_runs sweep; then
+  stop_serving
+  start_or_die serve2 start_serving
+fi
+if stage_runs replay; then
 if [ -f "\$TOKENIZER_FILE" ]; then
   REPLAY_VERIFY_ARGS="--tokenizer \$TOKENIZER_FILE"
 elif [ "\${AA_ALLOW_NO_VERIFY:-0}" = 1 ]; then
@@ -1853,7 +1900,10 @@ PY
 else
   echo "STEP: replay_natural SKIPPED reason=--natural-replay-concurrency=0"
 fi
+fi
+[ "\$AA_STAGE" != replay ] || stage_done replay
 
+if stage_runs suite; then
 # The suite is last: it is the longest step and gets whatever budget is left on
 # this node minus the teardown/evidence margin. If that is not a useful window,
 # record the failure instead of taking GPU time for a truncated run.
@@ -1963,6 +2013,7 @@ PYGATE
     gate_fail suite SUITE-GATE
   fi
 fi
+fi
 
 stop_serving
 if [ -n "\$MEASURE_FAILED" ]; then
@@ -1977,6 +2028,7 @@ print_plan() {
   local dph=$1
   printf 'PLAN: run=%s out=%s model=%s@%s max_min=%s disk=%sGB image=%s\n' \
     "$RUN_ID" "$OUT" "$MODEL_ID" "$MODEL_REV" "$MAX_MIN" "$DISK_GB" "$IMAGE"
+  printf 'STAGE: %s\n' "$STAGE"
   printf 'SETTINGS: provider=%s minimal=%s sweep_output_len=%s sweep_headline_only=%s sweep_max_error_rate=%s replay=c%s natural_replay=c%s suite_subset=%s\n' \
     "$PROVIDER" "$MINIMAL" "${SWEEP_OUTPUT_LEN:-plan}" "$SWEEP_HEADLINE_ONLY" \
     "${SWEEP_MAX_ERROR_RATE:-0.01}" "$REPLAY_CONCURRENCIES" "$NATURAL_REPLAY_C" \
@@ -2670,7 +2722,7 @@ fi
 printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
   "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
@@ -2807,7 +2859,9 @@ fi
 # metadata. scorecard.md/json stay in evidence.
 SCORECARD_PY=${AA_SCORECARD_PY:-$ROOT/tools/benchsuite/aa_scorecard.py}
 SCORECARD_OK=1
-if [ -f "$SCORECARD_PY" ]; then
+if [ "$STAGE" != all ]; then
+  echo "SCORECARD: SKIPPED stage=$STAGE (the scorecard needs every stage's evidence)"
+elif [ -f "$SCORECARD_PY" ]; then
   mkdir -p "$OUT/evidence/scorecard"
   # Exit contract: 0 = every primary metric MEASURED at c=1 and c=10; 3 = a
   # primary input is missing (NO-DATA); 2 = usage; anything else = failure.
@@ -2847,4 +2901,9 @@ fi
 [ "$STATUS" = "0" ] || die "remote rc=${STATUS:-timeout}; evidence in $OUT"
 [ "$SCORECARD_OK" = 1 ] ||
   die "the primary scorecard failed or its tool is missing; evidence in $OUT"
+if [ "$STAGE" != all ]; then
+  printf '%s\tPASS\t%s\t%s\t%s\n' "$STAGE" "$RUN_ID" "$GIT_SHA" \
+    "$(date -u +%FT%TZ)" >>"$STAGE_LEDGER"
+  echo "STAGE-DONE: stage=$STAGE out=$OUT ledger=$STAGE_LEDGER"
+fi
 echo "AA-SESSION-DONE: out=$OUT"
