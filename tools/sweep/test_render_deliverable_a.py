@@ -93,6 +93,16 @@ def test_the_sample_size_and_one_run_caveat_are_stated(tmp_path):
     assert "not as an AA-published figure" in text
 
 
+def test_the_report_does_not_claim_hardware_it_cannot_know(tmp_path):
+    # The records name the config, not the host: the first desktop dry run
+    # rendered a header that said "pinned stack on 4xH200 SXM".
+    write_cell(tmp_path, "1k", 1, config="desktop-dryrun-stock@51d2a8559")
+    text = render(load_cells(tmp_path), None)
+    assert "4xH200" not in text
+    assert "desktop-dryrun-stock@51d2a8559" in text
+    assert "Cold start is excluded" in text
+
+
 def test_a_missing_cells_directory_fails_loudly(tmp_path):
     with pytest.raises(SystemExit):
         load_cells(tmp_path)

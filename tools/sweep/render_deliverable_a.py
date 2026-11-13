@@ -52,8 +52,10 @@ def fmt(value: Any, digits: int = 1) -> str:
 
 def render(cells: list[dict[str, Any]], manifest: dict[str, Any] | None) -> str:
     first = cells[0]
+    # The records say which config ran, not which hardware; claiming "4xH200"
+    # here was wrong the first time this rendered a desktop dry run.
     lines = [
-        "# Deliverable A: AA speed, pinned stack on 4xH200 SXM",
+        "# Deliverable A: AA speed",
         "",
         f"- run: `{first.get('run_id')}`",
         f"- model: `{first.get('model')}` @ `{first.get('model_revision')}`",
@@ -113,6 +115,9 @@ def render(cells: list[dict[str, Any]], manifest: dict[str, Any] | None) -> str:
             "A cell that was not run is absent, never zero."
         )
     lines += [
+        "- Cold start is excluded: the plan sends `num_warmups` request(s) per "
+        "cell before measuring, because the first request pays JIT and "
+        "cudagraph cost that AA's steady-state endpoints do not include.",
         "- Deliverable B (82-task quality) and C (agentic replay) are separate; "
         "A alone does not establish that the stack answers correctly.",
         "",
