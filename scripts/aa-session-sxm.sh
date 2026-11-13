@@ -67,6 +67,8 @@ PREFETCH=1
 HF_HOME_REMOTE=${AA_HF_HOME:-/data/hf}
 PREFETCH_LOG=/data/weights-prefetch.log
 PREFETCH_RC=/data/weights-prefetch.rc
+WEIGHTS_BUDGET_MIN=${AA_WEIGHTS_BUDGET_MIN:-15}
+WEIGHTS_TOTAL_GB=${AA_WEIGHTS_TOTAL_GB:-510.3}
 DISK_GB=700
 IMAGE=$DEFAULT_IMAGE
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
@@ -140,7 +142,14 @@ usage: scripts/aa-session-sxm.sh [options]
                         on the node before anything else runs
   --no-weights-prefetch do not start the 510 GB download at container boot;
                         fetch it in the weights step instead (slower by the
-                        bring-up time, about 3.5 minutes)
+                        bring-up time, about 3.5 minutes). With the prefetch
+                        on, the download rate is measured from AA_WEIGHTS_
+                        WARMUP_S (90s) onward and the host is destroyed as soon
+                        as 510 GB cannot land inside AA_WEIGHTS_BUDGET_MIN
+                        (15 min, i.e. 581 MB/s sustained) -- or on a hard
+                        download failure. There is no slow retry on the same
+                        host: its machine_id goes to bad-hosts.txt and the
+                        offer filter skips it.
   --min-inet-mbps N     skip offers whose advertised downlink is below N
                         (default 2000): the 510 GB of weights dominate a short
                         rental, so a cheap offer on a slow link spends the
@@ -305,7 +314,7 @@ UV_VERSION=${AA_UV_VERSION:-$(pin uv_version)}
 # the key `attach ssh` writes later) made ssh work at once.
 # shellcheck disable=SC2016 # expands on the box, not here
 SSH_PERMS_FIX='(for i in $(seq 1 120); do chown root:root /root 2>/dev/null; chmod 700 /root; mkdir -p /root/.ssh; chown -R root:root /root/.ssh; chmod 700 /root/.ssh; [ -f /root/.ssh/authorized_keys ] && chmod 600 /root/.ssh/authorized_keys; sleep 5; done) >/dev/null 2>&1 &'
-WEIGHTS_PREFETCH="mkdir -p $HF_HOME_REMOTE; (HF_HOME=$HF_HOME_REMOTE HF_XET_HIGH_PERFORMANCE=1 nohup python3 -c \"from huggingface_hub import snapshot_download; snapshot_download(repo_id='$MODEL_ID', revision='$MODEL_REV', max_workers=32)\" >$PREFETCH_LOG 2>&1; echo \$? >$PREFETCH_RC) >/dev/null 2>&1 &"
+WEIGHTS_PREFETCH="mkdir -p $HF_HOME_REMOTE; date +%s >/data/weights-prefetch.started; (HF_HOME=$HF_HOME_REMOTE HF_XET_HIGH_PERFORMANCE=1 nohup python3 -c \"from huggingface_hub import snapshot_download; snapshot_download(repo_id='$MODEL_ID', revision='$MODEL_REV', max_workers=32)\" >$PREFETCH_LOG 2>&1; echo \$? >$PREFETCH_RC) >/dev/null 2>&1 &"
 if [ "$PREFETCH" = 1 ]; then
   ONSTART="$SSH_PERMS_FIX $WEIGHTS_PREFETCH"
 else
@@ -1863,25 +1872,81 @@ if bad:
 Path("/data/model-path").write_text(str(path) + "\n")
 print("WEIGHTS-HASH: PASS")
 PY
-  # The boot-time prefetch (--onstart-cmd) may still be running. Wait for it,
-  # then verify: weights_check.py downloads whatever is missing anyway, so a
-  # failed or partial prefetch only costs time, never correctness.
-  if [ -f /data/weights-prefetch.log ]; then
-    PREFETCH_WAIT=0
-    while [ ! -f /data/weights-prefetch.rc ] &&
-      [ "\$PREFETCH_WAIT" -lt "\${AA_PREFETCH_WAIT_S:-2700}" ]; do
-      sleep 10
-      PREFETCH_WAIT=\$((PREFETCH_WAIT + 10))
-    done
-    if [ -f /data/weights-prefetch.rc ]; then
-      echo "WEIGHTS-PREFETCH: rc=\$(cat /data/weights-prefetch.rc) waited=\${PREFETCH_WAIT}s"
-    else
-      echo "WEIGHTS-PREFETCH: still running after \${PREFETCH_WAIT}s; verifying anyway"
+  # The boot-time prefetch (--onstart-cmd) is still running. Do not wait it
+  # out: decide early whether this host can finish 510 GB inside the bring-up
+  # budget, and if it cannot, give up on the host instead of paying H200 rates
+  # to watch a slow link. There is no cheaper fallback on the same box.
+  cat >/data/prefetch_guard.sh <<'GUARD'
+#!/usr/bin/env bash
+set -u
+HF_DIR=\${1:?hf dir}
+TOTAL_GB=\${AA_WEIGHTS_TOTAL_GB:-510.3}
+BUDGET_MIN=\${AA_WEIGHTS_BUDGET_MIN:-15}
+BUDGET_S=\$((BUDGET_MIN * 60))
+WARMUP_S=\${AA_WEIGHTS_WARMUP_S:-90}
+POLL_S=\${AA_WEIGHTS_POLL_S:-30}
+LOG=\${AA_PREFETCH_LOG:-/data/weights-prefetch.log}
+RCFILE=\${AA_PREFETCH_RCFILE:-/data/weights-prefetch.rc}
+STARTED=\${AA_PREFETCH_STARTED:-/data/weights-prefetch.started}
+
+if [ ! -f "\$LOG" ]; then
+  echo "WEIGHTS-PREFETCH: none (boot prefetch off or unsupported image)"
+  exit 0
+fi
+
+start=\$(cat "\$STARTED" 2>/dev/null || true)
+case "\$start" in '' | *[!0-9]*) start=\$(date +%s) ;; esac
+total=\$(awk -v g="\$TOTAL_GB" 'BEGIN { printf "%.0f", g * 1073741824 }')
+need_mb=\$(awk -v t="\$total" -v b="\$BUDGET_S" 'BEGIN { printf "%.0f", t / b / 1048576 }')
+echo "WEIGHTS-RATE: budget=\${BUDGET_MIN}min total=\${TOTAL_GB}GB need=\${need_mb}MB/s"
+
+while :; do
+  now=\$(date +%s)
+  elapsed=\$((now - start))
+  bytes=\$(du -sb "\$HF_DIR" 2>/dev/null | cut -f1)
+  case "\$bytes" in '' | *[!0-9]*) bytes=0 ;; esac
+  got_gb=\$(awk -v b="\$bytes" 'BEGIN { printf "%.1f", b / 1073741824 }')
+  if [ -f "\$RCFILE" ]; then
+    rc=\$(cat "\$RCFILE" 2>/dev/null || echo unknown)
+    if [ "\$rc" = 0 ]; then
+      echo "WEIGHTS-PREFETCH: rc=0 elapsed=\${elapsed}s got=\${got_gb}GB"
+      exit 0
     fi
-    tail -2 /data/weights-prefetch.log 2>/dev/null |
-      sed 's/^/WEIGHTS-PREFETCH: /' || true
-  else
-    echo "WEIGHTS-PREFETCH: none (boot prefetch off or unsupported image)"
+    # A hard download failure. Retrying on this host is the same host.
+    echo "WEIGHTS-RATE: FAIL rc=\$rc elapsed=\${elapsed}s got=\${got_gb}GB"
+    tail -3 "\$LOG" 2>/dev/null | sed 's/^/WEIGHTS-PREFETCH: /' || true
+    exit 7
+  fi
+  if [ "\$elapsed" -ge "\$WARMUP_S" ]; then
+    rate_mb=\$(awk -v b="\$bytes" -v t="\$elapsed" \
+      'BEGIN { printf "%.1f", (t > 0) ? b / t / 1048576 : 0 }')
+    eta_min=\$(awk -v b="\$bytes" -v t="\$elapsed" -v tot="\$total" \
+      'BEGIN {
+        r = (t > 0) ? b / t : 0
+        if (r <= 0) { print "never"; exit }
+        printf "%.1f", (t + (tot - b) / r) / 60
+      }')
+    eta_txt=\${eta_min}min
+    [ "\$eta_min" = never ] && eta_txt=never
+    echo "WEIGHTS-RATE: elapsed=\${elapsed}s got=\${got_gb}GB rate=\${rate_mb}MB/s need=\${need_mb}MB/s eta=\${eta_txt} budget=\${BUDGET_MIN}min"
+    if [ "\$eta_min" = never ] ||
+      awk -v e="\$eta_min" -v b="\$BUDGET_MIN" 'BEGIN { exit !(e > b) }'; then
+      echo "WEIGHTS-RATE: SLOW measured=\${rate_mb}MB/s need=\${need_mb}MB/s eta=\${eta_txt} budget=\${BUDGET_MIN}min"
+      exit 7
+    fi
+  fi
+  sleep "\$POLL_S"
+done
+GUARD
+  GUARD_RC=0
+  bash /data/prefetch_guard.sh "\$HF_HOME_DIR" 2>&1 |
+    tee -a "\$EVIDENCE/weights-rate.log" || true
+  GUARD_RC=\${PIPESTATUS[0]}
+  if [ "\$GUARD_RC" = 7 ]; then
+    # Exit 7 is the launcher's slow-host signal: it records the machine_id and
+    # destroys instead of letting the download bill to the cap.
+    echo "STEP: weights FAIL reason=slow-host"
+    exit 7
   fi
   run_step weights timeout -k 60 1800 "\$VENV_PY" /data/weights_check.py \
     "\$MODEL_ID" "\$MODEL_REV" "\$HF_HOME_DIR"
@@ -2447,11 +2512,24 @@ print_plan() {
 + vastai show instances --raw   # -> CLEANUP: DESTROYED | LEAKED; LEAKED exits 5
 + python3 $ROOT/tools/benchsuite/aa_scorecard.py --evidence $OUT/evidence --out $OUT/scorecard   # local, after destroy; primary time/cost per Index task
 EOF
-  printf 'FILTER-SCRIPT-BEGIN\n'
-  cat "$FILTER_PY"
-  printf 'FILTER-SCRIPT-END\nREMOTE-SCRIPT-BEGIN\n'
-  cat "$REMOTE_SCRIPT"
-  printf 'REMOTE-SCRIPT-END\n'
+  # A real run saves the generated script and keeps stdout small. Dumping
+  # ~57 KB before the first ssh deadlocks against any consumer that does not
+  # drain the pipe while we work (a 64 KB pipe buffer), and the file in the run
+  # directory is better evidence than a terminal scrollback anyway.
+  if [ "$DRY_RUN" = 1 ]; then
+    printf 'FILTER-SCRIPT-BEGIN\n'
+    cat "$FILTER_PY"
+    printf 'FILTER-SCRIPT-END\nREMOTE-SCRIPT-BEGIN\n'
+    cat "$REMOTE_SCRIPT"
+    printf 'REMOTE-SCRIPT-END\n'
+  else
+    mkdir -p "$OUT"
+    cp "$REMOTE_SCRIPT" "$OUT/run-remote.sh"
+    cp "$FILTER_PY" "$OUT/offer-filter.py"
+    printf 'REMOTE-SCRIPT: saved=%s bytes=%s sha256=%s (--print-remote to read it)\n' \
+      "$OUT/run-remote.sh" "$(wc -c <"$REMOTE_SCRIPT" | tr -d ' ')" \
+      "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REMOTE_SCRIPT")"
+  fi
 }
 
 if [ "$PRINT_REMOTE" = 1 ]; then
@@ -3140,7 +3218,7 @@ fi
 printf '+ ssh launch (nohup, timeout -k %ss %ss: evidence margin %ss before the deadman)\n' \
   "$KILL_AFTER_S" "$RUN_SECONDS" "$EVIDENCE_MARGIN_S"
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
-  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_UV_VERSION='$UV_VERSION' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_WORKLOADS='$SWEEP_WORKLOADS' AA_SWEEP_NUM_PROMPTS='$SWEEP_NUM_PROMPTS' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
+  "AA_MODEL_ID='$MODEL_ID' AA_MODEL_REV='$MODEL_REV' AA_SUITE_AA_SPEED='$SUITE_AA_SPEED' AA_REPLAY_CONCURRENCIES='$REPLAY_CONCURRENCIES' AA_REPLAY_DEADLINE_MIN='$REPLAY_DEADLINE_MIN' AA_NATURAL_REPLAY_C='$NATURAL_REPLAY_C' AA_NATURAL_REPLAY_DEADLINE_MIN='$NATURAL_REPLAY_DEADLINE_MIN' AA_UV_VERSION='$UV_VERSION' AA_WEIGHTS_BUDGET_MIN='$WEIGHTS_BUDGET_MIN' AA_WEIGHTS_TOTAL_GB='$WEIGHTS_TOTAL_GB' AA_SWEEP_OUTPUT_LEN='$SWEEP_OUTPUT_LEN' AA_SWEEP_WORKLOADS='$SWEEP_WORKLOADS' AA_SWEEP_NUM_PROMPTS='$SWEEP_NUM_PROMPTS' AA_SWEEP_HEADLINE_ONLY='$SWEEP_HEADLINE_ONLY' AA_SWEEP_MAX_ERROR_RATE='$SWEEP_MAX_ERROR_RATE' AA_STAGE='$STAGE' AA_ALLOW_NO_VERIFY='$ALLOW_UNVERIFIED' AA_RUN_SECONDS='$RUN_SECONDS' AA_RENTED_DPH='$OFFER_DPH' AA_TASK_SUBSET='$REMOTE_TASK_SUBSET' nohup timeout -k ${KILL_AFTER_S} ${RUN_SECONDS}s bash /data/run-remote.sh '$RUN_ID' '$GIT_SHA' </dev/null >/data/run.log 2>&1 & echo STARTED"
 REMOTE_LAUNCHED_AT=$(date +%s)
 note "remote launched run_seconds=$RUN_SECONDS evidence_margin=$EVIDENCE_MARGIN_S until=$HARD_DEADLINE"
 
@@ -3349,6 +3427,21 @@ fi
 [ "$EVIDENCE_PRESENT" = 1 ] ||
   die "evidence missing even though remote status=${STATUS:-timeout}; nothing was pulled to $OUT"
 [ "$EVIDENCE_OK" = 1 ] || die "evidence sha256 mismatch; evidence in $OUT"
+# Exit 7 from the remote means the weights could not arrive inside the
+# bring-up budget, or the download failed outright. The box is already
+# destroyed above; record the machine so the offer filter and the watcher skip
+# it, and report the measured rate that made the call.
+if [ "$STATUS" = "7" ]; then
+  RATE_LINE=$(grep -h '^WEIGHTS-RATE: \(SLOW\|FAIL\)' "$OUT/remote.log" \
+    "$OUT/evidence/weights-rate.log" 2>/dev/null | tail -1 || true)
+  if [ -n "${MACHINE_ID:-}" ]; then
+    mkdir -p "$OUT_ROOT"
+    printf '%s\n' "$MACHINE_ID" >>"$BAD_HOSTS"
+  fi
+  echo "SLOW-HOST: machine_id=${MACHINE_ID:-unknown} instance=$INSTANCE_ID ${RATE_LINE:-no rate line in evidence}"
+  echo "SLOW-HOST: excluded machine_id=${MACHINE_ID:-unknown} from future offers ($BAD_HOSTS)"
+  die "this host could not fetch the weights inside the bring-up budget; destroyed, evidence in $OUT"
+fi
 [ "$STATUS" = "0" ] || die "remote rc=${STATUS:-timeout}; evidence in $OUT"
 [ "$SCORECARD_OK" = 1 ] ||
   die "the primary scorecard failed or its tool is missing; evidence in $OUT"

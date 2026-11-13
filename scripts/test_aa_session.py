@@ -2289,16 +2289,63 @@ def test_turning_off_the_prefetch_still_fixes_the_ssh_permissions(tmp_path):
     assert "snapshot_download" not in onstart
 
 
-def test_the_weights_step_waits_for_the_boot_prefetch_before_verifying(harness):
-    # Hashing 510 GB while the prefetch is still writing files would report
-    # bogus mismatches, so the remote waits for the prefetch's rc file first.
+def test_the_weights_step_gates_on_measured_download_rate(harness):
+    # Waiting out a slow link at H200 rates buys nothing: the guard measures
+    # what the host actually achieves and gives up on the host instead.
     result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
     assert result.returncode == 0, result.stderr
     body = result.stdout
-    assert "/data/weights-prefetch.rc" in body
-    assert "AA_PREFETCH_WAIT_S" in body
-    assert "verifying anyway" in body
-    assert body.index("weights-prefetch.rc") < body.index("run_step weights")
+    assert "/data/prefetch_guard.sh" in body
+    assert "AA_WEIGHTS_BUDGET_MIN:-15" in body
+    assert "reason=slow-host" in body
+    # Exit 7 is the signal, and it must be raised before the verify spends
+    # half an hour hashing a partial download.
+    assert "exit 7" in body
+    assert body.index("prefetch_guard.sh") < body.index("run_step weights")
+    # No fallback download on a host already judged too slow.
+    assert "verifying anyway" not in body
+
+
+def test_a_real_run_saves_the_remote_script_instead_of_flooding_stdout(harness):
+    # The generated script is ~57 KB. Dumping it before the first ssh fills a
+    # 64 KB pipe buffer and blocks the launcher against any consumer that is
+    # not draining yet -- which is how seven cleanup tests started hanging
+    # before ssh the moment the script grew.
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout[-1500:]
+    assert "REMOTE-SCRIPT-BEGIN" not in result.stdout
+    assert "REMOTE-SCRIPT: saved=" in result.stdout
+    assert len(result.stdout) < 32768, len(result.stdout)
+    saved = harness.out / "run/run-remote.sh"
+    assert saved.is_file()
+    assert saved.read_text().startswith("#!/usr/bin/env bash")
+
+
+def test_the_weights_budget_reaches_the_box(harness):
+    # The guard reads AA_WEIGHTS_BUDGET_MIN from the remote environment, which
+    # only has what the ssh launch line sets. An operator knob the box never
+    # sees is the same bug AA_HF_HOME had.
+    env = launcher_env(harness, AA_WEIGHTS_BUDGET_MIN="9")
+    result = run_launcher(harness, "--yes", env=env)
+    assert result.returncode == 0, result.stdout[-1500:] + result.stderr[-500:]
+    launch = [line for line in calls(harness, "ssh") if "run-remote.sh" in line]
+    assert launch, calls(harness, "ssh")[:5]
+    assert any("AA_WEIGHTS_BUDGET_MIN='9'" in line for line in launch), launch
+
+
+def test_a_slow_host_is_destroyed_and_excluded_from_future_offers(harness):
+    # Remote exit 7 = the weights cannot arrive inside the bring-up budget.
+    # The instance must go at once, and the machine must not be rented again.
+    result = run_launcher(
+        harness, "--yes", env=launcher_env(harness, AA_FAKE_STATUS="7")
+    )
+    assert result.returncode != 0
+    assert "SLOW-HOST: machine_id=" in result.stdout
+    assert "could not fetch the weights inside the bring-up budget" in result.stderr
+    assert any("destroy instance" in line for line in calls(harness, "vastai"))
+    bad_hosts = harness.out / "bad-hosts.txt"
+    assert bad_hosts.is_file(), sorted(p.name for p in harness.out.iterdir())
+    assert bad_hosts.read_text().split()
 
 
 def test_the_prefetch_and_the_verify_share_one_weights_cache(harness):

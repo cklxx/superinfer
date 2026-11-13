@@ -127,10 +127,38 @@ are overlap and parallelism, not volume:
    `--no-weights-prefetch` to disable). Vast runs the onstart when the
    container starts, which is minutes before the launcher's ssh comes up and
    before the pack upload, venv build and `node_check`. The fetch now runs
-   during all of that instead of after it. The weights step waits for
-   `/data/weights-prefetch.rc`, then verifies; if the prefetch is still
-   running past `AA_PREFETCH_WAIT_S` (default 45 min) it verifies anyway, and
-   a non-zero rc just means the step's own `snapshot_download` resumes.
+   during all of that instead of after it.
+
+   **A slow host is destroyed, not waited out.** The rate is measured from
+   `AA_WEIGHTS_WARMUP_S` (90 s) onward and re-checked every 30 s; the moment
+   the projected finish exceeds the weights budget the remote exits 7, the
+   launcher destroys the instance, and the machine_id goes to
+   `bad-hosts.txt`, which the offer filter and the watcher both read. A
+   non-zero prefetch rc (hard download failure) does the same. There is no
+   fallback download on a host already judged too slow -- at H200 rates,
+   finishing a half-speed download costs more than the rental is worth.
+
+   **The threshold, and where it comes from.** The weights budget is
+   `AA_WEIGHTS_BUDGET_MIN`, default **15 min**, which for 510.3 GB means
+   **581 MB/s (~4.9 Gbps) sustained**. Derivation, at $17.00 credit and the
+   cheapest 4xH200 seen (~$20.79/h, so ~49 min of total window):
+
+   | Item | Minutes |
+   | --- | --- |
+   | Total window inside credit | 49 |
+   | Evidence pull + teardown margin | -3 |
+   | Setup, `node_check`, JIT probes (measured) | -2.5 |
+   | Engine init (never measured; budgeted) | -10 |
+   | AA cells (the floor that makes a run worth renting) | -15 |
+   | **Left for the weights** | **18.5** |
+
+   15 min keeps ~3 min of slack. The measured 17 Gbps host did 510 GB in
+   ~9.6 min (~886 MB/s), so a host that genuinely delivers its listed link
+   passes with room; a host at the 2000 Mbps floor the offer filter accepts
+   would need 34 min and is now cut after ~90 s instead of after 34 min.
+   Listed bandwidth is a claim, measured bandwidth is the fact -- which is
+   why the guard exists rather than a stricter listing filter.
+
 2. **Parallel hashing** (`AA_HASH_WORKERS`, default `min(8, cpu_count)`).
    Verification was one sha256 at a time: 1.75 GB/s measured, so ~4.9 min for
    510 GB. At 8 workers the desktop reached 11.95 GB/s, i.e. CPU-bound
