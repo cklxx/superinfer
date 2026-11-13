@@ -1698,6 +1698,7 @@ run_step() {
 }
 
 start_serving() {
+  SERVE_STARTED_AT=\$(date +%s)
   if [ -n "\${AA_SERVE_CMD:-}" ]; then
     bash -c "\$AA_SERVE_CMD" >"\$EVIDENCE/serve.log" 2>&1 &
   else
@@ -1728,6 +1729,10 @@ start_serving() {
   for _ in \$(seq 1 \${AA_HEALTH_TRIES:-300}); do
     if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:\$PORT/health" 2>/dev/null; then
       echo "serve: ready pid=\$SERVE_PID"
+      # Engine init is the last unmeasured chunk of paid bring-up: report
+      # where it went, from the server's own log, while it is still here.
+      "\$VENV_PY" /data/serve_timing.py "\$EVIDENCE/serve.log" \
+        "\$((\$(date +%s) - SERVE_STARTED_AT))" || true
       return 0
     fi
     if ! kill -0 "\$SERVE_PID" 2>/dev/null; then
@@ -2502,7 +2507,7 @@ print_plan() {
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh <seconds-until-deadline> \$INSTANCE_ID   # duration, not epoch; on-box stop if this host dies
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
-+ timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py root@\$HOST:/data/
++ timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py $ROOT/scripts/serve_timing.py root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k ${KILL_AFTER_S} <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman; collect gets ${KILL_AFTER_S}s after TERM
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
@@ -3202,7 +3207,7 @@ else
   REMOTE_TASK_SUBSET=$DEFAULT_TASK_SUBSET
 fi
 run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
-  "$ROOT/scripts/serve_config.py" root@"$HOST":/data/
+  "$ROOT/scripts/serve_config.py" "$ROOT/scripts/serve_timing.py" root@"$HOST":/data/
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'tar -xzf /data/pack.tgz -C /data/repo && tar -xzf /data/tools.tgz -C /data/repo'
 

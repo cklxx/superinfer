@@ -176,7 +176,22 @@ are present, and the string was executed for real in a local
 under `/data/hf`) for $0.
 
 Model load itself is still unmeasured: every paid attempt died during engine
-init. That is the next number to get, and it needs the real host.
+init. It cannot be cut from here, but it is now instrumented -- the moment a
+server reports ready, `scripts/serve_timing.py` reads the server's own log and
+prints one line:
+
+```text
+SERVE-TIME: ready=40s weights_load=0.2s model_load=2.5s compile=8.9s \
+cudagraph=3.0s kernel_warmup=0.0s engine_init=19.8s
+```
+
+(that example is a 0.5B model on the desktop, where the chain was proven; the
+patterns come from the pinned build's own log). Ranks run concurrently, so
+each phase reports the slowest rank rather than the sum, and a phase the
+server never logged reads `n/a`, never 0. The first paid run that reaches a
+ready server therefore returns a breakdown of those ~10 minutes instead of a
+guess, which is what decides whether the next lever is the compile cache, the
+cudagraph capture list, or the loader.
 
 ## Cost cap and stop rules
 

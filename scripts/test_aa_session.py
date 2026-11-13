@@ -2321,6 +2321,20 @@ def test_a_real_run_saves_the_remote_script_instead_of_flooding_stdout(harness):
     assert saved.read_text().startswith("#!/usr/bin/env bash")
 
 
+def test_the_server_reports_where_its_startup_time_went(harness):
+    # Engine init was ~10 of the ~40 paid bring-up minutes and has never been
+    # measured: every paid attempt died inside it. The parser has to reach the
+    # box, and has to run while the server is still up.
+    remote = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert remote.returncode == 0, remote.stderr
+    assert "/data/serve_timing.py" in remote.stdout
+    assert remote.stdout.index("serve: ready") < remote.stdout.index("serve_timing.py")
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout[-1200:]
+    uploads = [line for line in calls(harness, "scp-argv") if "serve_timing.py" in line]
+    assert uploads, calls(harness, "scp-argv")
+
+
 def test_the_weights_budget_reaches_the_box(harness):
     # The guard reads AA_WEIGHTS_BUDGET_MIN from the remote environment, which
     # only has what the ssh launch line sets. An operator knob the box never
