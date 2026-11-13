@@ -1561,6 +1561,49 @@ with tempfile.TemporaryDirectory() as work:
         ok = False
         print(f"JIT-PROBE: nvcc=FAIL {type(exc).__name__} {str(exc)[:200]}")
 
+# The strongest cheap check: compile the header chain of the translation unit
+# that actually failed on a 4xH200 (deep_gemm/impls/sm90_tf32_hc_prenorm_gemm.cuh
+# -> cutlass/fast_math.h -> cccl -> cuda_toolkit.h). No GPU is needed: the guard
+# compares compiler and headers. An unrelated compile error is reported but does
+# not gate, so this cannot invent a new false blocker.
+inc = ""
+for root in sys.path:
+    cand = os.path.join(root, "vllm", "third_party", "deep_gemm", "include")
+    if os.path.isdir(cand):
+        inc = cand
+        break
+if not inc:
+    print("JIT-PROBE: deepgemm=SKIP reason=no-deep_gemm-include-dir")
+elif not os.path.exists(nvcc):
+    print("JIT-PROBE: deepgemm=SKIP reason=no-nvcc")
+else:
+    impl = "deep_gemm/impls/sm90_tf32_hc_prenorm_gemm.cuh"
+    with tempfile.TemporaryDirectory() as work:
+        cu = os.path.join(work, "dg.cu")
+        with open(cu, "w") as handle:
+            handle.write(f"#include <{impl}>\n")
+        proc = subprocess.run(
+            [nvcc, f"-arch=sm_{arch}", "-cubin", "-o", os.path.join(work, "dg.cubin"),
+             "-I", inc, "-O3", cu],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        err = (proc.stderr or proc.stdout).strip()
+        if proc.returncode == 0:
+            print(f"JIT-PROBE: deepgemm=PASS sm_{arch} {impl}")
+        elif "incompatible" in err:
+            ok = False
+            print(
+                f"JIT-PROBE: deepgemm=FAIL toolkit-mismatch {impl} "
+                f"{err.splitlines()[-1][:200] if err else ''}"
+            )
+        else:
+            print(
+                f"JIT-PROBE: deepgemm=WARN rc={proc.returncode} (not gating) "
+                f"{err.splitlines()[-1][:200] if err else ''}"
+            )
+
 print("JIT-PROBE: PASS" if ok else "JIT-PROBE: FAIL")
 sys.exit(0 if ok else 1)
 PYJIT
