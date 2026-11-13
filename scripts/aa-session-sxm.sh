@@ -1774,32 +1774,63 @@ else
 import hashlib
 import os
 import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from huggingface_hub import HfApi, snapshot_download
 
 repo, revision, home = sys.argv[1], sys.argv[2], sys.argv[3]
+workers = int(os.environ.get("AA_HASH_WORKERS") or min(8, os.cpu_count() or 1))
 os.environ.setdefault("HF_HOME", home)
+# The repo is Xet-backed and hf-xet is in the runtime lock, so this is the
+# documented switch for its higher-concurrency download path. 510 GB is the
+# single largest cost of bring-up.
+os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
+started = time.monotonic()
 path = Path(snapshot_download(repo_id=repo, revision=revision, max_workers=32))
+fetch_s = time.monotonic() - started
 info = HfApi().model_info(repo, revision=revision, files_metadata=True)
 expected = {s.rfilename: s.lfs.sha256 for s in info.siblings if s.lfs is not None}
 if not expected:
     print("WEIGHTS-HASH: FAIL reason=no-lfs-metadata")
     sys.exit(1)
-bad = []
-checked = 0
-for rel, want in sorted(expected.items()):
+
+
+def check(item):
+    rel, want = item
     target = path / rel
     if not target.is_file():
-        bad.append((rel, "missing"))
-        continue
+        return rel, "missing", 0
     digest = hashlib.sha256()
+    size = 0
     with target.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
+        for chunk in iter(lambda: handle.read(4 << 20), b""):
             digest.update(chunk)
-    checked += 1
-    if digest.hexdigest() != want:
-        bad.append((rel, "mismatch"))
+            size += len(chunk)
+    return rel, (None if digest.hexdigest() == want else "mismatch"), size
+
+
+# Hashing 510 GB in one process runs at about 1.75 GB/s (measured): nearly five
+# minutes of a rented node. One process per file is disk-bound instead.
+bad = []
+checked = 0
+hashed_bytes = 0
+hash_started = time.monotonic()
+with ProcessPoolExecutor(workers) as pool:
+    for rel, why, size in pool.map(check, sorted(expected.items())):
+        if why:
+            bad.append((rel, why))
+            continue
+        checked += 1
+        hashed_bytes += size
+hash_s = time.monotonic() - hash_started
+rate = (hashed_bytes / 1e9 / hash_s) if hash_s > 0 else 0
+print(
+    f"WEIGHTS-TIME: fetch={fetch_s / 60:.1f}min hash={hash_s / 60:.1f}min "
+    f"workers={workers} hash_rate={rate:.2f}GB/s xet_high_perf="
+    f"{os.environ.get('HF_XET_HIGH_PERFORMANCE')}"
+)
 print(f"WEIGHTS-HASH: path={path} lfs_files={len(expected)} checked={checked} bad={len(bad)}")
 for rel, why in bad[:10]:
     print(f"WEIGHTS-HASH: BAD {rel} {why}")
