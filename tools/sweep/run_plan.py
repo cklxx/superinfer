@@ -61,7 +61,13 @@ DEFAULT_COMMON = {
     "save_result": True,
     "save_detailed": True,
 }
-INTERNAL_KEYS = ("_workload", "_concurrency")
+# Keys the driver uses to build a cell but that must never reach the bench CLI.
+# `_benchmark_name` is the exception: `vllm bench sweep` consumes it to name the
+# result directory. Anything else underscore-prefixed becomes a flag -- a cell
+# carrying `_diagnostic: False` produced `--no--diagnostic` and every cell
+# exited 2.
+INTERNAL_KEYS = ("_workload", "_concurrency", "_diagnostic")
+SWEEP_CONSUMED_KEYS = ("_benchmark_name",)
 RUN_RE = re.compile(r"^run=(\d+)\.json$")
 FAILURE_RE = re.compile(r"^run=(\d+)\.failure\.json$")
 DRIVER_ENV = {
@@ -459,7 +465,12 @@ def bench_params(plan: dict, cells: list[dict], prompts: dict[str, Path]) -> lis
     for cell in cells:
         row = dict(common)
         row.update(
-            {key: value for key, value in cell.items() if key not in INTERNAL_KEYS}
+            {
+                key: value
+                for key, value in cell.items()
+                if key in SWEEP_CONSUMED_KEYS
+                or (key not in INTERNAL_KEYS and not key.startswith("_"))
+            }
         )
         workload = cell["_workload"]
         row.pop("random_input_len", None)
@@ -495,6 +506,13 @@ def resolve_serving(
     revision = serving.get("revision") or _model_revision()
     name = serving.get("name") or str(plan["serve"].get("_benchmark_name", "serve"))
     sources = serving.get("_source") or {}
+    if not isinstance(sources, dict):
+        # A prose string here used to be iterated character by character, so the
+        # failure read "names params that are not set: [' ', ';', 'a', 'c', ...]".
+        _fail(
+            "serving._source must map each serving.env key and serve param to "
+            f"where its value comes from, not {type(sources).__name__}"
+        )
     declared = serving.get("env") or {}
     allowed = set(declared) | {key for key in plan["serve"] if key != "_benchmark_name"}
     stale_sources = sorted(set(sources) - allowed)

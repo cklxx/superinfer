@@ -262,6 +262,24 @@ def test_cells_are_workloads_times_the_concurrency_axis(plan):
     assert {cell["_concurrency"] for cell in cells} == {1, 4, 8, 10, 16}
 
 
+def test_no_internal_key_reaches_the_bench_cli(plan, tmp_path):
+    # `vllm bench sweep` turns each param into a flag, so a cell carrying
+    # `_diagnostic: False` became `--no--diagnostic` and every cell exited 2.
+    # Only `_benchmark_name` may pass: the sweep names result dirs with it.
+    cells, _ = rp.bench_cells(plan)
+    prompts = {w["id"]: tmp_path / f"{w['id']}.jsonl" for w in plan["aa"]["workloads"]}
+    rows = rp.bench_params(plan, cells, prompts)
+    assert rows
+    for row in rows:
+        leaked = sorted(
+            key
+            for key in row
+            if key.startswith("_") and key not in rp.SWEEP_CONSUMED_KEYS
+        )
+        assert not leaked, f"internal keys would become CLI flags: {leaked}"
+    assert all(row["_benchmark_name"].startswith("aa-") for row in rows)
+
+
 def test_headline_concurrency_is_one_and_ten_and_the_rest_is_diagnostic(plan):
     cells, _ = rp.bench_cells(plan)
     headline = {cell["_benchmark_name"] for cell in cells if not cell["_diagnostic"]}
@@ -746,6 +764,22 @@ def test_an_env_value_without_a_source_stays_at_the_code_default(plan, tmp_path)
     lines = "\n".join(rp.serving_lines(serving))
     assert "SERVING: default VLLM_USE_RUST_FRONTEND" in lines
     assert "code default" in lines
+
+
+def test_a_prose_source_is_rejected_by_type_not_by_character(plan, tmp_path):
+    # Writing `"_source": "desktop dry run"` used to be iterated character by
+    # character, failing with "names params that are not set: [' ', ';', 'a',
+    # 'c', ...]" instead of saying the field is the wrong shape.
+    venv = _write_fake_venv(tmp_path / "venv")
+    overlay_plan = json.loads(json.dumps(plan))
+    overlay_plan["serving"]["venv_py"] = str(venv / "python")
+    overlay_plan["serving"]["_source"] = "prose, not a mapping"
+    with pytest.raises(SystemExit) as exc:
+        rp.resolve_serving(overlay_plan, "overlay", tmp_path, dry_run=False)
+    message = str(exc.value)
+    assert "_source must map" in message
+    assert "str" in message
+    assert "[' '" not in message
 
 
 def test_a_source_for_an_unset_env_key_is_rejected(plan, tmp_path):
