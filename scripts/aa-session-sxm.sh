@@ -63,6 +63,10 @@ ASSUME_DPH_SET=0
 PROVIDER=vast
 MIN_FREE_GB=600
 MIN_INET_MBPS=2000
+PREFETCH=1
+HF_HOME_REMOTE=${AA_HF_HOME:-/data/hf}
+PREFETCH_LOG=/data/weights-prefetch.log
+PREFETCH_RC=/data/weights-prefetch.rc
 DISK_GB=700
 IMAGE=$DEFAULT_IMAGE
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
@@ -134,6 +138,9 @@ usage: scripts/aa-session-sxm.sh [options]
                         SXM in za/jnb/1; Runcrate stops the node at --max-min
                         itself), then checks GPUs, driver, NVLink and free disk
                         on the node before anything else runs
+  --no-weights-prefetch do not start the 510 GB download at container boot;
+                        fetch it in the weights step instead (slower by the
+                        bring-up time, about 3.5 minutes)
   --min-inet-mbps N     skip offers whose advertised downlink is below N
                         (default 2000): the 510 GB of weights dominate a short
                         rental, so a cheap offer on a slow link spends the
@@ -193,6 +200,7 @@ while (($#)); do
     --provider) PROVIDER=${2:?}; shift ;;
     --min-free-gb) MIN_FREE_GB=${2:?}; shift ;;
     --min-inet-mbps) MIN_INET_MBPS=${2:?}; shift ;;
+    --no-weights-prefetch) PREFETCH=0 ;;
     --disk) DISK_GB=${2:?}; DISK_SET=1; shift ;;
     --image) IMAGE=${2:?}; shift ;;
     --run-id) RUN_ID=${2:?}; shift ;;
@@ -288,6 +296,21 @@ MODEL_REV=$(pin revision)
 UV_VERSION=${AA_UV_VERSION:-$(pin uv_version)}
 [ -n "$UV_VERSION" ] || die "cannot read tools.uv_version from superinfer/pins.yaml"
 [ -n "$MODEL_ID" ] && [ -n "$MODEL_REV" ] || die "cannot read the model id/revision from superinfer/pins.yaml"
+
+# The boot-time weights prefetch. Built here so --dry-run prints the exact
+# --onstart-cmd: it also carries the /root/.ssh permission fix, and a malformed
+# string there costs a whole rental (ssh never comes up).
+# Vast boots some images with /root or /root/.ssh group-writable, which sshd
+# rejects; this loop (as root, at container start, for 10 min so it also covers
+# the key `attach ssh` writes later) made ssh work at once.
+# shellcheck disable=SC2016 # expands on the box, not here
+SSH_PERMS_FIX='(for i in $(seq 1 120); do chown root:root /root 2>/dev/null; chmod 700 /root; mkdir -p /root/.ssh; chown -R root:root /root/.ssh; chmod 700 /root/.ssh; [ -f /root/.ssh/authorized_keys ] && chmod 600 /root/.ssh/authorized_keys; sleep 5; done) >/dev/null 2>&1 &'
+WEIGHTS_PREFETCH="mkdir -p $HF_HOME_REMOTE; (HF_HOME=$HF_HOME_REMOTE HF_XET_HIGH_PERFORMANCE=1 nohup python3 -c \"from huggingface_hub import snapshot_download; snapshot_download(repo_id='$MODEL_ID', revision='$MODEL_REV', max_workers=32)\" >$PREFETCH_LOG 2>&1; echo \$? >$PREFETCH_RC) >/dev/null 2>&1 &"
+if [ "$PREFETCH" = 1 ]; then
+  ONSTART="$SSH_PERMS_FIX $WEIGHTS_PREFETCH"
+else
+  ONSTART="$SSH_PERMS_FIX"
+fi
 
 if [ -z "$RUN_ID" ]; then
   RUN_ID="aa-session-$(date -u +%Y%m%d-%H%M%S)"
@@ -986,7 +1009,7 @@ REPO=\${AA_REPO:-/data/repo}
 OUTROOT=\${AA_OUT:-/data/tmp}
 EVIDENCE=\${AA_EVIDENCE:-/data/evidence}
 PORT=\${AA_PORT:-8000}
-HF_HOME_DIR=\${AA_HF_HOME:-/data/hf}
+HF_HOME_DIR=$HF_HOME_REMOTE
 SUITE_AA_SPEED=\${AA_SUITE_AA_SPEED:-}
 REPLAY_CONCURRENCIES=\${AA_REPLAY_CONCURRENCIES:-1,10}
 # --stage: one short run per piece (setup | sweep | replay | suite); all = the
@@ -1840,6 +1863,26 @@ if bad:
 Path("/data/model-path").write_text(str(path) + "\n")
 print("WEIGHTS-HASH: PASS")
 PY
+  # The boot-time prefetch (--onstart-cmd) may still be running. Wait for it,
+  # then verify: weights_check.py downloads whatever is missing anyway, so a
+  # failed or partial prefetch only costs time, never correctness.
+  if [ -f /data/weights-prefetch.log ]; then
+    PREFETCH_WAIT=0
+    while [ ! -f /data/weights-prefetch.rc ] &&
+      [ "\$PREFETCH_WAIT" -lt "\${AA_PREFETCH_WAIT_S:-2700}" ]; do
+      sleep 10
+      PREFETCH_WAIT=\$((PREFETCH_WAIT + 10))
+    done
+    if [ -f /data/weights-prefetch.rc ]; then
+      echo "WEIGHTS-PREFETCH: rc=\$(cat /data/weights-prefetch.rc) waited=\${PREFETCH_WAIT}s"
+    else
+      echo "WEIGHTS-PREFETCH: still running after \${PREFETCH_WAIT}s; verifying anyway"
+    fi
+    tail -2 /data/weights-prefetch.log 2>/dev/null |
+      sed 's/^/WEIGHTS-PREFETCH: /' || true
+  else
+    echo "WEIGHTS-PREFETCH: none (boot prefetch off or unsupported image)"
+  fi
   run_step weights timeout -k 60 1800 "\$VENV_PY" /data/weights_check.py \
     "\$MODEL_ID" "\$MODEL_REV" "\$HF_HOME_DIR"
   grep -q '^WEIGHTS-HASH: PASS' "\$EVIDENCE/weights.log" ||
@@ -2366,6 +2409,9 @@ print_plan() {
     "$PROVIDER" "$MINIMAL" "${SWEEP_OUTPUT_LEN:-plan}" "$SWEEP_HEADLINE_ONLY" \
     "${SWEEP_MAX_ERROR_RATE:-0.01}" "$REPLAY_CONCURRENCIES" "$NATURAL_REPLAY_C" \
     "$(if [ "$FULL_SUITE" = 1 ]; then echo full; else basename "${TASK_SUBSET:-$DEFAULT_TASK_SUBSET}"; fi)"
+  # The exact --onstart-cmd, so a malformed one is visible before renting
+  # rather than as an ssh timeout on a billing box.
+  printf 'ONSTART-BEGIN\n%s\nONSTART-END\n' "$ONSTART"
   printf 'NOTIFIER: hourly + start/exit (SUPERINFER_NOTIFY_WEBHOOK or --notify); SUPERINFER_RUN_STARTED_AT=%s\n' "$RUN_STARTED_AT"
   if [ "$PROVIDER" = runcrate ]; then
     printf 'RESIDUAL-RISK: if this host dies mid-run (including kill -9), Runcrate stops the node at its --max-runtime (%sm, checked before launch); delete it by hand with runcrate instances delete.\n' "$MAX_MIN"
@@ -2377,7 +2423,7 @@ print_plan() {
 + vastai search offers 'gpu_name=H200 num_gpus=4 rentable=true driver_version>=580.0.0' -o dph_total --raw >$TMP/offers.json
 + python3 $FILTER_PY $TMP/offers.json $DISK_GB $BAD_HOSTS   # 4 GPUs, SXM, SM90, driver >= 580, not CN, disk >= $DISK_GB GB, downlink >= $MIN_INET_MBPS Mbps, machine_id not in bad-hosts
 + vastai show user --raw   # credit must cover dph x hard cap; cap must be <= --max-usd
-+ vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --raw   # instance_api_key redacted before it is written
++ vastai create instance "\$OFFER_ID" --image $IMAGE --disk $DISK_GB --ssh --direct --label $RUN_ID --onstart-cmd \"\$ONSTART\" --raw   # instance_api_key redacted before it is written
 + vastai attach ssh "\$INSTANCE_ID" "\$(cat $SSH_KEY)"
 + vastai show instance "\$INSTANCE_ID" --raw   # public_ipaddr + ports[22/tcp][0].HostPort preferred; state polled; exited/stopped -> BAD-HOST exit 6
 + vastai ssh-url "\$INSTANCE_ID"   # fallback only when show instance has no public ip
@@ -2764,9 +2810,8 @@ CREATE_RC=0
 # row on 2026-11-12; this loop (as root, at container start, for 10 min so it
 # also covers the key `attach ssh` writes later) made ssh work at once.
 # shellcheck disable=SC2016 # expands on the box, not here
-SSH_PERMS_FIX='(for i in $(seq 1 120); do chown root:root /root 2>/dev/null; chmod 700 /root; mkdir -p /root/.ssh; chown -R root:root /root/.ssh; chmod 700 /root/.ssh; [ -f /root/.ssh/authorized_keys ] && chmod 600 /root/.ssh/authorized_keys; sleep 5; done) >/dev/null 2>&1 &'
 CREATE_JSON=$(vastai create instance "$OFFER_ID" --image "$IMAGE" --disk "$DISK_GB" \
-  --ssh --direct --onstart-cmd "$SSH_PERMS_FIX" --label "$RUN_ID" --raw) || CREATE_RC=$?
+  --ssh --direct --onstart-cmd "$ONSTART" --label "$RUN_ID" --raw) || CREATE_RC=$?
 # `create --raw` includes the instance API key. Persist only the fields needed
 # to recover from a lost response; the key must never reach a file or a log.
 CREATE_SANITIZED=$(printf '%s' "$CREATE_JSON" | python3 -c '

@@ -106,6 +106,50 @@ the local `UV_OVERRIDE` repro that explained it.
 Both hash-locked installs now pass `--no-deps` (each lock is already a complete
 compiled closure, so nothing is left to resolve).
 
+## Paid bring-up: what the clock actually goes on
+
+Measured on the 2026-11-12 4xH200 attempt (17 Gbps host), from the remote
+script's own step timestamps:
+
+| Step | Start (UTC) | Cost |
+| --- | --- | --- |
+| remote start | 19:04:45 | -- |
+| venv + pandas + grader + vastai CLI | 19:04:45 | 1.6 min |
+| `node_check` | 19:06:35 | 0.6 min |
+| weights fetch + verify | 19:07:12 | **10.3 min** |
+| serve (engine init) | 19:17:28 | died 3.8 min in, never measured |
+
+Weights were 81% of bring-up. 510.3 GB across 48 safetensors is irreducible --
+every shard is referenced by `model.safetensors.index.json` -- so the levers
+are overlap and parallelism, not volume:
+
+1. **Boot-time prefetch** (`--onstart-cmd`, on by default,
+   `--no-weights-prefetch` to disable). Vast runs the onstart when the
+   container starts, which is minutes before the launcher's ssh comes up and
+   before the pack upload, venv build and `node_check`. The fetch now runs
+   during all of that instead of after it. The weights step waits for
+   `/data/weights-prefetch.rc`, then verifies; if the prefetch is still
+   running past `AA_PREFETCH_WAIT_S` (default 45 min) it verifies anyway, and
+   a non-zero rc just means the step's own `snapshot_download` resumes.
+2. **Parallel hashing** (`AA_HASH_WORKERS`, default `min(8, cpu_count)`).
+   Verification was one sha256 at a time: 1.75 GB/s measured, so ~4.9 min for
+   510 GB. At 8 workers the desktop reached 11.95 GB/s, i.e. CPU-bound
+   hashing is ~0.7 min. `WEIGHTS-TIME:` now reports the fetch/hash split
+   separately so the next run attributes its own minutes.
+3. **Xet high performance** (`HF_XET_HIGH_PERFORMANCE=1`). The repo is
+   Xet-backed and `hf-xet` is in the runtime lock.
+
+The onstart string also carries the `/root/.ssh` permission fix, so a
+malformed one costs the whole rental: ssh never comes up on a billing box.
+`--dry-run` prints the exact string between `ONSTART-BEGIN`/`ONSTART-END`,
+`scripts/test_aa_session.py` runs `bash -n` over it and asserts both halves
+are present, and the string was executed for real in a local
+`python:3.12-slim` container (rc=0, `/root` and `/root/.ssh` at 700, weights
+under `/data/hf`) for $0.
+
+Model load itself is still unmeasured: every paid attempt died during engine
+init. That is the next number to get, and it needs the real host.
+
 ## Cost cap and stop rules
 
 - **Stage A/B:** done, $0.06 (see above).

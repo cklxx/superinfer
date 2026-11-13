@@ -2253,3 +2253,70 @@ def test_create_fixes_root_ssh_permissions_at_container_start(harness):
     create = [c for c in calls(harness, "vastai") if "create instance" in c]
     assert create and "--onstart-cmd" in create[0], create
     assert "chmod 600 /root/.ssh/authorized_keys" in create[0]
+
+
+def _onstart(*args):
+    result = subprocess.run(
+        ["bash", str(LAUNCHER), "--dry-run", *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split("ONSTART-BEGIN\n", 1)[1].split("\nONSTART-END", 1)[0]
+
+
+def test_the_onstart_is_valid_shell_and_keeps_the_ssh_permission_fix(tmp_path):
+    # The onstart carries both the /root/.ssh permission fix and the weights
+    # prefetch. A syntax error there costs a whole rental: the box boots,
+    # bills, and never accepts ssh. So the generated string is checked, not
+    # just the flag that selects it.
+    onstart = _onstart()
+    script = tmp_path / "onstart.sh"
+    script.write_text(onstart)
+    check = subprocess.run(
+        ["bash", "-n", str(script)], capture_output=True, text=True, timeout=30
+    )
+    assert check.returncode == 0, check.stderr
+    assert "chmod 600 /root/.ssh/authorized_keys" in onstart
+    assert "snapshot_download" in onstart
+    assert "/data/weights-prefetch.rc" in onstart
+
+
+def test_turning_off_the_prefetch_still_fixes_the_ssh_permissions(tmp_path):
+    onstart = _onstart("--no-weights-prefetch")
+    assert "chmod 600 /root/.ssh/authorized_keys" in onstart
+    assert "snapshot_download" not in onstart
+
+
+def test_the_weights_step_waits_for_the_boot_prefetch_before_verifying(harness):
+    # Hashing 510 GB while the prefetch is still writing files would report
+    # bogus mismatches, so the remote waits for the prefetch's rc file first.
+    result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    body = result.stdout
+    assert "/data/weights-prefetch.rc" in body
+    assert "AA_PREFETCH_WAIT_S" in body
+    assert "verifying anyway" in body
+    assert body.index("weights-prefetch.rc") < body.index("run_step weights")
+
+
+def test_the_prefetch_and_the_verify_share_one_weights_cache(harness):
+    # The onstart's HF_HOME is expanded by the launcher; the remote step used
+    # to re-read AA_HF_HOME from the remote env, where it is not set. A custom
+    # cache would then have been prefetched once and downloaded again.
+    env = launcher_env(harness)
+    env["AA_HF_HOME"] = "/mnt/big/hf"
+    onstart = subprocess.run(
+        ["bash", str(LAUNCHER), "--dry-run"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert onstart.returncode == 0, onstart.stderr
+    assert "HF_HOME=/mnt/big/hf" in onstart.stdout
+    remote = run_launcher(harness, "--print-remote", env=env)
+    assert remote.returncode == 0, remote.stderr
+    assert "HF_HOME_DIR=/mnt/big/hf" in remote.stdout
+    assert "/data/hf" not in remote.stdout
