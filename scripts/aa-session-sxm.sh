@@ -146,7 +146,7 @@ usage: scripts/aa-session-sxm.sh [options]
                         on, the download rate is measured from AA_WEIGHTS_
                         WARMUP_S (90s) onward and the host is destroyed as soon
                         as 510 GB cannot land inside AA_WEIGHTS_BUDGET_MIN
-                        (15 min, i.e. 581 MB/s sustained) -- or on a hard
+                        (15 min, i.e. 567 MB/s sustained) -- or on a hard
                         download failure. There is no slow retry on the same
                         host: its machine_id goes to bad-hosts.txt and the
                         offer filter skips it.
@@ -1910,8 +1910,8 @@ fi
 
 start=\$(cat "\$STARTED" 2>/dev/null || true)
 case "\$start" in '' | *[!0-9]*) start=\$(date +%s) ;; esac
-total=\$(awk -v g="\$TOTAL_GB" 'BEGIN { printf "%.0f", g * 1073741824 }')
-need_mb=\$(awk -v t="\$total" -v b="\$BUDGET_S" 'BEGIN { printf "%.0f", t / b / 1048576 }')
+total=\$(awk -v g="\$TOTAL_GB" 'BEGIN { printf "%.0f", g * 1000000000 }')
+need_mb=\$(awk -v t="\$total" -v b="\$BUDGET_S" 'BEGIN { printf "%.0f", t / b / 1000000 }')
 echo "WEIGHTS-RATE: budget=\${BUDGET_MIN}min total=\${TOTAL_GB}GB need=\${need_mb}MB/s"
 
 while :; do
@@ -1919,7 +1919,7 @@ while :; do
   elapsed=\$((now - start))
   bytes=\$(du -sb "\$HF_DIR" 2>/dev/null | cut -f1)
   case "\$bytes" in '' | *[!0-9]*) bytes=0 ;; esac
-  got_gb=\$(awk -v b="\$bytes" 'BEGIN { printf "%.1f", b / 1073741824 }')
+  got_gb=\$(awk -v b="\$bytes" 'BEGIN { printf "%.1f", b / 1000000000 }')
   if [ -f "\$RCFILE" ]; then
     rc=\$(cat "\$RCFILE" 2>/dev/null || echo unknown)
     if [ "\$rc" = 0 ]; then
@@ -1933,7 +1933,7 @@ while :; do
   fi
   if [ "\$elapsed" -ge "\$WARMUP_S" ]; then
     rate_mb=\$(awk -v b="\$bytes" -v t="\$elapsed" \
-      'BEGIN { printf "%.1f", (t > 0) ? b / t / 1048576 : 0 }')
+      'BEGIN { printf "%.1f", (t > 0) ? b / t / 1000000 : 0 }')
     eta_min=\$(awk -v b="\$bytes" -v t="\$elapsed" -v tot="\$total" \
       'BEGIN {
         r = (t > 0) ? b / t : 0

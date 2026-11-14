@@ -2366,6 +2366,20 @@ def test_the_weights_budget_reaches_the_box(harness):
     assert any("AA_WEIGHTS_BUDGET_MIN='9'" in line for line in launch), launch
 
 
+def test_the_rate_guard_counts_bytes_the_way_the_total_is_quoted(harness):
+    # du -sb returns bytes and Hugging Face quotes 510.3 GB decimal. Converting
+    # with 2**30 made a finished download read as 475.3 of 510.3 GB and the
+    # gate 7.4% stricter than the number in --help.
+    result = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert result.returncode == 0, result.stderr
+    begin = result.stdout.index("cat >/data/prefetch_guard.sh")
+    guard = result.stdout[begin : result.stdout.index("\nGUARD\n", begin)]
+    assert "1073741824" not in guard
+    assert "1048576" not in guard
+    assert guard.count("1000000000") == 2
+    assert guard.count("1000000") == 4
+
+
 def test_a_slow_host_is_destroyed_and_excluded_from_future_offers(harness):
     # Remote exit 7 = the weights cannot arrive inside the bring-up budget.
     # The instance must go at once, and the machine must not be rented again.

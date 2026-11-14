@@ -140,7 +140,10 @@ are overlap and parallelism, not volume:
 
    **The threshold, and where it comes from.** The weights budget is
    `AA_WEIGHTS_BUDGET_MIN`, default **15 min**, which for 510.3 GB means
-   **581 MB/s (~4.9 Gbps) sustained**. Derivation, at $17.00 credit and the
+   **567 MB/s (~4.5 Gbps) sustained**. Sizes are decimal throughout, the way
+   `du -sb` counts and Hugging Face quotes the repo: an earlier version
+   converted with 2**30 and so read a finished download as 475.3 of 510.3 GB,
+   making the gate 7.4% stricter than its own `--help` said. Derivation, at $17.00 credit and the
    cheapest 4xH200 seen (~$20.79/h, so ~49 min of total window):
 
    | Item | Minutes |
