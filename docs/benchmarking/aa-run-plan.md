@@ -193,6 +193,19 @@ ready server therefore returns a breakdown of those ~10 minutes instead of a
 guess, which is what decides whether the next lever is the compile cache, the
 cudagraph capture list, or the loader.
 
+### Fail before you pay
+
+Two checks now run in the first ~2 minutes of a rental, before `node_check`
+and before the 510 GB download, because both of them used to fail only after
+the expensive part was already paid for:
+
+- `check_serve_argv.py` asks the pinned vLLM (`vllm serve --help=all`, ~8 s)
+  whether it still accepts every flag `plan.json` renders. Flag names are
+  version-sensitive and the server that uses the argv only starts after the
+  weights. Measured on the desktop: 20 flags used, 416 known, 0 unknown --
+  and a deliberately misspelled flag exits 1 naming it.
+- The weights rate guard above, which ends a hopeless host in ~90 s.
+
 ## Cost cap and stop rules
 
 - **Stage A/B:** done, $0.06 (see above).

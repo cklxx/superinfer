@@ -1770,6 +1770,15 @@ start_or_die() {
   tee "\$EVIDENCE/serve-config.log"
 grep -q '^SERVE-CONFIG: ' "\$EVIDENCE/serve-config.log" ||
   { echo "STEP: serve_config FAIL"; exit 1; }
+# Flag names are version-sensitive, and the server that uses this argv only
+# starts after the 510 GB download. Ask the pinned vLLM now (about 8s) rather
+# than discovering a renamed flag once the expensive part is paid for.
+if [ "\${AA_SKIP_SERVE_ARGV:-0}" = 1 ]; then
+  echo "SERVE-ARGV: SKIPPED (AA_SKIP_SERVE_ARGV)"
+else
+  run_step serve_argv "\$VENV_PY" /data/check_serve_argv.py /data/serve.argv \
+    "\$VENV_BIN/vllm"
+fi
 REQUIRED_FLAGS=\$("\$VENV_PY" - "\$REPO/tools/sweep/plan.json" <<'PYREQ'
 import json
 import sys
@@ -2507,7 +2516,7 @@ print_plan() {
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/deadman.sh root@\$HOST:/data/deadman.sh; ssh nohup bash /data/deadman.sh <seconds-until-deadline> \$INSTANCE_ID   # duration, not epoch; on-box stop if this host dies
 + timeout ${SCP_TIMEOUT}s scp -P \$PORT $TMP/pack.tgz $TMP/tools.tgz $TOKENIZER root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST 'tar -xzf /data/pack.tgz -C /data/repo; tar -xzf /data/tools.tgz -C /data/repo'
-+ timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py $ROOT/scripts/serve_timing.py root@\$HOST:/data/
++ timeout ${SCP_TIMEOUT}s scp -P \$PORT $REMOTE_SCRIPT $ROOT/scripts/serve_config.py $ROOT/scripts/serve_timing.py $ROOT/scripts/check_serve_argv.py root@\$HOST:/data/
 + ssh -p \$PORT root@\$HOST "AA_RUN_SECONDS=<deadline-now-evidence-margin> nohup timeout -k ${KILL_AFTER_S} <run-seconds>s bash /data/run-remote.sh $RUN_ID $GIT_SHA </dev/null >/data/run.log 2>&1 &"   # box computes its own deadline; ends evidence margin before the deadman; collect gets ${KILL_AFTER_S}s after TERM
 + (poll) ssh -p \$PORT root@\$HOST 'cat /data/STATUS'; tail -n 200 /data/run.log   # 5 consecutive ssh failures -> fail, pull, destroy
 + scp -P \$PORT root@\$HOST:/data/evidence.tgz $OUT/evidence.tgz; scp -r ...:/data/evidence $OUT/evidence
@@ -3207,7 +3216,8 @@ else
   REMOTE_TASK_SUBSET=$DEFAULT_TASK_SUBSET
 fi
 run_timeout "$SCP_TIMEOUT" scp "${SCP_OPTS[@]}" -P "$PORT" "$REMOTE_SCRIPT" \
-  "$ROOT/scripts/serve_config.py" "$ROOT/scripts/serve_timing.py" root@"$HOST":/data/
+  "$ROOT/scripts/serve_config.py" "$ROOT/scripts/serve_timing.py" \
+  "$ROOT/scripts/check_serve_argv.py" root@"$HOST":/data/
 ssh "${SSH_OPTS[@]}" -p "$PORT" root@"$HOST" \
   'tar -xzf /data/pack.tgz -C /data/repo && tar -xzf /data/tools.tgz -C /data/repo'
 

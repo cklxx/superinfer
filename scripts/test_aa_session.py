@@ -2321,6 +2321,25 @@ def test_a_real_run_saves_the_remote_script_instead_of_flooding_stdout(harness):
     assert saved.read_text().startswith("#!/usr/bin/env bash")
 
 
+def test_the_serve_flags_are_checked_before_the_weights_are_fetched(harness):
+    # A flag this vLLM renamed kills the server start -- which happens after
+    # the 510 GB download. The CLI answers in ~8s, so ask before paying.
+    remote = run_launcher(harness, "--print-remote", env=launcher_env(harness))
+    assert remote.returncode == 0, remote.stderr
+    body = remote.stdout
+    assert "/data/check_serve_argv.py" in body
+    # A real run must not skip it: the skip exists for the fake-venv rehearsal.
+    assert "AA_SKIP_SERVE_ARGV:-0" in body
+    assert body.index("run_step serve_argv") < body.index("run_step weights")
+    assert body.index("run_step serve_argv") < body.index("run_step node_check")
+    result = run_launcher(harness, "--yes", env=launcher_env(harness))
+    assert result.returncode == 0, result.stdout[-1200:]
+    uploads = [
+        line for line in calls(harness, "scp-argv") if "check_serve_argv.py" in line
+    ]
+    assert uploads, calls(harness, "scp-argv")
+
+
 def test_the_server_reports_where_its_startup_time_went(harness):
     # Engine init was ~10 of the ~40 paid bring-up minutes and has never been
     # measured: every paid attempt died inside it. The parser has to reach the

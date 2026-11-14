@@ -567,6 +567,9 @@ def docker_env(work: SimpleNamespace, **extra: str) -> list[str]:
         # neither. Its own gate is covered by the unit tests and by
         # test_the_matching_cuda_toolkit_is_chosen below.
         "AA_SKIP_JIT_PROBE": "1",
+        # The fake venv has no vllm CLI to ask for its flag list; the real
+        # check is proven against the pinned build on the desktop.
+        "AA_SKIP_SERVE_ARGV": "1",
     }
     values.update(extra)
     args: list[str] = []
