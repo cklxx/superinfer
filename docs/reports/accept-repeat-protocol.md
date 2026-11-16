@@ -1,8 +1,9 @@
 # Accept-repeat protocol: three repeats per arm for the 11-01 acceptance rows, 2026-11-07
 
 `ACCEPT-REPEAT: protocol only, not yet run. Needs a 4×H200 node; the script refuses to run
-without one. The prepgraph arm is NOT REPRODUCIBLE today: the switch run 24 used is not recorded
-in the repo.`
+without one. Both arms now run: MODE=prepgraph turns the draft-prep graph off with
+SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0. Run 24 did not record its switch, so this reproduces the
+graph-off state, not necessarily the mechanism.`
 
 Deliverables: [`superinfer/bench/accept-repeat.sh`](../../superinfer/bench/accept-repeat.sh) and
 [`accept_repeat_report.py`](../../superinfer/bench/accept_repeat_report.py). No device time was used to write
@@ -45,11 +46,11 @@ Interleaving is the part that matters most. The run-24 evidence has each arm mea
 sequence, so any node-state drift between the two is indistinguishable from the arm. ABABAB does
 not remove drift, it spreads it across both arms.
 
-## 3. The arms, and why one of them cannot run
+## 3. The arms
 
 ```bash
-MODE=block     bash superinfer/bench/accept-repeat.sh OUT   # runs today
-MODE=prepgraph bash superinfer/bench/accept-repeat.sh OUT   # refuses, see below
+MODE=block     bash superinfer/bench/accept-repeat.sh OUT
+MODE=prepgraph bash superinfer/bench/accept-repeat.sh OUT
 ```
 
 - **`MODE=block`**: `rejection_sample_method=block` (arm A) vs `standard` (arm B). Both are
@@ -57,19 +58,21 @@ MODE=prepgraph bash superinfer/bench/accept-repeat.sh OUT   # refuses, see below
   draft-prep graph off** (log 11-01, block row), and the logged +0.0127 compares it with standard
   rejection *also* graph-off. Run today, the standard arm is the shipped one (graph on), so the
   reference is block vs shipped: 3.9169 − mean(3.8621, 3.8676) = **+0.0520** (run 24, MEASURED),
-  which folds the graph effect in. Supplying `PREP_OFF_ENV` runs the standard arm graph-off and
-  restores the isolated +0.0127 reference. Every reference is A − B, the quantity the report
-  computes, and the permutation p is one-sided in the reference's direction.
+  which folds the graph effect in. Supplying `PREP_OFF_ENV='SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0'`
+  runs the standard arm graph-off and restores the isolated +0.0127 reference. Every reference is
+  A − B, the quantity the report computes, and the permutation p is one-sided in the reference's
+  direction.
 - **`MODE=prepgraph`**: standard rejection with the draft-prep graph off vs on. Reference +0.042.
-  **This arm has no switch.** `post_forward_cudagraphs` is hard-coded `True` on the V4.1 model
-  state (`vllm/models/deepseek_v41/nvidia/specialized_decode/runtime/model_state.py:67`), and the
-  log says run 24's arm "disabled the whole post-forward graph" without naming how. A search of
-  the repo turns up no env var for it. The script therefore requires `PREP_OFF_ENV` and refuses
-  with that explanation rather than silently measuring something else.
+  `SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0` on the model state's `post_forward_cudagraphs` switch
+  (`vllm/models/deepseek_v41/nvidia/specialized_decode/runtime/model_state.py`) turns the graph
+  off; the script defaults this arm's graph-off side to it. The switch is default-on on SM90 and
+  SM103, the two capabilities where this model state exists, so it is not gated like the serving
+  flags. Run 24's arm "disabled the whole post-forward graph" without recording how, so this
+  reproduces *a* graph-off state, not provably the one that produced 0.042; a result far from
+  +0.042 may mean the old arm disabled more than this switch.
 
-**That is a finding, not just an inconvenience: the 0.042 row is not reproducible from the repo
-today.** Either the switch needs adding, or the row should be re-filed as resting on a build that
-no longer exists.
+The switch is new. It makes the off state reachable, which is the precondition for measuring the
+row; it is not evidence about which switch run 24 used.
 
 ## 4. The statistics, and their honest limit
 
@@ -122,7 +125,7 @@ Acceptance is a property of a served model; there is no CPU path, and a fabricat
 worse than no AL. The script checks, in this order, so that configuration mistakes surface on a
 laptop while device checks surface on the node:
 
-1. `MODE` set and known; `PREP_OFF_ENV` present when `MODE=prepgraph`;
+1. `MODE` set and known; `MODE=prepgraph` defaults its graph-off switch;
 2. `nvidia-smi` present and reporting **at least 4 GPUs** (it serves TP4);
 3. `vllm` on `PATH`;
 4. `node_check.sh --overlay` prints `ALIGN-NODE`.
@@ -135,8 +138,7 @@ $ MODE=block bash superinfer/bench/accept-repeat.sh /tmp/out
 ACCEPT-REPEAT: REFUSED, no nvidia-smi: this needs a GPU node
 
 $ MODE=prepgraph bash superinfer/bench/accept-repeat.sh /tmp/out
-ACCEPT-REPEAT: REFUSED, MODE=prepgraph needs PREP_OFF_ENV, the switch that turns the
-draft-prep graph off. [...] Until that switch exists this row is not reproducible.
+ACCEPT-REPEAT: REFUSED, no nvidia-smi: this needs a GPU node
 
 $ MODE=bogus bash superinfer/bench/accept-repeat.sh /tmp/out
 ACCEPT-REPEAT: REFUSED, unknown MODE=bogus, want block or prepgraph
@@ -149,10 +151,11 @@ Six server boots (3 repeats × 2 arms), each a weights load plus ~24 requests. B
 short budget degrades to fewer repeats and an `INCONCLUSIVE` verdict rather than a truncated run.
 
 What a `MODE=block` run settles today: whether block vs shipped (+0.0520 in run 24) is separable
-from spread at n=3; the isolated +0.0127 needs `PREP_OFF_ENV`, like the prepgraph arm. Cheap, runs
-today. No prediction is made: the only repeat spread on record (0.0056) is one config's, and a
-`SURVIVES` here would not say whether block rejection or the graph state carries the gap.
+from spread at n=3; the isolated +0.0127 needs
+`PREP_OFF_ENV='SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0'`. Cheap, runs today. No prediction is
+made: the only repeat spread on record (0.0056) is one config's, and a `SURVIVES` here would not
+say whether block rejection or the graph state carries the gap.
 
-What `MODE=prepgraph` would settle, *if the switch is restored*: whether +0.042 is real. Note the
-expected outcome either way leaves the row closed, since 0.042 < 0.078. The value is in replacing
-"unattributed" with a measured statement, not in reopening the lever.
+What `MODE=prepgraph` would settle, now that the graph-off state is reachable: whether +0.042 is
+real. Note the expected outcome either way leaves the row closed, since 0.042 < 0.078. The value
+is in replacing "unattributed" with a measured statement, not in reopening the lever.

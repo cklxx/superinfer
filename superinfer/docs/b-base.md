@@ -95,6 +95,7 @@ These act inside the PR's specialized decode. On SM90, every switch below except
 | `SUPERINFER_COMBINE_REGRID` | CombineInvRope runs one CTA per live (row, head) (`hopper/attn_chain.py`) |
 | `SUPERINFER_MOE_LEAN_CONSUMER`, `SUPERINFER_MOE_LEAN_BARRIERS` | low-batch MoE at ≤ 8 rows: consumers compiled for one 8-row group with pipelined wgmma, and lighter cluster start/exit synchronization (`hopper/moe.py`); run 57: with the dense pins, +1.75% p50 on the synthetic gate ([report](../reports/b-base-e2e-2026-11-06.md)) |
 | `SUPERINFER_DSPARK_TEMPERATURE_GRAPH` | temperature-only requests replay a variant post-forward graph instead of running eager (`v1/worker/gpu/post_forward_cudagraph.py`); `SUPERINFER_DSPARK_AB_STEPS=N` checks the first N replays bitwise against eager |
+| `SUPERINFER_DSPARK_POST_FORWARD_GRAPH` | the specialized-decode model state's post-forward CUDA graphs (`deepseek_v41/nvidia/specialized_decode/runtime/model_state.py`); default on, `=0` runs the region eagerly. Not SM90-gated like the switches above: the state exists on SM90 and SM103 |
 
 Run 56 (4xH200 SXM, unprofiled, real sampler, 60 real160 prompts at T 0.7 and c1, legs B A A B, A = main, B = the four default-on switches), MEASURED:
 

@@ -18,15 +18,15 @@
 #              PREP_OFF_ENV it is the isolated +0.0127.
 #
 # Every reference is arm A minus arm B, which is what the report computes.
-#   prepgraph  standard rejection with the draft-prep graph off vs on. The
-#              off side has no shipped switch: `post_forward_cudagraphs` is
-#              hard-coded True on the V4.1 model state and run 24's arm
-#              disabled the whole post-forward region. Supply the switch in
-#              PREP_OFF_ENV or this script refuses to run.
+#   prepgraph  standard rejection with the draft-prep graph off vs on.
+#              SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0 turns the graph off; this
+#              mode uses that unless PREP_OFF_ENV overrides it.
 #
 # Env: MODE (block|prepgraph, required), REPEATS (3), OUT_DIR (arg 1),
 #      TEMPERATURE (0.7), SEEDS ("0 1 2"), MAX_TOKENS (1024),
-#      PREP_OFF_ENV (required for prepgraph, optional for block), BUDGET_MIN (240).
+#      PREP_OFF_ENV (defaults to the graph-off switch for prepgraph; for block
+#      it selects the isolated +0.0127 reference instead of block vs shipped),
+#      BUDGET_MIN (240).
 #
 # Run inside the pinned image from an extracted `pack_overlay.sh <rev>`
 # tarball, after the weights and venv are set up, like h200_real_al.sh.
@@ -55,15 +55,10 @@ case $MODE in
     REFERENCE=${REFERENCE:-0.0520}
     ;;
   prepgraph)
-    [ -n "${PREP_OFF_ENV:-}" ] || die \
-      "MODE=prepgraph needs PREP_OFF_ENV, the switch that turns the draft-prep
-  graph off. Run 24's arm disabled the whole post-forward region and the repo
-  records no env var for it (post_forward_cudagraphs is hard-coded True in
-  vllm/models/deepseek_v41/nvidia/specialized_decode/runtime/model_state.py).
-  Until that switch exists this row is not reproducible. Supply it as e.g.
-  PREP_OFF_ENV='SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0'."
-    A_NAME=graph-off; A_ENV="$PREP_OFF_ENV"; A_SPEC='"rejection_sample_method":"standard"'
-    B_NAME=graph-on;  B_ENV="";              B_SPEC='"rejection_sample_method":"standard"'
+    A_NAME=graph-off
+    A_ENV=${PREP_OFF_ENV:-SUPERINFER_DSPARK_POST_FORWARD_GRAPH=0}
+    A_SPEC='"rejection_sample_method":"standard"'
+    B_NAME=graph-on;  B_ENV=""; B_SPEC='"rejection_sample_method":"standard"'
     REFERENCE=0.042
     ;;
   *) die "unknown MODE=$MODE, want block or prepgraph" ;;
