@@ -1,0 +1,29 @@
+{
+  "version": "v1",
+  "seed": 20261109,
+  "chat_template_tokens": 16,
+  "separator": "\n\n---\n\n",
+  "workloads": [
+    {
+      "id": "1k",
+      "input_len": 1000,
+      "output_tokens": 1000,
+      "min_answer_words": 900,
+      "records": 32
+    },
+    {
+      "id": "10k",
+      "input_len": 10000,
+      "output_tokens": 1500,
+      "min_answer_words": 1350,
+      "records": 16
+    },
+    {
+      "id": "100k",
+      "input_len": 100000,
+      "output_tokens": 2000,
+      "min_answer_words": 1800,
+      "records": 16
+    }
+  ]
+}
